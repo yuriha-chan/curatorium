@@ -61,8 +61,8 @@ def review(proposal_id):
 
 
 
-READ = {"status", "proposals", "audit", "definition", "proposal", "provider_status", "credential_status", "task_history", "task_revision"}
-ADMIN = {"propose", "review", "decide", "rollback_task", "provider_models", "provider_select", "provider_disconnect",
+READ = {"status", "proposals", "audit", "definition", "proposal", "provider_status", "provider_models", "credential_status", "task_history", "task_revision"}
+ADMIN = {"propose", "review", "decide", "rollback_task", "provider_select", "provider_disconnect",
          "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish", "credential_set", "credential_delete", "credential_check"}
 
 

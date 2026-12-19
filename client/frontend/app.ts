@@ -63,6 +63,8 @@ const errorLabels: Record<string, string> = {
   invalid_token_type: "OpenAIのトークン種別が不正である。",
   invalid_expiry: "OpenAIのトークン有効期限が不正である。",
   chatgpt_not_connected: "ChatGPTにログインする必要がある。",
+  chatgpt_no_models: "ChatGPTの認証は登録されているが、このアカウントから表示可能なモデルが返されなかった。",
+  catalog_unavailable: "モデル一覧の取得処理に失敗した。",
   go_client_registration_failed: "OpenCode ConsoleにCuratoriumを登録できなかった。",
   go_auth_start_failed: "OpenCode Goの認証を開始できなかった。",
   go_authorization_in_progress: "別のセッションでGoの認証が進行中である。",
@@ -86,15 +88,19 @@ function explain(err: unknown) {
   const s = err instanceof Error ? err.message : String(err);
   return errorLabels[s] ?? s;
 }
+function providerError(result: Reply|string) {
+  const code = typeof result === "string" ? result : result.error;
+  const status = typeof result === "string" ? null : result.status;
+  const detail = typeof result === "string" ? null : result.provider_error;
+  return (errorLabels[code] ?? code) + (Number.isInteger(status) ? " (HTTP " + status +
+    (detail ? ", " + detail : "") + ")" : "");
+}
 async function request(path: string, body?: Reply) {
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const result = await r.json();
   if (!r.ok || result.error) {
     const code = result.error ?? "request_failed";
-    if (typeof code === "string" && (code.startsWith("chatgpt_") || code === "provider_request_failed") && Number.isInteger(result.status)) {
-      throw new Error((errorLabels[code] ?? code) + " (HTTP " + result.status +
-        (result.provider_error ? ", " + result.provider_error : "") + ")");
-    }
+    if (Number.isInteger(result.status)) throw new Error(providerError(result));
     throw new Error(code);
   }
   return result.ok;
@@ -149,6 +155,7 @@ let initialized = false, authenticated = false, sudo = false, view = "dialogue";
 let events: ExecutionEvent[] = [], stream: EventSource|null = null, activityGeneration = 0;
 let historyMessages: Message[] = [];
 let conversation: string|null = null;
+let chatCatalogGeneration = 0, providerCatalogGeneration = 0;
 const titles: Record<string, string> = {dialogue: "対話", activity: "実行イベント", admin: "構成管理", providers: "LLM接続"};
 let pendingCallback = "";
 let goAttempt: string|null = null;
@@ -199,6 +206,10 @@ async function refreshSession() {
   setView(view);
   if (authenticated && !wasAuthenticated) {
     void refreshEvents();
+    if (!pendingCallback) {
+      if (view === "dialogue") void loadChatModels().catch(err => notice(explain(err), true));
+      else if (view === "providers") void refreshProviderModels().catch(err => notice(explain(err), true));
+    }
     if (pendingCallback) {
       setView("providers"); el<HTMLInputElement>("callback-url").value = pendingCallback;
       if (sudo) {
@@ -207,6 +218,7 @@ async function refreshSession() {
       } else notice("管理権限を有効化してから認証を完了する。");
     }
   } else if (!authenticated) {
+    chatCatalogGeneration++; providerCatalogGeneration++; clearModels();
     closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyMessages = []; conversation = null; el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
   }
 }
@@ -397,19 +409,31 @@ async function showProposal(id: string) {
     detail.append(row);
   }
 }
-async function refreshProviders() {
+async function refreshProviders(preferred?: string) {
   const [s, credential] = await Promise.all([admin("provider_status"), admin("credential_status")]);
   el("chatgpt-state").textContent = s.chatgpt.connected ? "接続済み" : s.chatgpt.sharing_disabled ? "プラン利用未許可" : "未接続";
   const go = s["opencode-go"];
   el("go-state").textContent = go.reauth_required ? "再ログインが必要" : go.connected ? (go.method === "oauth" ? "OAuth 接続済み" : "APIキー 接続済み") : "未接続";
   el("go-state").title = go.workspace ? "ワークスペース: " + go.workspace : "";
   el("active-model").textContent = s.active ? s.active.provider + " / " + s.active.model : credential.configured ? "APIトークン / " + credential.model : "未選択";
-  if (s.active) el<HTMLSelectElement>("provider-select").value = s.active.provider;
+  const chosen = el<HTMLSelectElement>("provider-select");
+  if (preferred) chosen.value = preferred;
+  else if (!s[chosen.value]?.connected && s.active && s[s.active.provider]?.connected) chosen.value = s.active.provider;
+  else if (!s[chosen.value]?.connected && go.connected) chosen.value = "opencode-go";
+  else if (!s[chosen.value]?.connected && s.chatgpt.connected) chosen.value = "chatgpt";
+  return s;
+}
+async function refreshProviderModels(preferred?: string) {
+  const s = await refreshProviders(preferred);
+  const provider = value("provider-select");
+  if (s[provider]?.connected) await loadProviderModels(s.active?.provider === provider ? s.active.model : undefined);
+  else clearModels();
 }
 async function switchView(next: string) {
   setView(next);
   if (next === "admin") await refreshAdmin();
-  if (next === "providers") await refreshProviders();
+  if (next === "dialogue") await loadChatModels();
+  if (next === "providers") await refreshProviderModels();
 }
 for (const n of document.querySelectorAll<HTMLElement>("[data-view]")) n.addEventListener("click", () => {notice(""); void switchView(n.dataset.view!).catch(e => notice(explain(e), true));});
 action("retry", refreshSession);
@@ -423,18 +447,23 @@ action("add-passkey", async () => {if (!sudo) {await passkey("sudo"); await refr
 action("logout", async () => {await auth("logout"); pendingCallback = ""; el<HTMLInputElement>("callback-url").value = ""; await refreshSession();});
 action("refresh-all-events", refreshEvents);
 const providerNames: Record<string,string> = {chatgpt:"ChatGPT", "opencode-go":"OpenCode Go", compatible:"APIトークン"};
-action("load-chat-models", async () => {
-  const select = el<HTMLSelectElement>("chat-model"), previous = select.value;
+async function loadChatModels() {
+  const generation = ++chatCatalogGeneration;
+  const select = el<HTMLSelectElement>("chat-model");
   const data = await request("/api/chat", {op:"models"});
-  const active = data.default;
+  if (!authenticated || generation !== chatCatalogGeneration) return;
+  const previous = select.value, active = data.default;
   select.replaceChildren(new Option(active ? "既定: " + active.model : "既定のモデル", ""));
   for (const m of data.models) {
     select.append(new Option((providerNames[m.provider] ?? m.provider) + " / " + m.name, JSON.stringify({provider:m.provider, model:m.model})));
   }
   if (Array.from(select.options).some(o => o.value === previous)) select.value = previous;
-  const failed = Object.keys(data.errors ?? {});
-  if (failed.length) notice("モデル一覧を取得できない接続: " + failed.map(p => providerNames[p] ?? p).join("、"), true);
-});
+  const failed = Object.entries(data.errors ?? {});
+  if (failed.length && view === "dialogue") {
+    notice(failed.map(([p, error]) => (providerNames[p] ?? p) + ": " + providerError(error as Reply|string)).join(" / "), true);
+  }
+}
+action("load-chat-models", loadChatModels);
 action("chat-form", async () => {
   const input = el<HTMLTextAreaElement>("chat-input"), content = input.value.trim();
   if (!content) return;
@@ -469,7 +498,7 @@ action("chat-form", async () => {
 action("refresh-admin", refreshAdmin);
 action("proposal-form", async () => {const id = await admin("propose", {change:JSON.parse(value("proposal-json"))}); await refreshAdmin(); await showProposal(id);}, true);
 action("show-audit", async () => {const a = el("audit-log"); a.hidden = false; a.textContent = pretty(await admin("audit"));});
-action("refresh-providers", refreshProviders);
+action("refresh-providers", () => refreshProviderModels());
 action("oauth-start", async () => {
   const {url} = await admin("oauth_begin");
   el<HTMLInputElement>("callback-url").value = "";
@@ -493,7 +522,7 @@ async function finishCallback() {
   }
   input.value = ""; pendingCallback = ""; el("oauth-link").hidden = true;
   notice("ChatGPTの認証を登録した。");
-  await refreshProviders().catch(err => notice("認証登録済み。状態の再取得に失敗した: " + explain(err), true));
+  await refreshProviderModels("chatgpt").catch(err => notice("認証登録済み。モデル一覧の取得に失敗した: " + explain(err), true));
 }
 action("callback-form", finishCallback, true);
 function closeGoPanel() {
@@ -519,7 +548,7 @@ async function pollGo(id: string) {
       closeGoPanel();
       clearModels();
       notice("OpenCode GoのOAuth認証を登録した。利用するモデルを選択できる。");
-      await refreshProviders().catch(err => notice(explain(err), true));
+      await refreshProviderModels("opencode-go").catch(err => notice(explain(err), true));
     } else {
       throw new Error("go_authorization_failed");
     }
@@ -560,22 +589,53 @@ action("go-form", async () => {
   try {await admin("go_connect", {key:key.value});} finally {key.value = "";}
   closeGoPanel();
   clearModels();
-  await refreshProviders();
   notice("OpenCode GoのAPIキーを登録した。");
+  await refreshProviderModels("opencode-go");
 }, true);
 for (const b of document.querySelectorAll<HTMLButtonElement>("[data-disconnect]")) b.addEventListener("click", async () => {
   if (!confirm("登録された認証情報を削除するか。")) return;
   b.disabled = true;
   try {
     const result = await admin("provider_disconnect", {provider:b.dataset.disconnect});
-    if (b.dataset.disconnect === "opencode-go") {closeGoPanel(); clearModels();}
-    await refreshProviders();
+    if (b.dataset.disconnect === "opencode-go") closeGoPanel();
+    clearModels();
+    await refreshProviderModels();
     notice(b.dataset.disconnect === "opencode-go" && !result.remote_revoked ? "Curatorium側の接続を解除した。必要ならConsoleでも認証を取り消す。" : "接続を解除した。");
   } catch (err) {notice(explain(err),true);} finally {b.disabled = false;}
 });
-function clearModels() {el("model-select").replaceChildren(new Option("モデルを取得する", ""));}
-el("provider-select").addEventListener("change", clearModels);
-action("load-models", async () => {const models = await admin("provider_models", {provider:value("provider-select")}); clearModels(); for (const m of models) el("model-select").append(new Option(m.name + " (" + m.id + ")", m.id));});
+function clearModels() {
+  providerCatalogGeneration++;
+  el("model-select").replaceChildren(new Option("モデルを取得する", ""));
+}
+async function loadProviderModels(defaultModel?: string) {
+  const provider = value("provider-select");
+  const select = el<HTMLSelectElement>("model-select");
+  const previous = defaultModel ?? select.value;
+  clearModels();
+  const generation = providerCatalogGeneration;
+  select.replaceChildren(new Option("取得中…", ""));
+  const current = () => authenticated && generation === providerCatalogGeneration && provider === value("provider-select");
+  let rows;
+  try { rows = await admin("provider_models", {provider}); }
+  catch (err) {
+    if (!current()) return;
+    select.replaceChildren(new Option("取得失敗", ""));
+    throw err;
+  }
+  if (!current()) return;
+  if (!rows.length) {
+    select.replaceChildren(new Option("利用可能なモデルがない", ""));
+    return;
+  }
+  select.replaceChildren(new Option("モデルを選択", ""));
+  for (const m of rows) select.append(new Option(m.name + " (" + m.id + ")", m.id));
+  if (Array.from(select.options).some(o => o.value === previous)) select.value = previous;
+}
+el("provider-select").addEventListener("change", () => {
+  notice("");
+  void loadProviderModels("").catch(err => notice(explain(err), true));
+});
+action("load-models", () => loadProviderModels());
 action("model-form", async () => {await admin("provider_select", {provider:value("provider-select"), model:value("model-select")}); await refreshProviders(); notice("利用モデルを設定した。");}, true);
 action("api-form", async () => {const token = el<HTMLInputElement>("api-token"); try {await admin("credential_set", {endpoint:value("api-endpoint"), model:value("api-model"), token:token.value});} finally {token.value = "";} await refreshProviders(); notice("APIトークンを登録した。");}, true);
 void refreshSession();

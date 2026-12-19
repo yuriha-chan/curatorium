@@ -122,8 +122,15 @@ def available_models():
             for model in providers.models(provider):
                 route_reference({"provider": provider, "model": model["id"]})
                 rows.append({"provider": provider, "model": model["id"], "name": model["name"]})
+        except (providers.ChatGPTAuthError, providers.InferenceError, providers.GoAuthError) as error:
+            details = {"error": str(error)}
+            if getattr(error, "status", None) is not None:
+                details["status"] = error.status
+            if getattr(error, "provider_error", None) is not None:
+                details["provider_error"] = error.provider_error
+            errors[provider] = details
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
-            errors[provider] = "catalog_unavailable"
+            errors[provider] = {"error": "catalog_unavailable"}
     credential = read_credential()
     if credential:
         route = configured_route("compatible", credential["model"])

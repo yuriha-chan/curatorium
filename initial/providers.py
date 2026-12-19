@@ -498,11 +498,51 @@ def disconnect_go():
     return {"disconnected": True, "remote_revoked": False, "method": record.get("method", "key") if record else None}
 
 
+def chatgpt_catalog():
+    headers = {**bearer(chatgpt_access()), "Accept": "application/json"}
+    try:
+        # The account catalog includes provider metadata that is not sent over IPC.
+        status, _, raw = public_http("GET", RESOURCE + "/models", headers=headers, max_response=None)
+    except (OSError, ValueError, http.client.HTTPException):
+        raise InferenceError("provider_unreachable") from None
+    if not 200 <= status < 300:
+        # Expose only recognized machine codes, never provider diagnostic text.
+        try:
+            error = json.loads(raw).get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+        except (ValueError, AttributeError):
+            code = None
+        if code not in ("subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
+                        "subscription_sharing_usage_unavailable", "subscription_sharing_unsupported_capability",
+                        "subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
+                        "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
+                        "subscription_sharing_user_unavailable", "invalid_api_key", "insufficient_permissions"):
+            code = None
+        raise ChatGPTAuthError("provider_request_failed", status, code)
+    try:
+        document = json.loads(raw)
+        entries = document["models"]
+        if not isinstance(entries, list) or not all(isinstance(m, dict) for m in entries):
+            raise ValueError("invalid catalog")
+        rows = []
+        for m in entries:
+            if m.get("visibility") != "list":
+                continue
+            slug = m.get("slug")
+            if not isinstance(slug, str) or not slug:
+                raise ValueError("invalid model slug")
+            name = m.get("display_name")
+            rows.append({"id": slug, "name": name if isinstance(name, str) and name else slug})
+    except (ValueError, KeyError, TypeError):
+        raise InferenceError("invalid_provider_response") from None
+    if not rows:
+        raise InferenceError("chatgpt_no_models")
+    return rows
+
+
 def models(provider):
     if provider == "chatgpt":
-        doc = request_json("GET", RESOURCE + "/models", headers=bearer(chatgpt_access()))
-        return [{"id": m["slug"], "name": m.get("display_name", m["slug"])}
-                for m in doc["models"] if m.get("visibility") == "list" and isinstance(m.get("slug"), str)][:100]
+        return chatgpt_catalog()
     if provider == "opencode-go":
         return go_catalog(go_access())
     raise ValueError("unknown_provider")

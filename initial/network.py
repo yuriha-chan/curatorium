@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 MAX_RESPONSE = 524_288
 
 
-def public_http(method, url, body=None, headers=None):
+def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPONSE):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.fragment:
         raise ValueError("invalid URL")
@@ -38,8 +38,8 @@ def public_http(method, url, body=None, headers=None):
             path += "?" + parts.query
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
-        data = response.read(MAX_RESPONSE + 1)
-        if len(data) > MAX_RESPONSE:
+        data = response.read() if max_response is None else response.read(max_response + 1)
+        if max_response is not None and len(data) > max_response:
             raise ValueError("response too large")
         return response.status, response.getheader("Content-Type", ""), data
     finally:

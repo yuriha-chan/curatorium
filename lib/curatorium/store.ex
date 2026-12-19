@@ -21,6 +21,7 @@ defmodule Curatorium.Store do
       id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS message_target ON messages(target, id);
+    CREATE TABLE IF NOT EXISTS shared_files (name TEXT PRIMARY KEY, contents TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK(id=1), last_at INTEGER NOT NULL, nonce TEXT, epoch INTEGER);
     INSERT OR IGNORE INTO schedule VALUES(1, 0, NULL, NULL);
     """)

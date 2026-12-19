@@ -4,6 +4,7 @@ defmodule Curatorium.Policy do
   def privileges, do: @privileges
   def actions, do: @actions
   def name?(name), do: is_binary(name) and Regex.match?(~r/\A[a-z][a-z0-9-]{0,23}\z/, name)
+  def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/, name)
   def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
   def empty, do: %{"containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [], "scheduler" => nil}
   def active?(cfg, name), do: match?(%{"running" => true}, cfg["containers"][name])
@@ -18,7 +19,7 @@ defmodule Curatorium.Policy do
       Enum.all?(m["command"], &(is_binary(&1) and byte_size(&1) in 1..2048 and not String.contains?(&1, <<0>>))) and
       is_map(m["files"]) and map_size(m["files"]) in 1..32 and
       Enum.all?(m["files"], fn {k, v} ->
-        is_binary(k) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/, k) and is_binary(v)
+        filename?(k) and is_binary(v)
       end) and is_binary(m["security"]) and byte_size(m["security"]) in 1..24000 and
       is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
       is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user"] and

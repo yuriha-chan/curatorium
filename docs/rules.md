@@ -39,4 +39,3 @@ Save architectural decisions / code structure in docs/architecture.md concisely.
 Avoid overengineering. Avoid adding corner case tests, solve by simplification and responsibility definition.
 Only leave necessary comments. Decisions should go in architecture, purpose should go in commit message, observation go in report. Never use code comment as a communication channel to User.
 Never use version dependent language. Never use "v2", "revised", "old", "new","now" etc.
-

@@ -88,6 +88,7 @@ python3 bin/ctl.py propose data/define-example.json
 - `{"op":"receive"}` : 1メッセージを取り出す。なければokはnull。受信後のACK及び再配送は実装しない。
 - `{"op":"connect","to":"service"}` : 許可されたサービスがacceptを待機していれば双方向のraw streamを確立する。
 - `{"op":"accept"}` : サービスにのみ許される。接続成立時の応答のsourceが認証済み接続元である。
+- `{"op":"shared_list"}`、`{"op":"shared_get","name":"file.txt"}`、`{"op":"shared_put","name":"file.txt","contents":"..."}` : sharedを許可したコンテナだけが使える名前付き共有ファイル領域。内容をUTF-8文字列（バイナリはbase64等）として交換する。POSIX共有mountではない。
 - `{"op":"propose","change":...}` : action固有のpropose privilegeが必要。
 - `{"op":"schedule_decision","nonce":"...","delivery":{"to":"task","body":...}}` : 登録済み決定タスクが受け取ったnonceを使用する。deliveryはnullでもよい。
 

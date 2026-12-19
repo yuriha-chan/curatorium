@@ -95,6 +95,42 @@ defmodule Curatorium.Core do
     {result, s}
   end
 
+  defp rpc(s, name, %{"op" => "shared_list"}) do
+    if s.cfg["containers"][name]["manifest"]["shared"] do
+      {ok(Enum.map(Store.query(s.db, "SELECT name FROM shared_files ORDER BY name"), &hd/1)), s}
+    else
+      {err("shared_denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "shared_get", "name" => file}) do
+    if s.cfg["containers"][name]["manifest"]["shared"] and Policy.filename?(file) do
+      result = case Store.query(s.db, "SELECT contents FROM shared_files WHERE name=?", [file]) do
+        [[contents]] -> ok(contents)
+        [] -> err("file_not_found")
+      end
+      {result, s}
+    else
+      {err("shared_denied_or_invalid_name"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "shared_put", "name" => file, "contents" => contents})
+      when is_binary(contents) and byte_size(contents) <= 100_000 do
+    if s.cfg["containers"][name]["manifest"]["shared"] and Policy.filename?(file) do
+      [[count]] = Store.query(s.db, "SELECT count(*) FROM shared_files")
+      exists = Store.query(s.db, "SELECT name FROM shared_files WHERE name=?", [file]) != []
+      if count < 128 or exists do
+        Store.query(s.db, "INSERT INTO shared_files VALUES(?,?) ON CONFLICT(name) DO UPDATE SET contents=excluded.contents", [file, contents])
+        {ok(), s}
+      else
+        {err("shared_limit"), s}
+      end
+    else
+      {err("shared_denied_or_invalid_name"), s}
+    end
+  end
+
   defp rpc(s, name, %{"op" => "propose", "change" => %{"action" => action} = change}) do
     with true <- action in Policy.actions(),
          true <- Policy.privileged?(s.cfg, name, "propose:" <> action),

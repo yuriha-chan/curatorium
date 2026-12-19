@@ -55,3 +55,42 @@ html,body{height:100%;overflow:hidden}
 }
 
 .chat-model-row{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);flex:none}.chat-model-row select{min-width:0;flex:1;width:auto;max-width:420px;padding:6px 8px}.chat-model-row button{flex:none;padding:6px 8px;font-size:12px}
+
+/* Configuration management */
+#admin-view .panel-heading{flex-wrap:wrap}
+#admin-view h3,#admin-view h4{margin:0;font-size:14px;font-weight:650}
+#admin-view h3{font-size:16px}
+.config-container{align-items:flex-start;flex-wrap:wrap}
+.container-info{flex:1;min-width:min(220px,100%);overflow-wrap:anywhere}
+.container-info .config-fold{margin-top:8px}
+.container-info strong{font-size:16px}
+.config-fields,.configuration-sections,.config-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.configuration-sections>.config-section,.config-comparison>.config-section{min-width:0;padding:14px;border:1px solid var(--line);border-radius:9px}
+.configuration-sections>.config-fold{grid-column:1/-1}
+.config-section{display:flex;flex-direction:column;gap:10px;min-width:0}
+.config-heading,.config-inline{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.config-inline>span{overflow-wrap:anywhere}
+.config-inline>button{flex:none}
+.config-facts{display:grid;grid-template-columns:minmax(95px,auto) minmax(0,1fr);gap:8px 14px;margin:0;align-items:baseline}
+.config-facts dt{color:var(--muted);font-size:12px}
+.config-facts dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.config-list{margin:0;padding-left:22px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.8}
+.config-checks{display:flex;flex-direction:column;gap:10px}
+.config-check{flex-direction:row;align-items:center;gap:10px;font-size:13px;font-weight:500;overflow-wrap:anywhere}
+.config-check input{width:auto;flex:none;accent-color:var(--accent);margin:0}
+.config-fold{min-width:0;overflow-wrap:anywhere}
+.config-fold>summary,.advanced-config>summary{cursor:pointer;font-weight:600;color:var(--accent);padding:9px 0}
+.config-fold>pre{margin:5px 0;max-height:none}
+.config-fold>label{margin:8px 0}
+.config-editor textarea{font-family:ui-monospace,SFMono-Regular,monospace;line-height:1.6}
+.config-editor>button{align-self:flex-start}
+.advanced-config>summary{padding:16px 22px}
+.audit-entry{padding:14px 0;border-bottom:1px solid var(--line)}
+.audit-entry:last-child{border:0}
+.audit-entry>button{align-self:flex-start}
+@media(max-width:780px){
+  .config-fields,.configuration-sections,.config-comparison{grid-template-columns:minmax(0,1fr)}
+  .config-facts{grid-template-columns:minmax(80px,auto) minmax(0,1fr);gap:8px}
+  .config-container .action-row{width:100%}
+  .config-editor input,.config-editor textarea,.config-editor select{font-size:16px}
+}

@@ -51,10 +51,12 @@
       <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div></div></section>
       <section id="admin-view" class="workspace-view" hidden>
         <div class="admin-grid">
-          <div class="panel"><div class="panel-heading"><div><h2>コンテナ構成</h2><p>望ましい状態と実行状態</p></div><button class="secondary" id="refresh-admin">更新</button></div><div id="containers" class="content"></div></div>
-          <div class="panel"><div class="panel-heading"><div><h2>構成変更の提案</h2><p>変更要求をJSONで登録する</p></div></div><form id="proposal-form" class="content form"><label>変更内容<textarea id="proposal-json" rows="7" placeholder='{"action":"access","from":"dialogue","to":"http","allow":true}' required></textarea></label><button class="primary" type="submit">提案を登録</button></form></div>
-          <div class="panel wide"><div class="panel-heading"><div><h2>承認待ちの提案</h2><p>レビューを確認し、管理者が判断する</p></div></div><div id="proposals-list" class="content"></div><div id="proposal-detail" class="content detail" hidden></div></div>
-          <div class="panel wide"><div class="panel-heading"><h2>権限・監査</h2><button id="show-audit" class="secondary">監査記録を取得</button></div><div id="configuration" class="content"></div><pre id="audit-log" class="content" hidden></pre></div>
+          <div class="panel wide"><div class="panel-heading"><h2>コンテナ</h2><div class="action-row"><button class="secondary" id="refresh-admin">更新</button><button class="primary" id="define-container">コンテナを追加</button></div></div><div id="containers" class="content"></div></div>
+          <div id="admin-detail-panel" class="panel wide" hidden><div class="panel-heading"><h2 id="admin-detail-title"></h2><button class="quiet" id="close-admin-detail">閉じる</button></div><div id="proposal-detail" class="content form"></div></div>
+          <div class="panel wide"><div class="panel-heading"><h2>接続・メッセージ・スケジューラー</h2></div><div id="configuration" class="content configuration-sections"></div></div>
+          <div class="panel wide"><div class="panel-heading"><h2>構成変更の提案</h2></div><div id="proposals-list" class="content"></div></div>
+          <div class="panel wide"><div class="panel-heading"><h2>監査記録</h2><button id="show-audit" class="secondary">取得</button></div><div id="audit-log" class="content" hidden></div></div>
+          <details class="panel wide advanced-config"><summary>詳細操作（JSONによる提案）</summary><form id="proposal-form" class="content form"><label>変更要求（JSON）<textarea id="proposal-json" rows="7" spellcheck="false" required></textarea></label><button class="primary" type="submit">提案を登録</button></form></details>
         </div>
       </section>
       <section id="providers-view" class="workspace-view" hidden>

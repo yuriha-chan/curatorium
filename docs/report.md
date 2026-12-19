@@ -42,3 +42,8 @@ ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://develo
 ## ツール結果とshellタイムアウト
 
 明示された16,000文字の文脈保護とshellの既定60秒・呼出しごとの期限指定を実装した。Python unittest 41件成功、Unix socketを必要とする1件skip。複数推論・複数ツール呼出し、Unicodeテキストの通知込み16,000文字、ネイティブとDSMLの結果受け渡し、モデル切替用履歴への短縮済み結果保存、期限超過時の部分出力、期限の上書き、既定の60秒指定を確認した。Shellとdialogue以外の実行コードは変更していない。
+
+
+## 構成管理画面
+
+構成管理の全6操作をフォームに対応付け、定義・権限・許可・スケジューラー・提案・復元履歴・監査記録は構造化表示とした。実際のChromiumとPlaywrightで、API応答のfixtureを使用して11件の管理要求（定義作成・更新、起動状態、権限、接続とメッセージ、スケジューラー、レビュー後の承認、タスク復元、詳細JSON経由の提案）を確認した。ファイル選択、ソースの追加・置換・削除、既存イメージ選択、レビューdigest、復元epoch、390px幅での横方向のはみ出しがないことを検証した。再現手順は、TypeScriptビルド後、PlaywrightとChromiumを導入した環境で `python client/frontend/test_config_ui.py` を実行する（任意のCHROMIUM_PATHとCHROMIUM_ARGSでブラウザを指定可能）。WebクライアントのコンパイルとrouterのExUnit3件、固定部分の構成ポリシー・承認・復元のExUnit6件も成功した。実Podman上でのブラウザからrootまでの統合動作は検証していない。

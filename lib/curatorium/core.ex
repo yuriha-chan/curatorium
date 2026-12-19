@@ -363,7 +363,6 @@ defmodule Curatorium.Core do
   defp decide(s, name, p, true) do
     with true <- p["epoch"] == s.epoch,
          true <- is_binary(p["review"]),
-         true <- now() - p["created"] >= 30,
          true <- Policy.privileged?(s.cfg, p["actor"], "propose:" <> p["change"]["action"]),
          {:ok, cfg} <- Policy.apply_change(s.cfg, p["change"]) do
       epoch = s.epoch + 1
@@ -390,7 +389,7 @@ defmodule Curatorium.Core do
       send(self(), :reconcile)
       {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), %{s | cfg: cfg, epoch: epoch}}
     else
-      _ -> {err("approval_requires_current_review_authorization_and_delay"), s}
+      _ -> {err("approval_requires_current_review_authorization"), s}
     end
   end
 

@@ -80,7 +80,7 @@ const errorLabels: Record<string, string> = {
   go_refresh_failed: "OpenCode Goの認証情報を更新できなかった。",
   go_invalid_key: "Go APIキーが不正である。",
   credential_not_configured: "LLM接続画面でモデルを設定する必要がある。",
-  approval_requires_current_review_authorization_and_delay: "現在の構成に対するレビューと、所定の待機時間が必要である。"
+  approval_requires_current_review_authorization: "現在の構成に対するレビューと、構成変更の権限が必要である。"
 };
 function explain(err: unknown) {
   const s = err instanceof Error ? err.message : String(err);

@@ -8,8 +8,11 @@ defmodule Curatorium.Runtime do
     for dir <- [data, run], do: private_dir(dir)
     if byte_size(Path.join([run, String.duplicate("a", 24) <> "-" <> String.duplicate("a", 32), "s"])) > 107,
       do: raise("CURATORIUM_RUN path too long")
-    if not Podman.rootless?(socket), do: raise("rootless Podman REST API required")
-    %{data: data, run: run, socket: socket, gateways: %{}, status: %{}}
+    connection = case Podman.connect(socket) do
+      {:ok, connection} -> connection
+      {:error, reason} -> raise("rootless Podman REST API required (#{socket}): #{reason}")
+    end
+    %{data: data, run: run, podman: connection, gateways: %{}, status: %{}}
   end
 
   def private_dir(path) do
@@ -38,12 +41,12 @@ defmodule Curatorium.Runtime do
 
   defp reconcile_one(rt, instance, name, d) do
     pod_name = "cur-" <> instance <> "-" <> name
-    case Podman.inspect_container(rt.socket, pod_name) do
+    case Podman.inspect_container(rt.podman, pod_name) do
       {:ok, 404, _} -> ensure_running(rt, instance, name, pod_name, d, false)
       {:ok, 200, %{"Config" => %{"Labels" => %{"curatorium.instance" => ^instance, "curatorium.generation" => gen}}, "State" => state}} ->
         cond do
           not d["running"] or gen != d["generation"] or not Map.has_key?(rt.gateways, {name, gen}) ->
-            case Podman.remove(rt.socket, pod_name) do
+            case Podman.remove(rt.podman, pod_name) do
               :ok -> ensure_running(rt, instance, name, pod_name, d, false)
               {:error, error} -> {error, rt}
             end
@@ -67,11 +70,11 @@ defmodule Curatorium.Runtime do
     end
     result = case exists do
       :running -> :ok
-      :created -> Podman.start(rt.socket, pod_name)
+      :created -> Podman.start(rt.podman, pod_name)
       false ->
         mounts = mounts(rt, name, d, ipc)
-        with :ok <- Podman.create(rt.socket, pod_name, instance, generation, d["manifest"], mounts),
-             :ok <- Podman.start(rt.socket, pod_name), do: :ok
+        with :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts),
+             :ok <- Podman.start(rt.podman, pod_name), do: :ok
     end
     {if(result == :ok, do: "running", else: elem(result, 1)), rt}
   end

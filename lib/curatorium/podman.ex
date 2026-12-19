@@ -1,7 +1,40 @@
 defmodule Curatorium.Podman do
-  def call(socket, method, path, body \\ nil) do
+  def connect(socket) do
+    with {:ok, 200, document} <- request(socket, "GET", "/version", nil),
+         {:ok, version} <- api_version(document) do
+      connection = %{socket: socket, version: version}
+      case call(connection, "GET", "/info") do
+        {:ok, 200, %{"host" => %{"security" => %{"rootless" => true}}}} ->
+          {:ok, connection}
+        {:ok, 200, %{"host" => %{"security" => %{"rootless" => false}}}} ->
+          {:error, "Podman reports rootless=false"}
+        {:ok, 200, _} -> {:error, "Podman info lacks a valid rootless flag"}
+        {:ok, status, _} -> {:error, "Podman info returned HTTP #{status} (API #{version})"}
+        {:error, reason} -> {:error, "Podman info: #{reason}"}
+      end
+    else
+      {:ok, status, _} -> {:error, "Podman version returned HTTP #{status}"}
+      {:error, reason} -> {:error, "Podman version: #{reason}"}
+    end
+  end
+
+  def api_version(%{"Components" => components}) when is_list(components) do
+    case Enum.find(components, &match?(%{"Name" => "Podman Engine"}, &1)) do
+      %{"Details" => %{"APIVersion" => version}} when is_binary(version) ->
+        if Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, version),
+          do: {:ok, version}, else: {:error, "invalid Libpod API version"}
+      _ -> {:error, "missing Libpod API version"}
+    end
+  end
+  def api_version(_), do: {:error, "missing Libpod API version"}
+
+  def call(%{socket: socket, version: version}, method, path, body \\ nil) do
+    request(socket, method, "/v" <> version <> "/libpod" <> path, body)
+  end
+
+  defp request(socket, method, path, body) do
     args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "--unix-socket", socket,
-      "--request", method, "--write-out", "\n%{http_code}", "http://localhost/libpod" <> path]
+      "--request", method, "--write-out", "\n%{http_code}", "http://localhost" <> path]
     args = if body, do: args ++ ["--header", "Content-Type: application/json", "--data-binary", Jason.encode!(body)], else: args
     case System.cmd("curl", args, stderr_to_stdout: true) do
       {output, 0} ->
@@ -15,35 +48,28 @@ defmodule Curatorium.Podman do
             {:ok, n, value}
           _ -> {:error, "invalid_podman_response"}
         end
-      _ -> {:error, "podman_unavailable"}
+      {_, status} -> {:error, "podman_unavailable (curl exit #{status})"}
     end
   end
 
-  def rootless?(socket) do
-    case call(socket, "GET", "/info") do
-      {:ok, 200, %{"host" => %{"security" => %{"rootless" => true}}}} -> true
-      _ -> false
-    end
-  end
+  def inspect_container(connection, name), do: call(connection, "GET", "/containers/" <> name <> "/json")
 
-  def inspect_container(socket, name), do: call(socket, "GET", "/containers/" <> name <> "/json")
-
-  def remove(socket, name) do
-    case call(socket, "DELETE", "/containers/" <> name <> "?force=true&v=true") do
+  def remove(connection, name) do
+    case call(connection, "DELETE", "/containers/" <> name <> "?force=true&v=true") do
       {:ok, code, _} when code in [200, 204, 404] -> :ok
       _ -> {:error, "podman_remove_failed"}
     end
   end
 
-  def start(socket, name) do
-    case call(socket, "POST", "/containers/" <> name <> "/start") do
+  def start(connection, name) do
+    case call(connection, "POST", "/containers/" <> name <> "/start") do
       {:ok, code, _} when code in [200, 204, 304] -> :ok
       _ -> {:error, "podman_start_failed"}
     end
   end
 
-  def create(socket, name, instance, generation, manifest, mounts) do
-    with {:ok, 200, %{"Id" => id}} <- call(socket, "GET", "/images/" <> manifest["image"] <> "/json"),
+  def create(connection, name, instance, generation, manifest, mounts) do
+    with {:ok, 200, %{"Id" => id}} <- call(connection, "GET", "/images/" <> manifest["image"] <> "/json"),
          true <- id in [manifest["image"], String.replace_prefix(manifest["image"], "sha256:", "")] do
       spec = %{
         "name" => name, "image" => manifest["image"],
@@ -60,7 +86,7 @@ defmodule Curatorium.Podman do
         "mounts" => mounts,
         "resource_limits" => %{"memory" => %{"limit" => 536_870_912}, "cpu" => %{"quota" => 100_000, "period" => 100_000}, "pids" => %{"limit" => 128}}
       }
-      case call(socket, "POST", "/containers/create", spec) do
+      case call(connection, "POST", "/containers/create", spec) do
         {:ok, 201, _} -> :ok
         _ -> {:error, "podman_create_failed"}
       end

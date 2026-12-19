@@ -6,7 +6,7 @@
 
 このソースは開発用の実装であり、実運用の前に専用Linuxホストで統合検証を行うこと。カーネル、Podman、cgroup、SELinux/AppArmor、外部ネットワークポリシーを信頼境界とする。ホストの通常利用アカウントではなく専用の非rootアカウントを使用し、管理ソケットをTCP公開せず、サービス用の外向き通信についてもホスト及び内部ネットワーク宛てを遮断する。
 
-必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。カーネルの資源制限を適用できるようにする。
+必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。カーネルの資源制限を適用できるようにする。
 
 専用アカウントのセッションで以下を実行する。最初に管理者がPython実行環境のイメージを検証し、ローカルに導入する。
 
@@ -77,7 +77,7 @@ LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
-既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
+既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、http、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
 構成管理の対象コンテナ行で「定義」を開き、置換するローカルソースファイルを選び「選択したファイルで変更案を作成」を押すと、現行manifestの対象ファイルだけを置換したdefine提案を編集できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。たとえば対話ツールを更新するには `initial/dialogue.py`、`initial/dialogue_tools.py` と `initial/dialogue.md`、ChatGPT認証・モデル一覧取得・プロバイダー応答処理を更新するには、llm定義で `initial/providers.py`、`initial/llm.py`、`initial/network.py`、`initial/llm.md` を選択する。モデル一覧を通常のログイン権限で参照できるようにするには、root定義の `initial/root.py` と `initial/root.md` も更新する。変更案を確認して提案を登録し、通常のレビュー・sudo承認を一件ずつ実行する。既存の認証情報や私有データは維持される。Webクライアント自体は配信ファイルとソースの置換・再コンパイル・再起動で更新する。ツール呼出し契約を移行するときはWebクライアント、llm定義、dialogue定義の順に更新する。
 
@@ -92,6 +92,27 @@ Webクライアントは管理操作をrootへ、通常対話をdialogueへ独�
 ```
 
 承認は当該構成に対するAIアドバイザリが記録され、提出者と承認者が権限を持つ場合にだけ適用される。承認に固定待機時間は設けない。承認画面は変更とレビューを表示し、明示的な確認を求める。構成変更が承認されると同一epochに対する未決の提案はstaleとなる。
+
+### HTTP(S)プロキシ
+
+対話から呼び出すシェル内のcurl、git、pip等にHTTP(S)アクセスを許可する場合は、対話コンテナ自身ではなくシェル実行サービスに次の接続を許可する。
+
+```json
+{"action":"access","from":"shell","to":"http","allow":true}
+```
+
+同様の許可は任意のタスク・サービスコンテナに適用できる（`from` をその名前に変更する）。初期構成ではHTTPアクセスはまだ付与しない。許可後、フレームワークがそのコンテナを再作成し、標準プロキシ環境変数を自動設定する。
+
+```sh
+http_proxy=http://127.0.0.1:3128
+https_proxy=http://127.0.0.1:3128
+```
+
+`HTTP_PROXY`、`HTTPS_PROXY` も同じ値で設定する。3128番は各コンテナ内のループバック専用であり、ホストに公開しない。元のcommandはそのまま実行され、コンテナのIPネットワーク権限は変化しない。環境変数を利用するソフトウェアであれば専用SDKやライブラリの変更は不要である。インストール済みのcurlで `curl https://example.org/`、Python標準ライブラリで `python3 -c 'import urllib.request; print(urllib.request.urlopen("https://example.org/").status)'` のように利用できる。
+
+通常HTTPは公開80番への転送、HTTPSは公開443番へのCONNECTトンネルとなる。TLS証明書はクライアントが検証し、プロキシで復号しない。CONNECTは接続先の公開TCP 443へ双方向のバイト列を転送するため、暗号化通信内部のプロトコルや内容は検査しない。プライベートアドレスへの接続は拒否する。従来のJSON RPCは互換性のため維持する。標準プロキシは既存のrelay・コンテナ資源制御に従うが、JSON RPCの本文サイズ・回数制限を適用しない。接続を撤回すると既存streamが切断され、プロキシ環境が除かれた構成へ復帰する。既存の私有データは保持される。
+
+既存デプロイで利用するには固定フレームワークを更新して再コンパイル・再起動し、構成管理の定義変更で `http` に `initial/http_proxy.py`、`initial/network.py`、`initial/http.md` を、`shell` に `initial/shell.py`、`initial/shell.md` を反映する。対話のツール説明も更新するには `dialogue` に `initial/dialogue_tools.py` と `initial/dialogue.md` を反映する。bootstrapの再生成やWebクライアント・ベースイメージの再ビルドは不要である。
 
 #### タスクの復元
 

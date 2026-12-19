@@ -11,9 +11,13 @@ TIME_LIMIT = 20
 
 
 def execute(command, cwd):
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(cwd), "LANG": "C.UTF-8", "TMPDIR": "/tmp"}
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        if key in os.environ:
+            env[key] = os.environ[key]
     process = subprocess.Popen(
         ["/bin/sh", "-c", command], cwd=cwd,
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(cwd), "LANG": "C.UTF-8", "TMPDIR": "/tmp"},
+        env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
     )
     output = {"stdout": bytearray(), "stderr": bytearray()}

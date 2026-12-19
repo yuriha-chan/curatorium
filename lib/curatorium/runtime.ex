@@ -12,7 +12,7 @@ defmodule Curatorium.Runtime do
       {:ok, connection} -> connection
       {:error, reason} -> raise("rootless Podman REST API required (#{socket}): #{reason}")
     end
-    %{data: data, run: run, podman: connection, gateways: %{}, status: %{}}
+    %{data: data, run: run, podman: connection, gateways: %{}, status: %{}, proxy_entry: nil}
   end
 
   def private_dir(path) do
@@ -34,31 +34,78 @@ defmodule Curatorium.Runtime do
     end)
     runtime = %{runtime | gateways: gateways}
     Enum.reduce(desired, runtime, fn {name, definition}, rt ->
-      {status, rt} = reconcile_one(rt, cfg["instance"], name, definition)
+      proxy = proxy_enabled?(cfg, name)
+      {status, rt} = reconcile_one(rt, cfg["instance"], name, definition, proxy)
       %{rt | status: Map.put(rt.status, name, status)}
     end)
   end
 
-  defp reconcile_one(rt, instance, name, d) do
+  # A grant to the HTTP service is the only switch. No additional manifest
+  # privilege, host port, or IP network is required on the calling container.
+  def proxy_enabled?(cfg, name) do
+    name != "http" and [name, "http"] in cfg["access"]
+  end
+
+  defp proxy_entry(rt) do
+    case rt.proxy_entry do
+      nil ->
+        dir = private_dir(Path.join(rt.data, "runtime"))
+        source = Application.app_dir(:curatorium, "priv/proxy_entry.c")
+        tmp = Path.join(dir, "proxy-entry-" <> Curatorium.Policy.token())
+        output = Path.join(dir, "proxy-entry")
+        case System.cmd("cc", ["-O2", "-static", "-pthread", "-Wall", "-Wextra", "-Werror", source, "-o", tmp], stderr_to_stdout: true) do
+          {_, 0} ->
+            File.chmod!(tmp, 0o500)
+            File.rename!(tmp, output)
+            {:ok, output, %{rt | proxy_entry: output}}
+          {message, _} ->
+            File.rm(tmp)
+            require Logger
+            Logger.error("HTTP proxy adapter compilation failed: " <> message)
+            {:error, "proxy_adapter_build_failed", rt}
+        end
+      path -> {:ok, path, rt}
+    end
+  rescue
+    error in [ErlangError, File.Error] ->
+      require Logger
+      Logger.error("HTTP proxy adapter unavailable: " <> Exception.message(error))
+      {:error, "proxy_adapter_build_failed", rt}
+  end
+
+  defp reconcile_one(rt, instance, name, %{"running" => true} = d, true) do
+    # Build before removing an existing container, so a missing host compiler
+    # cannot cause an otherwise running service to be stopped.
+    case proxy_entry(rt) do
+      {:ok, path, rt} -> reconcile_container(rt, instance, name, d, path)
+      {:error, error, rt} -> {error, rt}
+    end
+  end
+  defp reconcile_one(rt, instance, name, d, _proxy), do: reconcile_container(rt, instance, name, d, nil)
+
+  defp reconcile_container(rt, instance, name, d, proxy_entry) do
+    proxy = proxy_entry != nil
     pod_name = "cur-" <> instance <> "-" <> name
     case Podman.inspect_container(rt.podman, pod_name) do
-      {:ok, 404, _} -> ensure_running(rt, instance, name, pod_name, d, false)
-      {:ok, 200, %{"Config" => %{"Labels" => %{"curatorium.instance" => ^instance, "curatorium.generation" => gen}}, "State" => state}} ->
+      {:ok, 404, _} -> ensure_running(rt, instance, name, pod_name, d, false, proxy_entry)
+      {:ok, 200, %{"Config" => %{"Labels" => %{"curatorium.instance" => ^instance, "curatorium.generation" => gen} = labels}, "State" => state}} ->
         cond do
-          not d["running"] or gen != d["generation"] or not Map.has_key?(rt.gateways, {name, gen}) ->
+          not d["running"] or gen != d["generation"] or
+              (labels["curatorium.http-proxy"] == "true") != proxy or
+              not Map.has_key?(rt.gateways, {name, gen}) ->
             case Podman.remove(rt.podman, pod_name) do
-              :ok -> ensure_running(rt, instance, name, pod_name, d, false)
+              :ok -> ensure_running(rt, instance, name, pod_name, d, false, proxy_entry)
               {:error, error} -> {error, rt}
             end
-          true -> ensure_running(rt, instance, name, pod_name, d, if(state["Running"], do: :running, else: :created))
+          true -> ensure_running(rt, instance, name, pod_name, d, if(state["Running"], do: :running, else: :created), proxy_entry)
         end
       {:ok, 200, _} -> {"foreign_container_conflict", rt}
       _ -> {"podman_inspect_failed", rt}
     end
   end
 
-  defp ensure_running(rt, _instance, _name, _pod_name, %{"running" => false}, _), do: {"stopped", rt}
-  defp ensure_running(rt, instance, name, pod_name, d, exists) do
+  defp ensure_running(rt, _instance, _name, _pod_name, %{"running" => false}, _, _), do: {"stopped", rt}
+  defp ensure_running(rt, instance, name, pod_name, d, exists, proxy_entry) do
     generation = d["generation"]
     key = {name, generation}
     ipc = private_dir(Path.join(rt.run, name <> "-" <> generation))
@@ -73,7 +120,15 @@ defmodule Curatorium.Runtime do
       :created -> Podman.start(rt.podman, pod_name)
       false ->
         mounts = mounts(rt, name, d, ipc)
-        with :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts),
+        mounts = if proxy_entry do
+          # Only this fixed, statically linked adapter is executable. The code,
+          # data and IPC mounts retain their existing noexec policy.
+          mounts ++ [%{"source" => proxy_entry, "destination" => "/curatorium/proxy-entry",
+            "type" => "bind", "options" => ["bind", "ro", "nosuid", "nodev", "z"]}]
+        else
+          mounts
+        end
+        with :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts, proxy_entry != nil),
              :ok <- Podman.start(rt.podman, pod_name), do: :ok
     end
     {if(result == :ok, do: "running", else: elem(result, 1)), rt}

@@ -41,7 +41,7 @@ def main():
         })
     for manifest in manifests:
         if manifest["name"] == "http":
-            manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; public HTTP response. See definition for allowed methods, limits and response shape.'
+            manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; response has status, content_type, body_base64. An access grant also installs standard http_proxy/https_proxy (HTTP/CONNECT to public ports 80/443) in the caller.'
         if manifest["name"] == "auth":
             manifest["trace_connections"] = False
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})

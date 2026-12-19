@@ -68,14 +68,30 @@ defmodule Curatorium.Podman do
     end
   end
 
-  def create(connection, name, instance, generation, manifest, mounts) do
+  def create(connection, name, instance, generation, manifest, mounts, proxy \\ false) do
     with {:ok, 200, %{"Id" => id}} <- call(connection, "GET", "/images/" <> manifest["image"] <> "/json"),
          true <- id in [manifest["image"], String.replace_prefix(manifest["image"], "sha256:", "")] do
-      spec = %{
+      spec = container_spec(name, instance, generation, manifest, mounts, proxy)
+      case call(connection, "POST", "/containers/create", spec) do
+        {:ok, 201, _} -> :ok
+        _ -> {:error, "podman_create_failed"}
+      end
+    else
+      _ -> {:error, "immutable_image_not_available"}
+    end
+  end
+
+  def container_spec(name, instance, generation, manifest, mounts, proxy) do
+      env = %{"CURATORIUM_SOCKET" => "/curatorium/ipc/s", "HOME" => "/data", "PYTHONDONTWRITEBYTECODE" => "1"}
+      env = if proxy, do: Map.merge(env, Map.new(~w(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY),
+        &{&1, "http://127.0.0.1:3128"})), else: env
+      %{
         "name" => name, "image" => manifest["image"],
-        "entrypoint" => [hd(manifest["command"])], "command" => tl(manifest["command"]), "user" => "0:0",
-        "env" => %{"CURATORIUM_SOCKET" => "/curatorium/ipc/s", "HOME" => "/data", "PYTHONDONTWRITEBYTECODE" => "1"},
-        "labels" => %{"curatorium.instance" => instance, "curatorium.generation" => generation},
+        "entrypoint" => if(proxy, do: ["/curatorium/proxy-entry"], else: [hd(manifest["command"])]),
+        "command" => if(proxy, do: manifest["command"], else: tl(manifest["command"])), "user" => "0:0",
+        "env" => env,
+        "labels" => %{"curatorium.instance" => instance, "curatorium.generation" => generation,
+          "curatorium.http-proxy" => to_string(proxy)},
         "privileged" => false, "cap_drop" => ["ALL"], "no_new_privileges" => true,
         "env_host" => false, "httpproxy" => false, "seccomp_policy" => "default",
         "read_only_filesystem" => true, "read_write_tmpfs" => true,
@@ -86,12 +102,5 @@ defmodule Curatorium.Podman do
         "mounts" => mounts,
         "resource_limits" => %{"memory" => %{"limit" => 536_870_912}, "cpu" => %{"quota" => 100_000, "period" => 100_000}, "pids" => %{"limit" => 128}}
       }
-      case call(connection, "POST", "/containers/create", spec) do
-        {:ok, 201, _} -> :ok
-        _ -> {:error, "podman_create_failed"}
-      end
-    else
-      _ -> {:error, "immutable_image_not_available"}
-    end
   end
 end

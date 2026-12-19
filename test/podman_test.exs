@@ -13,4 +13,33 @@ defmodule Curatorium.PodmanTest do
       %{"Name" => "Podman Engine", "Details" => %{"APIVersion" => "../info"}}
     ]})
   end
+
+  test "HTTP service grant installs a loopback proxy without changing the container network" do
+    cfg = %{"access" => [["shell", "http"], ["worker", "http"], ["dialogue", "llm"]]}
+    assert Curatorium.Runtime.proxy_enabled?(cfg, "shell")
+    assert Curatorium.Runtime.proxy_enabled?(cfg, "worker")
+    refute Curatorium.Runtime.proxy_enabled?(cfg, "dialogue")
+    refute Curatorium.Runtime.proxy_enabled?(%{"access" => [["http", "http"]]}, "http")
+
+    manifest = %{"image" => "sha256:test", "command" => ["/bin/worker", "argument with space"], "network" => false}
+    proxied = Podman.container_spec("worker", "instance", "generation", manifest, [], true)
+    plain = Podman.container_spec("worker", "instance", "generation", manifest, [], false)
+    assert proxied["entrypoint"] == ["/curatorium/proxy-entry"]
+    assert proxied["command"] == manifest["command"]
+    assert plain["entrypoint"] == ["/bin/worker"]
+    assert plain["command"] == ["argument with space"]
+    for key <- ~w(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY) do
+      assert proxied["env"][key] == "http://127.0.0.1:3128"
+      refute Map.has_key?(plain["env"], key)
+    end
+    assert proxied["labels"]["curatorium.http-proxy"] == "true"
+    assert plain["labels"]["curatorium.http-proxy"] == "false"
+    assert proxied["netns"] == plain["netns"]
+    assert proxied["netns"] == %{"nsmode" => "none"}
+    assert proxied["cap_drop"] == ["ALL"]
+    assert proxied["no_new_privileges"]
+    refute proxied["env_host"]
+    refute proxied["httpproxy"]
+  end
+
 end

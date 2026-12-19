@@ -8,6 +8,14 @@ from urllib.parse import urlsplit
 MAX_RESPONSE = 524_288
 
 
+def public_address(host, port):
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
+    if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+        raise ValueError("nonpublic destination")
+    return str(ips[0])
+
+
 def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPONSE):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.fragment:
@@ -15,15 +23,12 @@ def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPON
     port = parts.port or (443 if parts.scheme == "https" else 80)
     if port != (443 if parts.scheme == "https" else 80):
         raise ValueError("unsupported port")
-    addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
-    if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
-        raise ValueError("nonpublic destination")
+    address = public_address(parts.hostname, port)
     host = parts.hostname
     conn = http.client.HTTPSConnection(host, port, timeout=15) if parts.scheme == "https" else http.client.HTTPConnection(host, port, timeout=15)
     # Pin the approved DNS result while retaining TLS hostname verification.
     def connect():
-        raw = socket.create_connection((str(ips[0]), port), 15)
+        raw = socket.create_connection((address, port), 15)
         if parts.scheme == "https":
             try:
                 raw = ssl.create_default_context().wrap_socket(raw, server_hostname=host)

@@ -5,7 +5,7 @@ defmodule Curatorium.Gateway do
   def init({actor, path}) do
     File.rm(path)
     {:ok, listener} = :gen_tcp.listen(0, [
-      :binary, {:ifaddr, {:local, path}}, {:packet, :line}, {:packet_size, 1_048_576},
+      :binary, {:ifaddr, {:local, path}}, {:packet, :line}, {:packet_size, 1_048_576}, {:buffer, 1_048_576},
       {:active, false}, {:backlog, 16}, {:send_timeout, 5_000}, {:send_timeout_close, true}
     ])
     File.chmod!(path, 0o600)
@@ -27,6 +27,7 @@ defmodule Curatorium.Gateway do
 
   defp request(sock, actor) do
     with {:ok, line} <- :gen_tcp.recv(sock, 0, 5_000),
+         true <- String.ends_with?(line, "\n"),
          {:ok, %{"op" => op} = request} <- Jason.decode(line) do
       if op in ["connect", "accept"] do
         core = Process.whereis(Curatorium.Core)

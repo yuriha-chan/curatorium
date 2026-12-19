@@ -21,6 +21,11 @@ const errorLabels: Record<string, string> = {
   denied_or_not_task: "タスク履歴を参照する権限がないか、対象外である。",
   events_denied: "対話タスクに実行イベントの取得権限がない。",
   container_unavailable: "対象コンテナに接続できない。",
+  container_send_failed: "コンテナへの要求送信に失敗した。",
+  container_response_timeout: "コンテナからの応答が時間内に得られなかった。",
+  container_response_closed: "コンテナが応答を返す前に接続を切断した。",
+  container_response_invalid: "コンテナから受信した応答がJSONオブジェクトではない。",
+  container_response_failed: "コンテナから応答を受信できなかった。",
   initialization_denied: "初期化パスワードが一致しない。稼働中のauthサービスからCLIで再取得して入力する。",
   rate_limited: "実行回数の上限に達した。しばらく待って再試行する。",
   authentication_failed: "パスキーの検証に失敗した。",
@@ -227,7 +232,7 @@ function button(label: string, fn: () => Promise<void>, cls = "secondary") {
   }); return b;
 }
 async function refreshAdmin() {
-  const [s, proposals] = await Promise.all([admin("status"), admin("proposals")]);
+  const s = await admin("status");
   const c = el("containers"); c.replaceChildren();
   for (const [name, d] of Object.entries<Reply>(s.containers)) {
     const row = node("div", "", "container-row");
@@ -238,6 +243,12 @@ async function refreshAdmin() {
   }
   el("configuration").replaceChildren(node("pre", pretty({epoch:s.epoch, privileges:s.privileges, access:s.access, messages:s.messages, scheduler:s.scheduler})));
   const p = el("proposals-list"); p.replaceChildren();
+  let proposals;
+  try { proposals = await admin("proposals"); }
+  catch (err) {
+    p.append(node("p", "提案一覧を取得できない: " + explain(err), "empty"));
+    return;
+  }
   if (!proposals.length) p.append(node("p", "提案はまだない。", "empty"));
   for (const item of proposals) {
     const row = node("div", "", "proposal-row");

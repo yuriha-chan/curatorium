@@ -161,6 +161,8 @@ defmodule CuratoriumClient.Router do
     status = cond do
       response["error"] in ["session_required", "sudo_required", "events_denied"] -> 403
       response["error"] == "container_unavailable" -> 503
+      response["error"] == "container_response_timeout" -> 504
+      response["error"] in ["container_send_failed", "container_response_closed", "container_response_invalid", "container_response_failed"] -> 502
       Map.has_key?(response, "error") -> 400
       true -> 200
     end

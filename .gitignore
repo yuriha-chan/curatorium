@@ -1,0 +1,7 @@
+/_build/
+/deps/
+/data/
+/run/
+*.ez
+__pycache__/
+*.pyc

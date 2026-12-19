@@ -1,0 +1,105 @@
+import json
+import os
+import socket
+import time
+from contextlib import contextmanager
+
+SOCKET = os.environ.get("CURATORIUM_SOCKET", "/curatorium/ipc/s")
+LIMIT = 1_048_576
+
+
+def write(sock, value):
+    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(payload) > LIMIT:
+        raise ValueError("message too large")
+    sock.sendall(payload)
+
+
+def read(reader):
+    line = reader.readline(LIMIT + 1)
+    if not line or len(line) > LIMIT or not line.endswith(b"\n"):
+        raise ValueError("invalid message frame")
+    value = json.loads(line)
+    if not isinstance(value, dict):
+        raise ValueError("expected JSON object")
+    return value
+
+
+@contextmanager
+def socket_to(path=SOCKET, timeout=150):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+        with sock.makefile("rb") as reader:
+            yield sock, reader
+    finally:
+        sock.close()
+
+
+def rpc(op, **fields):
+    with socket_to() as (sock, reader):
+        write(sock, {"op": op, **fields})
+        return read(reader)
+
+
+def result(response):
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    return response["ok"]
+
+
+def service(target, request):
+    for _ in range(5):
+        with socket_to() as (sock, reader):
+            write(sock, {"op": "connect", "to": target})
+            reply = read(reader)
+            if reply.get("error") == "service_unavailable":
+                time.sleep(0.5)
+                continue
+            result(reply)
+            write(sock, request)
+            return read(reader)
+    return {"error": "service_unavailable"}
+
+
+def serve(handler):
+    while True:
+        try:
+            with socket_to(timeout=150) as (sock, reader):
+                write(sock, {"op": "accept"})
+                hello = read(reader)
+                result(hello)
+                request = read(reader)
+                try:
+                    reply = handler(hello["source"], request)
+                except Exception:
+                    reply = {"error": "operation_failed"}
+                write(sock, reply)
+        except (OSError, ValueError, RuntimeError):
+            time.sleep(0.5)
+
+
+def endpoint(name, handler):
+    path = "/curatorium/endpoint/" + name
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(path)
+        os.chmod(path, 0o600)
+        listener.listen(8)
+        while True:
+            client, _ = listener.accept()
+            with client:
+                client.settimeout(150)
+                try:
+                    with client.makefile("rb") as reader:
+                        request = read(reader)
+                        write(client, handler(request))
+                except (OSError, ValueError, RuntimeError):
+                    try:
+                        write(client, {"error": "request_failed"})
+                    except OSError:
+                        pass

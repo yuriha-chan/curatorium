@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
+from sdk import socket_to, read, write, result
+
+
+def call(path, request):
+    with socket_to(str(path), timeout=180) as (sock, reader):
+        write(sock, request)
+        return read(reader)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    run = os.environ.get("CURATORIUM_RUN") or str(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "curatorium")
+    parser.add_argument("--run", default=run, type=Path)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for op in ["status", "proposals", "audit", "credential-status", "credential-delete", "credential-check"]:
+        sub.add_parser(op)
+    for op in ["proposal", "review", "approve", "reject"]:
+        p = sub.add_parser(op)
+        p.add_argument("id")
+    p = sub.add_parser("definition")
+    p.add_argument("name")
+    p = sub.add_parser("propose")
+    p.add_argument("file", type=Path)
+    p = sub.add_parser("credential-set")
+    p.add_argument("--endpoint", required=True)
+    p.add_argument("--model", required=True)
+    p = sub.add_parser("chat")
+    p.add_argument("text")
+    args = parser.parse_args()
+    admin = args.run / "admin/admin.sock"
+    op = args.command
+    if op == "chat":
+        response = call(args.run / "user/user.sock", {"text": args.text})
+    elif op == "credential-set":
+        token = getpass.getpass("Provider token: ")
+        response = call(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
+    elif op == "propose":
+        response = call(admin, {"op": "propose", "change": json.loads(args.file.read_text())})
+    elif op in ("approve", "reject"):
+        proposal = result(call(admin, {"op": "proposal", "id": args.id}))
+        if not proposal or proposal["status"] != "pending":
+            raise SystemExit("proposal is not pending")
+        print(json.dumps(proposal, ensure_ascii=False, indent=2))
+        if input("Type the proposal ID to confirm " + op + ": ").strip() != args.id:
+            raise SystemExit("cancelled")
+        review = proposal["review"]
+        digest = hashlib.sha256(review.encode()).hexdigest() if isinstance(review, str) else None
+        response = call(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest})
+    else:
+        request = {"op": op.replace("-", "_")}
+        if hasattr(args, "id"):
+            request["id"] = args.id
+        if hasattr(args, "name"):
+            request["name"] = args.name
+        response = call(admin, request)
+    print(json.dumps(response, ensure_ascii=False, indent=2))
+    return 1 if "error" in response else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, ValueError, OSError) as exc:
+        print("Request failed: " + str(exc), file=sys.stderr)
+        sys.exit(1)

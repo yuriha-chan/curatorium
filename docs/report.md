@@ -1,0 +1,17 @@
+# 実装報告
+
+基本設計及び実装規則に対するソース実装を用意した。初期サービスにはPython標準ライブラリのみを用い、固定フレームワークのPodman連携はUnix socket上のREST APIとして記述した。初期の管理者認証には専用ホストアカウントのUnix socketアクセスを利用し、管理クライアントはCLIとした。LLMはOpenAI互換HTTP APIへの直接token登録方式を採用した。AI監査は実際に登録されたproviderを使用する。
+
+## 実施した検証
+
+Pythonの全ソースをcompileallで検査し、unittest四件（JSON framing、認証情報APIの拒否、HTTP method拒否、非公開宛先拒否）が成功した。bash -nで起動スクリプトの構文を検査した。ExUnitには定義・起動・ACLの分離、タスクのIP通信・承認権限拒否、SQLite永続化の機能契約を記述した。実装の境界はdocs/architecture.md及び各initial/*.mdで明示した。
+
+## 未検証事項
+
+作業環境にElixir、Erlang、Mix、Podman、sqlite3 CLIがなく、OTPのコンパイル、ExUnit、Podman REST APIの実機互換性、namespace/mount/cgroup/SELinux/AppArmor設定の有効性、コンテナの起動・復元、Unix streamの統合、実際のLLMへの通信とAI監査は未検証である。配布ソースを安全性の確認済み環境として扱わないこと。依存解決ができていないためmix.lockは含めていない。
+
+## 残作業と設計上の選択
+
+OAuthのブラウザフロー、汎用的な外部認証情報管理、SNS・データベース・検索等の追加サービス、GUIの管理クライアント、バックアップ・移送は含めない。HTTPは標準ポート・GET/HEAD/POST・制限付き本文に絞る。LLMのprovider検証は明示的なcredential-checkで行う。スケジューラーの初期機能はheartbeat配送であり、fugen固有の活動目的やデータモデルは実装していない。
+
+固定部分は構成変更を直列化し、Podman操作も同期的に照合する。このためPodmanが遅い場合にはRPCの応答も遅れる。承認後の実行反映は収束型で、コンテナ生成に失敗しても承認結果を取り消さない。rootを更新して機能を損なった場合やrootの権限を除去した場合の回復はホスト管理者の責務である。停止した定義の削除、永続履歴の保有期間、コード・データのディスクquota、relayの総通信量・総時間、専用ホストのegressポリシーを含む運用制御は別途検討する。監査の厳格さは権限と接続関係に応じた追加評価で表現し、強制的な静的解析やベースイメージの完全自動監査は実装しない。

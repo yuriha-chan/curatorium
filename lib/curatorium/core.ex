@@ -1,0 +1,347 @@
+defmodule Curatorium.Core do
+  use GenServer
+  alias Curatorium.{Store, Policy, Runtime, Gateway, Relay}
+
+  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  def init(_) do
+    runtime = Runtime.init()
+    db = Store.open(Path.join(runtime.data, "curatorium.sqlite3"))
+    {epoch, cfg} = load_config(db)
+    state = %{db: db, epoch: epoch, cfg: cfg, runtime: runtime, offers: %{}, relays: %{}}
+    send(self(), :tick)
+    {:ok, state}
+  end
+
+  defp load_config(db) do
+    case Store.query(db, "SELECT epoch, document FROM config WHERE id=1") do
+      [[epoch, doc]] -> {epoch, Jason.decode!(doc)}
+      [] ->
+        input = System.fetch_env!("CURATORIUM_BOOTSTRAP") |> File.read!() |> Jason.decode!()
+        cfg = Map.put(Policy.empty(), "instance", String.slice(Policy.token(), 0, 12))
+        cfg = Enum.reduce(input["manifests"], cfg, fn m, acc ->
+          {:ok, acc} = Policy.apply_change(acc, %{"action" => "define", "manifest" => m})
+          {:ok, acc} = Policy.apply_change(acc, %{"action" => "state", "name" => m["name"], "running" => true})
+          acc
+        end)
+        true = Policy.active?(cfg, "root")
+        {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
+        cfg = Enum.reduce(input["changes"], cfg, fn c, acc ->
+          true = c["action"] in ["access", "message_access", "scheduler", "privilege"]
+          {:ok, acc} = Policy.apply_change(acc, c)
+          acc
+        end)
+        Store.transaction(db, fn ->
+          Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
+          Store.audit(db, "$host", "bootstrap", %{"instance" => cfg["instance"]})
+        end)
+        {0, cfg}
+    end
+  end
+
+  defp ok(value \\ true), do: %{"ok" => value}
+  defp err(reason), do: %{"error" => reason}
+  defp now, do: System.system_time(:second)
+
+  defp actor?(s, {name, generation}) do
+    case s.cfg["containers"][name] do
+      %{"running" => true, "generation" => ^generation} -> true
+      _ -> false
+    end
+  end
+
+  def handle_call({:rpc, {name, _} = actor, request}, _from, s) do
+    if actor?(s, actor) do
+      {result, s} = rpc(s, name, request)
+      {:reply, result, s}
+    else
+      {:reply, err("inactive_identity"), s}
+    end
+  end
+
+  def handle_call({:stream, {name, _} = actor, request, sock}, _, s) do
+    s = if actor?(s, actor), do: stream(s, name, request, sock), else: reject_socket(s, sock, "inactive_identity")
+    {:reply, :ok, s}
+  end
+
+  def handle_info(:tick, s) do
+    s = expire_offers(s)
+    s = %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}
+    schedule(s)
+    Process.send_after(self(), :tick, 5_000)
+    {:noreply, s}
+  end
+
+  def handle_info(:reconcile, s), do: {:noreply, %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}}
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, s), do: {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
+
+  defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body}) do
+    if [name, target] in s.cfg["messages"] and Policy.active?(s.cfg, target) do
+      {enqueue(s, name, target, body), s}
+    else
+      {err("message_denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "receive"}) do
+    result = Store.transaction(s.db, fn ->
+      case Store.query(s.db, "SELECT id,sender,body FROM messages WHERE target=? ORDER BY id LIMIT 1", [name]) do
+        [] -> ok(nil)
+        [[id, sender, body]] ->
+          Store.query(s.db, "DELETE FROM messages WHERE id=?", [id])
+          ok(%{"id" => id, "from" => sender, "body" => Jason.decode!(body)})
+      end
+    end)
+    {result, s}
+  end
+
+  defp rpc(s, name, %{"op" => "propose", "change" => %{"action" => action} = change}) do
+    with true <- action in Policy.actions(),
+         true <- Policy.privileged?(s.cfg, name, "propose:" <> action),
+         {:ok, _} <- Policy.apply_change(s.cfg, change),
+         [[count]] <- Store.query(s.db, "SELECT count(*) FROM proposals WHERE status='pending'"),
+         true <- count < 64,
+         [] <- Store.query(s.db, "SELECT id FROM proposals WHERE actor=? AND created>? LIMIT 1", [name, now() - 60]) do
+      id = Policy.token()
+      Store.transaction(s.db, fn ->
+        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created) VALUES(?,?,?,?,'pending',?)",
+          [id, s.epoch, name, Jason.encode!(change), now()])
+        Store.audit(s.db, name, "proposed", %{"id" => id, "action" => action})
+      end)
+      {ok(id), s}
+    else
+      {:error, reason} -> {err(reason), s}
+      _ -> {err("proposal_denied_or_rate_limited"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "status"}) do
+    if root_privilege?(s, name, "inspect") do
+      defs = Map.new(s.cfg["containers"], fn {n, d} ->
+        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind image network shared endpoint)))}
+      end)
+      {ok(%{"epoch" => s.epoch, "containers" => defs, "runtime" => s.runtime.status,
+        "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
+        "scheduler" => s.cfg["scheduler"]}), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "definition", "name" => target}) do
+    if root_privilege?(s, name, "inspect"), do: {ok(s.cfg["containers"][target]), s}, else: {err("denied"), s}
+  end
+
+  defp rpc(s, name, %{"op" => "proposals"}) do
+    if root_privilege?(s, name, "inspect") do
+      rows = Store.query(s.db, "SELECT id,epoch,actor,status,created,decided FROM proposals ORDER BY created DESC LIMIT 100")
+      {ok(Enum.map(rows, fn [id, epoch, actor, status, created, decided] ->
+        %{"id" => id, "epoch" => epoch, "actor" => actor, "status" => status, "created" => created, "decided" => decided}
+      end)), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "proposal", "id" => id}) when is_binary(id) do
+    if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id)), s}, else: {err("denied"), s}
+  end
+
+  defp rpc(s, name, %{"op" => "audit"}) do
+    if root_privilege?(s, name, "inspect") do
+      rows = Store.query(s.db, "SELECT at,actor,event,detail FROM audit ORDER BY id DESC LIMIT 100")
+      {ok(Enum.map(rows, fn [at, actor, event, detail] ->
+        %{"at" => at, "actor" => actor, "event" => event, "detail" => Jason.decode!(detail)}
+      end)), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "record_review", "id" => id, "review" => review})
+      when is_binary(id) and is_binary(review) and byte_size(review) in 1..24_000 do
+    p = proposal(s, id)
+    if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["epoch"] == s.epoch do
+      Store.transaction(s.db, fn ->
+        Store.query(s.db, "UPDATE proposals SET review=? WHERE id=? AND status='pending' AND epoch=?",
+          [review, id, s.epoch])
+        Store.audit(s.db, name, "review_recorded", %{"id" => id})
+      end)
+      {ok(), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "decide", "id" => id, "approve" => approve} = request)
+      when is_binary(id) and is_boolean(approve) do
+    p = proposal(s, id)
+    if p && p["status"] == "pending" && root_privilege?(s, name, "approve:" <> p["change"]["action"]) &&
+      (not approve or (is_binary(p["review"]) and digest(p["review"]) == request["review_digest"])) do
+      decide(s, name, p, approve)
+    else
+      {err("decision_denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "schedule_decision", "nonce" => nonce, "delivery" => delivery}) when is_binary(nonce) do
+    settings = s.cfg["scheduler"]
+    case Store.query(s.db, "SELECT nonce,epoch FROM schedule WHERE id=1") do
+      [[^nonce, epoch]] when epoch == s.epoch ->
+        if settings && settings["decider"] == name do
+          result = Store.transaction(s.db, fn ->
+            result = case delivery do
+              nil -> ok()
+              %{"to" => target, "body" => body} ->
+                if target in settings["targets"] and Policy.active?(s.cfg, target),
+                  do: enqueue(s, "$scheduler", target, body), else: err("scheduler_target_denied")
+              _ -> err("invalid_delivery")
+            end
+            Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
+            result
+          end)
+          {result, s}
+        else
+          {err("denied"), s}
+        end
+      _ -> {err("invalid_nonce"), s}
+    end
+  end
+
+  defp rpc(s, _, _), do: {err("unknown_operation"), s}
+
+  defp digest(text), do: Base.encode16(:crypto.hash(:sha256, text), case: :lower)
+
+  defp root_privilege?(s, name, privilege), do: name == "root" and Policy.privileged?(s.cfg, name, privilege)
+
+  defp proposal(s, id) do
+    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided FROM proposals WHERE id=?", [id]) do
+      [[id, epoch, actor, change, review, status, created, decided]] ->
+        %{"id" => id, "epoch" => epoch, "actor" => actor, "change" => Jason.decode!(change),
+          "review" => review, "status" => status, "created" => created, "decided" => decided}
+      [] -> nil
+    end
+  end
+
+  defp decide(s, name, p, false) do
+    Store.transaction(s.db, fn ->
+      Store.query(s.db, "UPDATE proposals SET status='rejected',decided=? WHERE id=?", [now(), p["id"]])
+      Store.audit(s.db, name, "rejected", %{"id" => p["id"]})
+    end)
+    {ok(), s}
+  end
+
+  defp decide(s, name, p, true) do
+    with true <- p["epoch"] == s.epoch,
+         true <- is_binary(p["review"]),
+         true <- now() - p["created"] >= 30,
+         true <- Policy.privileged?(s.cfg, p["actor"], "propose:" <> p["change"]["action"]),
+         {:ok, cfg} <- Policy.apply_change(s.cfg, p["change"]) do
+      epoch = s.epoch + 1
+      Store.transaction(s.db, fn ->
+        Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
+        Store.query(s.db, "UPDATE proposals SET status='approved',decided=? WHERE id=?", [now(), p["id"]])
+        Store.query(s.db, "UPDATE proposals SET status='stale',decided=? WHERE status='pending'", [now()])
+        Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
+        Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
+        case p["change"] do
+          %{"action" => "message_access", "allow" => false, "from" => f, "to" => t} ->
+            Store.query(s.db, "DELETE FROM messages WHERE sender=? AND target=?", [f, t])
+          %{"action" => "define", "manifest" => %{"name" => n}} ->
+            Store.query(s.db, "DELETE FROM messages WHERE sender=? OR target=?", [n, n])
+          %{"action" => "state", "name" => n} ->
+            Store.query(s.db, "DELETE FROM messages WHERE sender=? OR target=?", [n, n])
+          _ -> :ok
+        end
+        Store.audit(s.db, name, "approved", %{"id" => p["id"], "epoch" => epoch})
+      end)
+      s = close_streams(s)
+      send(self(), :reconcile)
+      {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), %{s | cfg: cfg, epoch: epoch}}
+    else
+      _ -> {err("approval_requires_current_review_authorization_and_delay"), s}
+    end
+  end
+
+  defp enqueue(s, sender, target, body) do
+    encoded = Jason.encode!(body)
+    [[count]] = Store.query(s.db, "SELECT count(*) FROM messages WHERE target=?", [target])
+    if byte_size(encoded) <= 32_768 and count < 128 do
+      Store.query(s.db, "INSERT INTO messages(sender,target,body) VALUES(?,?,?)", [sender, target, encoded])
+      ok()
+    else
+      err("message_limit")
+    end
+  end
+
+  defp schedule(s) do
+    if settings = s.cfg["scheduler"] do
+      [[last, _nonce]] = Store.query(s.db, "SELECT last_at,nonce FROM schedule WHERE id=1")
+      if now() >= last + settings["minutes"] * 60 and Policy.active?(s.cfg, settings["decider"]) do
+        Store.transaction(s.db, fn ->
+          nonce = Policy.token()
+          Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler' AND target=?", [settings["decider"]])
+          case enqueue(s, "$scheduler", settings["decider"], %{"type" => "decide", "nonce" => nonce, "targets" => settings["targets"]}) do
+            %{"ok" => true} -> Store.query(s.db, "UPDATE schedule SET last_at=?,nonce=?,epoch=? WHERE id=1", [now(), nonce, s.epoch])
+            _ -> :ok
+          end
+        end)
+      end
+    end
+  end
+
+  defp stream(s, name, %{"op" => "accept"}, sock) do
+    offers = Map.get(s.offers, name, [])
+    if s.cfg["containers"][name]["manifest"]["kind"] == "service" and length(offers) < 8 do
+      %{s | offers: Map.put(s.offers, name, offers ++ [{sock, System.monotonic_time(:second)}])}
+    else
+      reject_socket(s, sock, "accept_denied_or_busy")
+    end
+  end
+
+  defp stream(s, name, %{"op" => "connect", "to" => target}, sock) do
+    cond do
+      not ([name, target] in s.cfg["access"]) or not Policy.active?(s.cfg, target) ->
+        reject_socket(s, sock, "service_denied")
+      map_size(s.relays) >= 64 ->
+        reject_socket(s, sock, "relay_limit")
+      true ->
+        case Map.get(s.offers, target, []) do
+          [] -> reject_socket(s, sock, "service_unavailable")
+          [{peer, _} | rest] ->
+            s = %{s | offers: Map.put(s.offers, target, rest)}
+            case Relay.start(sock, peer, name) do
+              {:ok, pid} -> %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
+              _ -> s
+            end
+        end
+    end
+  end
+
+  defp stream(s, _, _, sock), do: reject_socket(s, sock, "invalid_stream")
+
+  defp reject_socket(s, sock, reason) do
+    Gateway.send_json(sock, err(reason))
+    :gen_tcp.close(sock)
+    s
+  end
+
+  defp expire_offers(s) do
+    offers = Map.new(s.offers, fn {name, offers} ->
+      {expired, remaining} = Enum.split_with(offers, fn {_, ts} -> System.monotonic_time(:second) - ts >= 30 end)
+      for {sock, _} <- expired, do: :gen_tcp.close(sock)
+      {name, remaining}
+    end)
+    %{s | offers: offers}
+  end
+
+  defp close_streams(s) do
+    for {_name, offers} <- s.offers, {sock, _} <- offers, do: :gen_tcp.close(sock)
+    for {ref, pid} <- s.relays do
+      Process.demonitor(ref, [:flush])
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+    %{s | offers: %{}, relays: %{}}
+  end
+end

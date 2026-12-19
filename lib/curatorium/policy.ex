@@ -1,0 +1,91 @@
+defmodule Curatorium.Policy do
+  @actions ~w(define state privilege access message_access scheduler)
+  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect)
+  def privileges, do: @privileges
+  def actions, do: @actions
+  def name?(name), do: is_binary(name) and Regex.match?(~r/\A[a-z][a-z0-9-]{0,23}\z/, name)
+  def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+  def empty, do: %{"containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [], "scheduler" => nil}
+  def active?(cfg, name), do: match?(%{"running" => true}, cfg["containers"][name])
+  def privileged?(cfg, name, privilege), do: privilege in Map.get(cfg["privileges"], name, [])
+
+  def manifest?(m) when is_map(m) do
+    Map.keys(m) |> Enum.sort() ==
+      Enum.sort(~w(name kind image command files security network shared endpoint)) and
+      name?(m["name"]) and m["kind"] in ~w(task service) and
+      is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
+      is_list(m["command"]) and length(m["command"]) in 1..16 and
+      Enum.all?(m["command"], &(is_binary(&1) and byte_size(&1) in 1..2048 and not String.contains?(&1, <<0>>))) and
+      is_map(m["files"]) and map_size(m["files"]) in 1..32 and
+      Enum.all?(m["files"], fn {k, v} ->
+        is_binary(k) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/, k) and is_binary(v)
+      end) and is_binary(m["security"]) and byte_size(m["security"]) in 1..24000 and
+      is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
+      is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user"] and
+      (m["endpoint"] != "admin" or m["name"] == "root") and
+      (m["endpoint"] != "user" or m["name"] == "dialogue") and
+      byte_size(Jason.encode!(m)) <= 100_000
+  end
+  def manifest?(_), do: false
+
+  def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
+    if manifest?(m) and (map_size(cfg["containers"]) < 32 or cfg["containers"][m["name"]] != nil) and
+       not Enum.any?(cfg["containers"], fn {n, d} ->
+         n != m["name"] and m["endpoint"] != nil and d["manifest"]["endpoint"] == m["endpoint"]
+       end) and (m["name"] != "root" or (m["kind"] == "task" and m["endpoint"] == "admin" and not m["shared"])) and
+       not (m["kind"] == "task" and Enum.any?(cfg["access"], fn [_, to] -> to == m["name"] end)) and
+       not (m["kind"] != "task" and cfg["scheduler"] != nil and
+         (cfg["scheduler"]["decider"] == m["name"] or m["name"] in cfg["scheduler"]["targets"])) do
+      previous = cfg["containers"][m["name"]]
+      definition = %{"manifest" => m, "generation" => token(), "running" => if(previous, do: previous["running"], else: false)}
+      {:ok, put_in(cfg, ["containers", m["name"]], definition)}
+    else
+      {:error, "invalid_manifest"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "state", "name" => n, "running" => r} = c) when map_size(c) == 3 do
+    if cfg["containers"][n] && is_boolean(r) && (n != "root" or r) do
+      {:ok, put_in(cfg, ["containers", n], %{
+        cfg["containers"][n] | "running" => r, "generation" => token()})}
+    else
+      {:error, "invalid_state"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "privilege", "name" => n, "privileges" => p} = c) when map_size(c) == 3 do
+    if cfg["containers"][n] && is_list(p) && Enum.all?(p, &(&1 in @privileges)) &&
+       (n == "root" or Enum.all?(p, &String.starts_with?(&1, "propose:"))) do
+      {:ok, put_in(cfg, ["privileges", n], Enum.uniq(p))}
+    else
+      {:error, "invalid_privileges"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
+    if name?(f) and name?(t) and cfg["containers"][f] != nil and
+      match?(%{"manifest" => %{"kind" => "service"}}, cfg["containers"][t]) and is_boolean(a) do
+      entries = Enum.reject(cfg["access"], &(&1 == [f, t]))
+      {:ok, Map.put(cfg, "access", if(a, do: [[f, t] | entries], else: entries))}
+    else
+      {:error, "invalid_access"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "message_access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
+    if name?(f) and name?(t) and cfg["containers"][f] != nil and cfg["containers"][t] != nil and is_boolean(a) do
+      entries = Enum.reject(cfg["messages"], &(&1 == [f, t]))
+      {:ok, Map.put(cfg, "messages", if(a, do: [[f, t] | entries], else: entries))}
+    else
+      {:error, "invalid_message_access"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "scheduler", "settings" => nil} = c) when map_size(c) == 2,
+    do: {:ok, Map.put(cfg, "scheduler", nil)}
+  def apply_change(cfg, %{"action" => "scheduler", "settings" => %{"decider" => d, "targets" => ts, "minutes" => mins} = s} = c)
+      when map_size(c) == 2 and map_size(s) == 3 do
+    if is_list(ts) and ts != [] and length(ts) <= 32 and is_integer(mins) and mins in 1..1440 and
+       Enum.all?([d | ts], &match?(%{"manifest" => %{"kind" => "task"}}, cfg["containers"][&1])) do
+      {:ok, Map.put(cfg, "scheduler", s)}
+    else
+      {:error, "invalid_schedule"}
+    end
+  end
+  def apply_change(_, _), do: {:error, "invalid_change"}
+end

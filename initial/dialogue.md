@@ -1,0 +1,2 @@
+# dialogue security model
+The host user socket receives dialogue, not administrative actions. The task can request a completion from the configured LLM service and receives scheduler messages; prompts are disclosed to the configured provider. It does not interpret prompts or completions as privilege requests. Its code is mounted read-only; private activity data records scheduler messages. No shared storage or IP networking.

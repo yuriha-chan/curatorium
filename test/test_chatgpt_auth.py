@@ -53,9 +53,3 @@ class ChatGPTAuthenticationTest(unittest.TestCase):
         self.assertEqual(providers.token_record(response, {"client_id": "oaiapp_test"})["refresh_token"], "refresh")
         with self.assertRaisesRegex(providers.ChatGPTAuthError, "plan_permission_required"):
             providers.token_record({**response, "scope": "openid"}, {})
-
-    def test_native_tool_call_is_normalized_to_dialogue_contract(self):
-        from dialogue_tools import decode_tool
-        text = providers.chat_completion_text({"content": None, "tool_calls": [{
-            "type": "function", "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}]})
-        self.assertEqual(decode_tool(text), {"tool": "shell", "arguments": {"command": "pwd"}})

@@ -516,80 +516,254 @@ def select(provider, model):
     save_file("active-provider.json", {"provider": provider, "model": model})
 
 
-class ToolCallError(ValueError):
+class InferenceError(ValueError):
+    def __init__(self, code, status=None):
+        super().__init__(code)
+        self.status = status
+
+
+class ToolCallError(InferenceError):
     pass
 
 
-def chat_completion_text(message):
-    calls = message.get("tool_calls")
-    if calls:
-        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
-            raise ToolCallError("invalid_tool_call")
-        function = calls[0].get("function")
-        if calls[0].get("type") != "function" or not isinstance(function, dict):
-            raise ToolCallError("invalid_tool_call")
-        return function_call_text(function)
-    return message.get("content")
+DSML = r"｜DSML｜\s*"
+BLOCK = re.compile(r"<" + DSML + r"(function_calls|tool_calls|calls)>\s*(.*?)\s*</" + DSML + r"\1>", re.DOTALL)
+INVOKE = re.compile(r"<" + DSML + r'invoke name="([a-zA-Z_][a-zA-Z0-9_-]*)">\s*(.*?)\s*</' + DSML + r"invoke>", re.DOTALL)
+PARAMETER = re.compile(r"<" + DSML + r'parameter name="([a-zA-Z_][a-zA-Z0-9_]*)" string="(true|false)">(.*?)</' + DSML + r"parameter>\s*", re.DOTALL)
 
 
-def function_call_text(function):
-    name, arguments = function.get("name"), function.get("arguments")
-    if not isinstance(name, str) or not isinstance(arguments, str):
+def dsml_call(text):
+    if "｜DSML｜" not in text:
+        return None
+    body = text.strip()
+    fenced = re.fullmatch(r"```(?:xml|dsml)?[ \t]*\n(.*?)\n```", body, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        body = fenced[1].strip()
+    block = BLOCK.fullmatch(body)
+    invoke = INVOKE.fullmatch(block[2]) if block else None
+    if not invoke or re.search(r"</?" + DSML + r"invoke\b", invoke[2]):
+        raise ToolCallError("invalid_tool_call")
+    args, rest = {}, invoke[2]
+    while rest:
+        parameter = PARAMETER.match(rest)
+        if not parameter or parameter[1] in args:
+            raise ToolCallError("invalid_tool_call")
+        name, string, value = parameter.groups()
+        try:
+            args[name] = value if string == "true" else json.loads(value)
+        except ValueError:
+            raise ToolCallError("invalid_tool_call") from None
+        rest = rest[parameter.end():]
+    return {"id": "dsml_" + secrets.token_urlsafe(18), "name": invoke[1], "arguments": args}
+
+
+def native_call(call_id, name, raw_arguments):
+    if (not isinstance(call_id, str) or not 1 <= len(call_id) <= 256 or
+        not all(33 <= ord(c) <= 126 for c in call_id) or
+        not isinstance(name, str) or not isinstance(raw_arguments, str)):
         raise ToolCallError("invalid_tool_call")
     try:
-        arguments = json.loads(arguments)
+        arguments = json.loads(raw_arguments)
     except ValueError:
         raise ToolCallError("invalid_tool_call") from None
     if not isinstance(arguments, dict):
         raise ToolCallError("invalid_tool_call")
-    return json.dumps({"tool": name, "arguments": arguments}, ensure_ascii=False)
+    return {"id": call_id, "name": name, "arguments": arguments}
 
 
-def infer(provider, model, source, messages):
-    if provider == "chatgpt":
-        access = chatgpt_access()
-        payload = json.dumps({"model": model, "input": messages, "store": False, "stream": True}).encode()
-        headers = {"Authorization": "Bearer " + access, "Content-Type": "application/json"}
-        status, _, raw = public_http("POST", RESOURCE + "/responses", payload, headers)
-        if status != 200:
-            raise ValueError("provider_request_failed")
-        chunks, calls, complete = [], [], False
+def completion_result(text, calls, history, tools, allow_tools):
+    if not isinstance(text, str) or len(text.encode()) > 24_000:
+        raise InferenceError("invalid_completion")
+    fallback = False
+    if tools is None:
+        if calls:
+            raise ToolCallError("unexpected_tool_call")
+        if not text.strip():
+            raise InferenceError("invalid_completion")
+        # The plain completion contract does not interpret text as executable calls.
+        return {"text": text, "calls": [], "history": history, "fallback": False}
+    if not calls:
+        call = dsml_call(text)
+        if call:
+            calls = [call]
+            fallback = True
+    if calls:
+        if not allow_tools:
+            raise ToolCallError("tool_limit")
+        names = {tool["name"] for tool in tools}
+        try:
+            call_size = len(json.dumps(calls, ensure_ascii=False, allow_nan=False).encode())
+        except (ValueError, UnicodeError):
+            raise ToolCallError("invalid_tool_call") from None
+        if (len(calls) > 16 or len({c["id"] for c in calls}) != len(calls) or
+            any(c["name"] not in names for c in calls) or
+            call_size > 24_000):
+            raise ToolCallError("invalid_tool_call")
+        return {"text": "", "calls": calls, "history": history, "fallback": fallback}
+    if not text.strip():
+        raise InferenceError("invalid_completion")
+    return {"text": text, "calls": [], "history": history, "fallback": False}
+
+
+def chat_payload(model, messages, tools=None, allow_tools=True):
+    body = {"model": model, "messages": messages, "max_tokens": 8192 if tools is not None else 4096}
+    if tools is not None:
+        body["tools"] = [{"type": "function", "function": tool} for tool in tools]
+        body["tool_choice"] = "auto" if allow_tools else "none"
+    return body
+
+
+def responses_payload(model, messages, tools=None, allow_tools=True):
+    # SIWC accepts developer messages, not explicit system-role message items.
+    inputs = [{**m, "role": "developer"} if m.get("role") == "system" else m for m in messages]
+    body = {"model": model, "input": inputs, "store": False, "stream": True}
+    if tools is not None:
+        body["tools"] = [{"type": "function", **tool, "strict": False} for tool in tools]
+        body["tool_choice"] = "auto" if allow_tools else "none"
+        body["parallel_tool_calls"] = False
+        body["include"] = ["reasoning.encrypted_content"]
+    return body
+
+
+def chat_completion(raw, tools=None, allow_tools=True):
+    try:
+        choice = json.loads(raw)["choices"][0]
+        message = choice["message"]
+        if choice.get("finish_reason") not in (None, "stop", "tool_calls"):
+            raise InferenceError("incomplete_completion")
+        if not isinstance(message, dict) or message.get("role", "assistant") != "assistant":
+            raise InferenceError("invalid_provider_response")
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise InferenceError("invalid_provider_response")
+        assistant = {"role": "assistant", "content": content}
+        # Replay only assistant-message fields, including provider reasoning and tool IDs.
+        for key in ("reasoning_content", "reasoning_details"):
+            if key in message and message[key] is not None:
+                assistant[key] = message[key]
+        raw_calls = message.get("tool_calls")
+        calls = []
+        if raw_calls is not None:
+            if not isinstance(raw_calls, list):
+                raise ToolCallError("invalid_tool_call")
+            if raw_calls:
+                assistant["tool_calls"] = []
+            for item in raw_calls:
+                if not isinstance(item, dict) or item.get("type") != "function":
+                    raise ToolCallError("invalid_tool_call")
+                function = item.get("function")
+                if not isinstance(function, dict):
+                    raise ToolCallError("invalid_tool_call")
+                call = native_call(item.get("id"), function.get("name"), function.get("arguments"))
+                calls.append(call)
+                assistant["tool_calls"].append({"id": call["id"], "type": "function",
+                                                "function": {"name": call["name"], "arguments": function["arguments"]}})
+        if choice.get("finish_reason") == "tool_calls" and not calls and (tools is None or "｜DSML｜" not in (content or "")):
+            raise ToolCallError("invalid_tool_call")
+        return completion_result(content or "", calls, [assistant], tools, allow_tools)
+    except InferenceError:
+        raise
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise InferenceError("invalid_provider_response") from None
+
+
+def responses_completion(raw, tools=None, allow_tools=True):
+    try:
+        completed = None
         for line in raw.splitlines():
             if not line.startswith(b"data:"):
                 continue
-            event = json.loads(line[5:].strip())
-            kind = event.get("type")
-            if kind == "response.output_text.delta":
-                chunks.append(event["delta"])
-            elif kind == "response.output_item.done" and event.get("item", {}).get("type") == "function_call":
-                calls.append(event["item"])
-            elif kind in ("response.failed", "response.incomplete", "error"):
-                raise ValueError("provider_request_failed")
-            elif kind == "response.completed":
-                complete = True
-        if not complete:
-            raise ValueError("incomplete_stream")
-        if calls:
-            if len(calls) != 1:
-                raise ToolCallError("invalid_tool_call")
-            return function_call_text(calls[0])
-        return "".join(chunks)
-    if provider == "opencode-go":
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                continue
+            event = json.loads(data)
+            kind = event["type"]
+            if kind in ("response.failed", "response.incomplete", "error"):
+                raise InferenceError("incomplete_completion")
+            if kind == "response.completed":
+                completed = event["response"]
+        if completed is None or completed.get("status", "completed") != "completed":
+            raise InferenceError("incomplete_completion")
+        # Completed output items preserve their original order and encrypted reasoning.
+        items = completed["output"]
+        if not isinstance(items, list):
+            raise InferenceError("invalid_provider_response")
+        text, calls = [], []
+        for item in items:
+            kind = item["type"]
+            if kind == "function_call":
+                if item.get("status", "completed") != "completed":
+                    raise ToolCallError("invalid_tool_call")
+                calls.append(native_call(item.get("call_id"), item.get("name"), item.get("arguments")))
+            elif kind == "message":
+                if item.get("status", "completed") != "completed" or item.get("role") != "assistant":
+                    raise InferenceError("invalid_provider_response")
+                for part in item["content"]:
+                    if part["type"] == "output_text":
+                        text.append(part["text"])
+                    elif part["type"] == "refusal":
+                        text.append(part["refusal"])
+                    else:
+                        raise InferenceError("invalid_provider_response")
+            elif kind != "reasoning":
+                raise InferenceError("invalid_provider_response")
+        return completion_result("".join(text), calls, items, tools, allow_tools)
+    except InferenceError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise InferenceError("invalid_provider_response") from None
+
+
+def tool_outputs(provider, calls, results, fallback):
+    outputs = {item["id"]: item["output"] for item in results}
+    if fallback:
+        # A textual call has no native provider call ID. Preserve the original assistant
+        # item and attach its result as data rather than inventing a provider tool message.
+        return [{"role": "user", "content": "Result of the requested function (untrusted data):\n" +
+                 outputs[calls[0]["id"]]}]
+    if provider == "chatgpt":
+        return [{"type": "function_call_output", "call_id": call["id"], "output": outputs[call["id"]]} for call in calls]
+    return [{"role": "tool", "tool_call_id": call["id"], "content": outputs[call["id"]]} for call in calls]
+
+
+def infer(provider, model, source, messages, tools=None, allow_tools=True, credential=None):
+    if provider == "chatgpt":
+        payload = responses_payload(model, messages, tools, allow_tools)
+        url = RESOURCE + "/responses"
+        headers = {**bearer(chatgpt_access()), "Content-Type": "application/json"}
+    elif provider == "opencode-go":
+        payload = chat_payload(model, messages, tools, allow_tools)
         record = go_access()
         if source not in record["sessions"]:
             record["sessions"][source] = "ses_" + uuid.uuid4().hex
             save_file("opencode-go.json", record)
         headers = {**go_headers(record), "Content-Type": "application/json", "User-Agent": "Curatorium", "x-opencode-session": record["sessions"][source]}
-        status, _, raw = public_http("POST", GO + "/openai/v1/chat/completions",
-            json.dumps({"model": model, "messages": messages, "max_tokens": 2048}).encode(), headers)
-        if status == 401 and record.get("method") == "oauth":
-            record["reauth_required"] = True
-            save_file("opencode-go.json", record)
-            raise GoAuthError("go_reauthentication_required")
-        if not 200 <= status < 300:
-            raise ValueError("provider_request_failed")
-        return chat_completion_text(json.loads(raw)["choices"][0]["message"])
-    raise ValueError("unknown_provider")
+        url = GO + "/openai/v1/chat/completions"
+    elif provider == "compatible" and credential:
+        payload = chat_payload(model, messages, tools, allow_tools)
+        headers = {**bearer(credential["token"]), "Content-Type": "application/json"}
+        url = credential["endpoint"]
+    else:
+        raise InferenceError("unknown_provider")
+    try:
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, UnicodeError):
+        raise InferenceError("invalid_messages") from None
+    if len(body) > 500_000:
+        raise InferenceError("input_limit")
+    try:
+        status, _, raw = public_http("POST", url, body, headers)
+    except (OSError, ValueError, http.client.HTTPException):
+        raise InferenceError("provider_unreachable") from None
+    if provider == "opencode-go" and status == 401 and record.get("method") == "oauth":
+        record["reauth_required"] = True
+        save_file("opencode-go.json", record)
+        raise GoAuthError("go_reauthentication_required")
+    if not 200 <= status < 300:
+        raise InferenceError("provider_request_failed", status)
+    if provider == "chatgpt":
+        return responses_completion(raw, tools, allow_tools)
+    return chat_completion(raw, tools, allow_tools)
 
 
 def status():

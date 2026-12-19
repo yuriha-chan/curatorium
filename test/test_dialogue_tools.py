@@ -4,32 +4,16 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
-from dialogue_tools import decode_tool, call_tool
+from dialogue_tools import TOOLS, call_tool
+from llm import valid_tools
 from shell import execute, handle
 
 
 class DialogueToolsTest(unittest.TestCase):
-    def test_structured_tool_selection(self):
-        self.assertIsNone(decode_tool("Run a command"))
-        with self.assertRaisesRegex(ValueError, "invalid_tool_call"):
-            decode_tool('{"tool":"shell","arguments":"echo"}')
-        self.assertEqual(decode_tool('{"tool":"shell","arguments":{"command":"pwd"}}'),
-                         {"tool": "shell", "arguments": {"command": "pwd"}})
-
-    def test_dsml_tool_arguments(self):
-        for tag in ("function_calls", "tool_calls", "calls"):
-            block = f'''<｜DSML｜{tag}>
-<｜DSML｜ invoke name="service">
-<｜DSML｜ parameter name="to" string="true">memory</｜DSML｜ parameter>
-<｜DSML｜ parameter name="request" string="false">{{"op":"search","query":"日本語"}}</｜DSML｜ parameter>
-</｜DSML｜ invoke>
-</｜DSML｜{tag}>'''
-            self.assertEqual(decode_tool(block), {"tool": "service", "arguments": {
-                "to": "memory", "request": {"op": "search", "query": "日本語"}}})
-        self.assertEqual(decode_tool('```json\n{"tool":"shell","arguments":{"command":"pwd"}}\n```'),
-                         {"tool": "shell", "arguments": {"command": "pwd"}})
-        with self.assertRaisesRegex(ValueError, "invalid_tool_call"):
-            decode_tool('<｜DSML｜tool_calls><｜DSML｜invoke name="shell">')
+    def test_native_tool_schemas(self):
+        self.assertTrue(valid_tools(TOOLS))
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"shell", "definition", "propose", "service"})
+        self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
     def test_shell_writes_and_reads_private_workspace(self):
         with tempfile.TemporaryDirectory() as directory:

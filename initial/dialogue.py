@@ -1,3 +1,4 @@
+import hashlib
 import threading
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ def messages():
 
 def handle(request):
     try:
-        authenticate(request)
+        identity = authenticate(request)
     except (RuntimeError, OSError, ValueError):
         return {"error": "session_required"}
     op = request.get("op")
@@ -33,6 +34,9 @@ def handle(request):
         return {"error": "unknown_operation"}
     text = request.get("text")
     history = request.get("history", [])
+    conversation = request.get("conversation")
+    if conversation is not None and (not isinstance(conversation, str) or len(conversation) > 128):
+        return {"error": "invalid_history"}
     if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16_384:
         return {"error": "invalid_text"}
     if not isinstance(history, list) or len(history) > 20 or any(
@@ -43,7 +47,8 @@ def handle(request):
         return {"error": "invalid_history"}
     started = rpc("activity", title="対話への応答を作成", state="start").get("ok")
     try:
-        answer = dialogue_turn(text, history, started)
+        scope = hashlib.sha256(("curatorium-dialogue:" + identity["session_id"]).encode()).hexdigest()
+        answer = dialogue_turn(text, history, started, scope, conversation)
         rpc("activity", title="応答を返した" if "ok" in answer else "応答を取得できなかった",
             state="done" if "ok" in answer else "error", parent=started)
         return answer

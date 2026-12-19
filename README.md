@@ -69,17 +69,19 @@ location / {
 
 LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPTのOSS向けSign in with ChatGPTでは、OpenAIが指定するループバックURI（http://127.0.0.1:1455/auth/callback）へ戻る。公開HTTPS originを代入することはできない。ブラウザ端末からサーバーのループバックに届かない場合は、認証後の接続エラー画面のアドレス欄に表示された完全なURL（code、state、初回はclient_idを含む）を、認証を開始した同じCuratoriumセッションの入力欄に貼り付ける。コード交換が拒否された場合は表示されたエラーに従って認証を開始し直す。PCから自動で受け取るには、ブラウザを動かしているPC側で `ssh -N -L 1455:127.0.0.1:1455 curatorium@server` を実行できる。この場合も1455を外部公開せず、Webクライアントのループバック受信口から設定済み公開HTTPS originへ転送する。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
 
+LLMサービスのRPCは、既存のテキスト推論 `{"op":"complete","messages":[...]}` と、ツール付き推論 `{"op":"complete_tools","messages":[...],"tools":[...],"scope":"...","conversation":null}` を区別する。toolsは関数ごとのname、description、parameters（JSON Schema）の配列である。ツール付き推論の結果が `{"ok":{"turn":"...","calls":[{"id":"...","name":"...","arguments":{...}}]}}` のとき、呼出し元が権限を検査して実行し、`{"op":"tool_results","turn":"...","results":[{"id":"...","output":"..."}],"allow_tools":false}` で全呼出しに対応する結果を返す。正常な終了は `{"ok":{"text":"...","conversation":"..."}}`（conversationは保持状態がある場合のみ）である。継続を中止する場合は `{"op":"cancel_tools","turn":"..."}` を送る。scopeとconversationは省略可能だが、対話では認証済みセッションから導出したscopeを使用する。継続IDは再利用できない。
+
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
 既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
-構成管理の対象コンテナ行で「定義」を開き、置換するローカルソースファイルを選び「選択したファイルで変更案を作成」を押すと、現行manifestの対象ファイルだけを置換したdefine提案を編集できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。たとえば対話ツールを更新するには `initial/dialogue_tools.py` と `initial/dialogue.md`、ChatGPT認証・プロバイダー応答処理を更新するには `initial/providers.py`、`initial/llm.py` と `initial/llm.md` を対象の定義で選択する。変更案を確認して提案を登録し、通常のレビュー・sudo承認を一件ずつ実行する。既存の認証情報や私有データは維持される。Webクライアント自体は配信ファイルとソースの置換・再起動で更新する。
+構成管理の対象コンテナ行で「定義」を開き、置換するローカルソースファイルを選び「選択したファイルで変更案を作成」を押すと、現行manifestの対象ファイルだけを置換したdefine提案を編集できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。たとえば対話ツールを更新するには `initial/dialogue.py`、`initial/dialogue_tools.py` と `initial/dialogue.md`、ChatGPT認証・プロバイダー応答処理を更新するには `initial/providers.py`、`initial/llm.py` と `initial/llm.md` を対象の定義で選択する。変更案を確認して提案を登録し、通常のレビュー・sudo承認を一件ずつ実行する。既存の認証情報や私有データは維持される。Webクライアント自体は配信ファイルとソースの置換・再コンパイル・再起動で更新する。ツール呼出し契約を移行するときはWebクライアント、llm定義、dialogue定義の順に更新する。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMに構成情報とツールの形式を提示し、構造化された要求に限って隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMサービスのcomplete_toolsに構成情報と関数のJSON Schemaを渡し、各プロバイダーのネイティブな構造化要求に基づいて隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。通常の会話本文をJSON命令として実行しない。LLMサービスはツール結果を実際の呼出しIDに対応させ、プロバイダー固有の推論履歴を私有メモリに限って引き継ぐ（アイドル30分、最大10入力、全16状態）。履歴を失った場合はブラウザの表示履歴を文脈データとして再送する。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
 
 ```json
 {"action":"access","from":"dialogue","to":"http","allow":true}

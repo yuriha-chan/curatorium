@@ -32,6 +32,17 @@ const errorLabels = {
     rate_limited: "実行回数の上限に達した。しばらく待って再試行する。",
     authentication_failed: "パスキーの検証に失敗した。",
     invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
+    unexpected_tool_call: "ツールを指定していない推論でツール要求が返された。",
+    invalid_tools: "ツール定義が不正である。",
+    invalid_tool_results: "ツール実行結果と呼び出しIDが一致しない。",
+    tool_limit: "この応答で実行できるツールの回数に達した。",
+    tool_turn_limit: "同時に処理できる対話の上限に達した。",
+    tool_turn_expired: "ツール実行の継続情報が失効した。対話を続けるには再度指示する。",
+    incomplete_completion: "モデル応答が完了する前に終了した。",
+    invalid_provider_response: "モデルAPIの応答形式が不正である。",
+    provider_request_failed: "モデルAPIが要求を拒否した。",
+    provider_unreachable: "モデルAPIに接続できないか、応答を取得できなかった。",
+    input_limit: "モデルに送信できるコンテキストの上限に達した。",
     chatgpt_invalid_callback: "認証後のコールバックURL全体を貼り付ける必要がある。",
     chatgpt_invalid_state: "開始した認証とコールバックが一致しない。認証を開始し直す。",
     chatgpt_authorization_expired: "認証の期限が切れたか、認証を開始したセッションと一致しない。開始し直す。",
@@ -79,7 +90,7 @@ async function request(path, body) {
     const result = await r.json();
     if (!r.ok || result.error) {
         const code = result.error ?? "request_failed";
-        if (typeof code === "string" && code.startsWith("chatgpt_") && Number.isInteger(result.status)) {
+        if (typeof code === "string" && (code.startsWith("chatgpt_") || code === "provider_request_failed") && Number.isInteger(result.status)) {
             throw new Error((errorLabels[code] ?? code) + " (HTTP " + result.status +
                 (result.provider_error ? ", " + result.provider_error : "") + ")");
         }
@@ -150,6 +161,7 @@ async function passkey(purpose, fields = {}) {
 let initialized = false, authenticated = false, sudo = false, view = "dialogue";
 let events = [], stream = null, activityGeneration = 0;
 let historyMessages = [];
+let conversation = null;
 const titles = { dialogue: "対話", activity: "実行イベント", admin: "構成管理", providers: "LLM接続" };
 let pendingCallback = "";
 let goAttempt = null;
@@ -235,6 +247,7 @@ async function refreshSession() {
         events = [];
         renderEvents();
         historyMessages = [];
+        conversation = null;
         el("messages").replaceChildren();
     }
 }
@@ -538,9 +551,10 @@ action("chat-form", async () => {
         let previous = historyMessages.slice(-20);
         while (new TextEncoder().encode(previous.map(x => x.content).join("")).length > 64000)
             previous.shift();
-        const answer = await request("/api/chat", { text: content, history: previous });
+        const answer = await request("/api/chat", { text: content, history: previous, conversation });
         if (!authenticated)
             return;
+        conversation = typeof answer === "object" && typeof answer.conversation === "string" ? answer.conversation : null;
         const responseText = typeof answer === "string" ? answer : answer.text;
         const proposalId = typeof answer === "object" && typeof answer.proposal_id === "string" ? answer.proposal_id : null;
         const recorded = proposalId ? responseText + "\n\n構成変更の提案: " + proposalId + "（承認待ち）" : responseText;
@@ -553,6 +567,7 @@ action("chat-form", async () => {
         historyMessages = historyMessages.slice(-20);
     }
     catch (err) {
+        conversation = null;
         pushMessage("error", explain(err));
     }
 }, true);

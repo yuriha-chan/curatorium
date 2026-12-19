@@ -26,11 +26,12 @@ def main():
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
-        ("dialogue", "task", "dialogue.py", ["sdk.py"], False, "user"),
+        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py", "quota.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "quota.py", "providers.py"], True, None),
         ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
+        ("shell", "service", "shell.py", ["sdk.py"], False, None),
     ]:
         manifests.append({
             "name": name, "kind": kind, "image": image, "command": ["python3", "/curatorium/code/" + script],
@@ -39,12 +40,15 @@ def main():
             "network": network, "shared": False, "endpoint": endpoint
         })
     for manifest in manifests:
+        if manifest["name"] == "http":
+            manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; public HTTP response. See definition for allowed methods, limits and response shape.'
         if manifest["name"] == "auth":
             manifest["trace_connections"] = False
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
-               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth")]]
-    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream"]})
+               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "shell")]]
+    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream", "inspect:design",
+                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler")]]})
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as file:

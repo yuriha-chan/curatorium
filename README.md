@@ -43,13 +43,13 @@ LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in wi
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
-既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth定義、root/dialogue定義、ACLとイベント権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
+既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話のテキストはLLMへの入力であり、特権操作には変換されない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMに構成情報とツールの形式を提示し、構造化された要求に限って隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
 
 ```json
 {"action":"access","from":"dialogue","to":"http","allow":true}
@@ -68,7 +68,7 @@ Webクライアントは管理操作をrootへ、通常対話をdialogueへ独�
 | message_access | from, to, allow: メッセージ送信付与・剥奪 |
 | scheduler | settings: decider、targets、minutes、またはnull |
 
-定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。
+定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。サービスはオプションのprotocol（JSON要求・応答の説明）を定義できる。対話はprotocolを公開した起動中のサービスへの許可済み接続をツールとして利用できる。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。
 
 ```sh
 python3 bin/definition.py --name example --kind task --image python:3-slim \
@@ -77,7 +77,7 @@ python3 bin/definition.py --name example --kind task --image python:3-slim \
 cat data/define-example.json # 管理画面の提案フォームに貼り付ける
 ```
 
-定義承認後、必要なサービス接続権限、メッセージ権限、起動を個別に提案する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
+対話でサービスやタスクの設計を指示すると、現行のローカルイメージ、Python SDK、構成を参照して定義を提出できる。定義承認後、必要なサービス接続権限、メッセージ権限、起動を個別に提案する。各提案を承認後、対話で次の変更を指示する。例えば記憶サービスと整理タスクには、サービスとタスクの定義、起動、対話と整理タスクからサービスへの接続、必要ならLLM接続、スケジューラーへの整理タスクの追加が必要となる。指定された複数タスクはtickごとに順番に選択する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
 
 ## コンテナAPI
 

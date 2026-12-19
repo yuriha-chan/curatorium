@@ -2,7 +2,8 @@ import threading
 import time
 from pathlib import Path
 
-from sdk import endpoint, rpc, service, result, authenticate
+from sdk import endpoint, rpc, result, authenticate
+from dialogue_tools import dialogue_turn
 
 
 def messages():
@@ -42,7 +43,7 @@ def handle(request):
         return {"error": "invalid_history"}
     started = rpc("activity", title="対話への応答を作成", state="start").get("ok")
     try:
-        answer = service("llm", {"op": "complete", "messages": history + [{"role": "user", "content": text}]}, parent=started)
+        answer = dialogue_turn(text, history, started)
         rpc("activity", title="応答を返した" if "ok" in answer else "応答を取得できなかった",
             state="done" if "ok" in answer else "error", parent=started)
         return answer

@@ -172,6 +172,32 @@ defmodule Curatorium.Core do
     end
   end
 
+  defp rpc(s, name, %{"op" => "design_context"}) do
+    if Policy.privileged?(s.cfg, name, "inspect:design") do
+      defs = Map.new(s.cfg["containers"], fn {n, d} ->
+        {n, Map.merge(Map.take(d, ["running"]), Map.take(d["manifest"], ~w(kind image network shared endpoint protocol)))}
+      end)
+      proposals = Store.query(s.db, "SELECT id,status FROM proposals WHERE actor=? ORDER BY created DESC LIMIT 10", [name])
+      {ok(%{"epoch" => s.epoch, "containers" => defs, "runtime" => s.runtime.status,
+        "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
+        "scheduler" => s.cfg["scheduler"], "proposals" => Enum.map(proposals, fn [id, status] ->
+          %{"id" => id, "status" => status}
+        end)}), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "design_definition", "name" => target}) when is_binary(target) do
+    definition = s.cfg["containers"][target]
+    if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil and
+       (target == name or (definition["manifest"]["endpoint"] == nil and target not in ["root", "auth", "llm"])) do
+      {ok(definition), s}
+    else
+      {err("denied"), s}
+    end
+  end
+
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(s.cfg["containers"], fn {n, d} ->

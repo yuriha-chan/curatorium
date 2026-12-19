@@ -292,7 +292,15 @@ action("chat-form", async () => {
     while (new TextEncoder().encode(previous.map(x=>x.content).join("")).length > 64000) previous.shift();
     const answer = await request("/api/chat", {text:content, history: previous});
     if (!authenticated) return;
-    pushMessage("assistant", answer); historyMessages.push({role:"user",content},{role:"assistant",content:answer}); historyMessages = historyMessages.slice(-20);
+    const responseText = typeof answer === "string" ? answer : answer.text;
+    const proposalId = typeof answer === "object" && typeof answer.proposal_id === "string" ? answer.proposal_id : null;
+    const recorded = proposalId ? responseText + "\n\n構成変更の提案: " + proposalId + "（承認待ち）" : responseText;
+    pushMessage("assistant", recorded);
+    if (proposalId) {
+      const row = el("messages").lastElementChild;
+      row?.append(button("提案を確認", async () => {await switchView("admin"); await showProposal(proposalId);}));
+    }
+    historyMessages.push({role:"user",content},{role:"assistant",content:recorded}); historyMessages = historyMessages.slice(-20);
   } catch (err) {pushMessage("error", explain(err));}
 }, true);
 action("refresh-admin", refreshAdmin);

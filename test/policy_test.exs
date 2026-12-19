@@ -25,4 +25,17 @@ defmodule Curatorium.PolicyTest do
     {:ok, cfg} = Policy.apply_change(Policy.empty(), %{"action" => "define", "manifest" => m})
     assert {:error, "invalid_privileges"} = Policy.apply_change(cfg, %{"action" => "privilege", "name" => "worker", "privileges" => ["approve:define"]})
   end
+
+  test "design metadata and proposal privileges do not confer review or approval" do
+    m = Map.put(manifest("storage", "service"), "protocol", "JSON request and response.")
+    {:ok, cfg} = Policy.apply_change(Policy.empty(), %{"action" => "define", "manifest" => m})
+    {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "privilege", "name" => "storage",
+      "privileges" => ["inspect:design", "propose:define"]})
+    assert Policy.privileged?(cfg, "storage", "inspect:design")
+    assert Policy.privileged?(cfg, "storage", "propose:define")
+    refute Policy.privileged?(cfg, "storage", "approve:define")
+    refute Policy.privileged?(cfg, "storage", "review")
+    refute Policy.manifest?(Map.put(manifest("worker", "task"), "protocol", "not a service"))
+  end
+
 end

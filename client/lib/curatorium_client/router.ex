@@ -97,8 +97,12 @@ defmodule CuratoriumClient.Router do
     end
   end
 
+  defp post(conn, "/api/chat", %{"op" => "models"}) do
+    json(conn, IPC.request(:dialogue, auth_fields(conn, %{"op" => "models"})))
+  end
+
   defp post(conn, "/api/chat", payload) do
-    request = auth_fields(conn, Map.take(payload, ["text", "history", "conversation"]) |> Map.put("op", "chat"))
+    request = auth_fields(conn, Map.take(payload, ["text", "history", "conversation", "selection"]) |> Map.put("op", "chat"))
     json(conn, IPC.request(:dialogue, request))
   end
 

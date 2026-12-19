@@ -69,7 +69,11 @@ location / {
 
 LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPTのOSS向けSign in with ChatGPTでは、OpenAIが指定するループバックURI（http://127.0.0.1:1455/auth/callback）へ戻る。公開HTTPS originを代入することはできない。ブラウザ端末からサーバーのループバックに届かない場合は、認証後の接続エラー画面のアドレス欄に表示された完全なURL（code、state、初回はclient_idを含む）を、認証を開始した同じCuratoriumセッションの入力欄に貼り付ける。コード交換が拒否された場合は表示されたエラーに従って認証を開始し直す。PCから自動で受け取るには、ブラウザを動かしているPC側で `ssh -N -L 1455:127.0.0.1:1455 curatorium@server` を実行できる。この場合も1455を外部公開せず、Webクライアントのループバック受信口から設定済み公開HTTPS originへ転送する。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
 
-LLMサービスのRPCは、既存のテキスト推論 `{"op":"complete","messages":[...]}` と、ツール付き推論 `{"op":"complete_tools","messages":[...],"tools":[...],"scope":"...","conversation":null}` を区別する。toolsは関数ごとのname、description、parameters（JSON Schema）の配列である。ツール付き推論の結果が `{"ok":{"turn":"...","calls":[{"id":"...","name":"...","arguments":{...}}]}}` のとき、呼出し元が権限を検査して実行し、`{"op":"tool_results","turn":"...","results":[{"id":"...","output":"..."}],"allow_tools":false}` で全呼出しに対応する結果を返す。正常な終了は `{"ok":{"text":"...","conversation":"..."}}`である。継続を中止する場合は `{"op":"cancel_tools","turn":"..."}` を送る。scopeとconversationは省略可能だが、対話では認証済みセッションから導出したscopeを使用する。継続IDは再利用できない。
+通常対話はChatGPT、OpenCode Go、Responses互換の直接接続のいずれもResponses APIを利用する。対話画面の「モデルを取得」で登録済み接続のモデルを取得し、入力ごとに選択できる。「既定」はLLM接続画面で設定したモデルを使用する。直接接続のURLは `/responses` 又は `/chat/completions` の完全なエンドポイントを指定し、ResponsesとChat Completionsの切替には同じbase URLを使用する。互換サーバー自身がResponses APIを実装している必要がある。認証情報と既定モデルの変更は管理経路に限定する。
+
+LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]}`、Responses推論 `{"op":"responses","input":[...],"tools":[...],"allow_tools":true}`、Chat Completions推論 `{"op":"chat_completions","messages":[...],"tools":[...],"allow_tools":true}` を提供する。toolsは任意で、各関数のname、description、parameters（JSON Schema）の配列である。明示的な推論APIの返値 `{"ok":{"text":"...","calls":[...],"history":[...],"fallback":false}}` は一回の推論に対応し、呼出し元がhistoryのモデル出力とツール結果を次回のinput/messagesへ追加する。Responsesの結果はfunction_call_outputのcall_id、Chat Completionsの結果はrole:toolのtool_call_idを使用する。ChatGPTプラン接続はResponsesのみ対応する。指定がなければ既定モデルを使用し、dialogueとrootはresolve_modelで確認したモデル参照を各呼出しのrouteに指定できる。LLMサービスは会話履歴を保持しない。
+
+対話コンテナは認証済みセッションに束縛した会話識別子と、プロバイダーに依存しないユーザー入力・応答・ツール結果を私有メモリに保持する。同じモデルと認証接続ではResponsesの出力項目を再送し、切替時には過去の会話とツール結果をデータとして渡す。別モデルには以前の暗号化推論やプロバイダー固有IDを送信しない。会話の時間・回数・状態数による打切りは行わない。LLMサービスの再起動・モデル変更では会話を失わない。対話コンテナ再起動時にはブラウザの表示履歴から再開する（非表示のツール履歴は失われる）。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
@@ -81,7 +85,7 @@ TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run buil
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMサービスのcomplete_toolsに構成情報と関数のJSON Schemaを渡し、各プロバイダーのネイティブな構造化要求に基づいて隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。通常の会話本文をJSON命令として実行しない。LLMサービスはツール結果を実際の呼出しIDに対応させ、プロバイダー固有の推論履歴を私有メモリに限って引き継ぐ。通常は会話識別子のみで履歴を継続し、保持期限・会話回数・状態数による自動削除は行わない。サービス再起動等で履歴を失った場合はブラウザの表示履歴を文脈データとして再送する。保存済み状態はプロセスのメモリを使用し、永続化しない。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMサービスのresponsesに構成情報と関数のJSON Schemaを渡し、各プロバイダーのネイティブな構造化要求に基づいて隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。通常の会話本文をJSON命令として実行しない。対話コンテナがツール結果を実際の呼出しIDに対応させ、モデル接続が同じ場合に限りプロバイダーのResponses出力項目を引き継ぐ。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
 
 ```json
 {"action":"access","from":"dialogue","to":"http","allow":true}

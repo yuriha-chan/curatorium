@@ -34,10 +34,14 @@ const errorLabels = {
     invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
     unexpected_tool_call: "ツールを指定していない推論でツール要求が返された。",
     invalid_tools: "ツール定義が不正である。",
-    invalid_tool_results: "ツール実行結果と呼び出しIDが一致しない。",
     tool_limit: "この応答で実行できるツールの回数に達した。",
-    tool_turn_unavailable: "ツール実行の継続情報が存在しない。",
-    conversation_unavailable: "LLMサービスに会話状態が存在しない。",
+    conversation_busy: "この会話は応答を作成中である。",
+    model_route_changed: "モデル接続が変更された。再度指示する。",
+    model_not_available: "利用できないモデルである。",
+    invalid_model: "モデル選択が不正である。",
+    protocol_not_supported: "この接続ではResponses APIを利用できない。",
+    context_transport_limit: "会話コンテキストがコンテナ間通信のフレーム上限を超えた。履歴は削除していない。",
+    conversation_unavailable: "対話コンテナに会話状態が存在しない。",
     incomplete_completion: "モデル応答が完了する前に終了した。",
     invalid_provider_response: "モデルAPIの応答形式が不正である。",
     provider_request_failed: "モデルAPIが要求を拒否した。",
@@ -247,6 +251,7 @@ async function refreshSession() {
         renderEvents();
         historyMessages = [];
         conversation = null;
+        el("chat-model").replaceChildren(new Option("既定のモデル", ""));
         el("messages").replaceChildren();
     }
 }
@@ -540,26 +545,46 @@ action("add-passkey", async () => { if (!sudo) {
 } await passkey("register"); notice("パスキーを追加した。"); });
 action("logout", async () => { await auth("logout"); pendingCallback = ""; el("callback-url").value = ""; await refreshSession(); });
 action("refresh-all-events", refreshEvents);
+const providerNames = { chatgpt: "ChatGPT", "opencode-go": "OpenCode Go", compatible: "APIトークン" };
+action("load-chat-models", async () => {
+    const select = el("chat-model"), previous = select.value;
+    const data = await request("/api/chat", { op: "models" });
+    const active = data.default;
+    select.replaceChildren(new Option(active ? "既定: " + active.model : "既定のモデル", ""));
+    for (const m of data.models) {
+        select.append(new Option((providerNames[m.provider] ?? m.provider) + " / " + m.name, JSON.stringify({ provider: m.provider, model: m.model })));
+    }
+    if (Array.from(select.options).some(o => o.value === previous))
+        select.value = previous;
+    const failed = Object.keys(data.errors ?? {});
+    if (failed.length)
+        notice("モデル一覧を取得できない接続: " + failed.map(p => providerNames[p] ?? p).join("、"), true);
+});
 action("chat-form", async () => {
     const input = el("chat-input"), content = input.value.trim();
     if (!content)
         return;
+    const selected = value("chat-model");
+    const selection = selected ? JSON.parse(selected) : null;
     input.value = "";
     pushMessage("user", content);
     try {
         let answer;
         try {
-            answer = await request("/api/chat", { text: content, history: conversation ? [] : historyMessages, conversation });
+            answer = await request("/api/chat", { text: content, history: conversation ? [] : historyMessages, conversation, selection });
         }
         catch (err) {
             if (!(err instanceof Error) || err.message !== "conversation_unavailable" || !conversation)
                 throw err;
             conversation = null;
-            answer = await request("/api/chat", { text: content, history: historyMessages });
+            answer = await request("/api/chat", { text: content, history: historyMessages, selection });
         }
         if (!authenticated)
             return;
         conversation = typeof answer === "object" && typeof answer.conversation === "string" ? answer.conversation : null;
+        if (!selection && answer.model) {
+            el("chat-model").options[0].text = "既定: " + answer.model.model;
+        }
         const responseText = typeof answer === "string" ? answer : answer.text;
         const proposalId = typeof answer === "object" && typeof answer.proposal_id === "string" ? answer.proposal_id : null;
         const recorded = proposalId ? responseText + "\n\n構成変更の提案: " + proposalId + "（承認待ち）" : responseText;

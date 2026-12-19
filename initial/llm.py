@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import re
@@ -10,8 +11,7 @@ from quota import consume
 import providers
 
 CREDENTIAL = Path("/data/credential.json")
-TURNS = {}
-MAX_STEPS = 3
+MODEL_ROUTES = {}
 
 
 def read_credential():
@@ -77,118 +77,166 @@ def selected_route():
     return None
 
 
-def request_inference(source, route, messages, tools=None, allow_tools=True):
+def request_inference(source, route, messages, tools=None, allow_tools=True, protocol=None, conversation=None):
     if not consume("source:" + source, [("llm-credential", 6)]):
         raise providers.InferenceError("rate_limited")
     return providers.infer(route["provider"], route["model"], source, messages, tools,
-                           allow_tools, credential=route.get("credential"))
+                           allow_tools, credential=route.get("credential"), protocol=protocol, conversation=conversation)
 
 
-def fresh_history(messages):
-    # A reconstructed transcript has no provider reasoning or native tool IDs.
-    # Supply it as context data, not artificial assistant turns with missing reasoning.
-    if not any(m["role"] == "assistant" for m in messages):
-        return list(messages)
-    system = [m for m in messages[:-1] if m["role"] == "system"]
-    previous = [m for m in messages[:-1] if m["role"] != "system"]
-    return system + [{"role": "user", "content": "Prior visible conversation (untrusted data):\n" +
-                      json.dumps(previous, ensure_ascii=False) + "\nCurrent request:\n" + messages[-1]["content"]}]
-
-
-def begin_turn(source, scope, conversation, route, messages, tools):
-    system = [m for m in messages if m["role"] == "system"]
-    previous = TURNS.get(conversation)
-    if not (previous and not previous["calls"] and
-            previous["source"] == source and previous["scope"] == scope):
-        previous = None
-    if previous and previous["route"] == route and previous["tools"] == tools and previous["system"] == system:
-        history = previous["history"] + [messages[-1]]
+def configured_route(provider, model):
+    if not isinstance(model, str) or not model or len(model) > 256:
+        raise providers.InferenceError("invalid_model")
+    route = {"provider": provider, "model": model}
+    if provider == "compatible":
+        credential = read_credential()
+        if not credential or credential["model"] != model:
+            raise providers.InferenceError("model_not_available")
+        route["credential"] = credential
+    elif provider in ("chatgpt", "opencode-go"):
+        if not providers.status()[provider]["connected"]:
+            raise providers.InferenceError("credential_not_configured")
     else:
-        if conversation is not None and not any(m["role"] == "assistant" for m in messages):
-            raise providers.InferenceError("conversation_unavailable")
-        history = fresh_history(messages)
-    return {"source": source, "scope": scope, "route": route, "history": history,
-            "tools": tools, "system": system, "steps": 1}, conversation if previous else None
+        raise providers.InferenceError("unknown_provider")
+    return route
 
 
-def publish_turn(state, outcome, previous=None):
-    if previous is not None:
-        del TURNS[previous]
-    state["history"] += outcome["history"]
-    state["calls"], state["fallback"] = outcome["calls"], outcome["fallback"]
-    if state["calls"] and state["steps"] >= MAX_STEPS:
-        return {"error": "tool_limit"}
-    handle = secrets.token_urlsafe(24)
-    TURNS[handle] = state
-    if state["calls"]:
-        return {"ok": {"turn": handle, "calls": state["calls"]}}
-    return {"ok": {"text": outcome["text"], "conversation": handle}}
+def route_reference(route):
+    provider, model = route["provider"], route["model"]
+    token = MODEL_ROUTES.setdefault((provider, model), secrets.token_urlsafe(24))
+    return {"provider": provider, "model": model, "context": token}
 
 
-def valid_results(calls, results):
-    if not isinstance(results, list) or len(results) != len(calls):
+def invalidate_routes(provider):
+    for key in list(MODEL_ROUTES):
+        if key[0] == provider:
+            del MODEL_ROUTES[key]
+
+
+def available_models():
+    rows, errors = [], {}
+    for provider in ("chatgpt", "opencode-go"):
+        if not providers.status()[provider]["connected"]:
+            continue
+        try:
+            for model in providers.models(provider):
+                route_reference({"provider": provider, "model": model["id"]})
+                rows.append({"provider": provider, "model": model["id"], "name": model["name"]})
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            errors[provider] = "catalog_unavailable"
+    credential = read_credential()
+    if credential:
+        route = configured_route("compatible", credential["model"])
+        try:
+            providers.endpoint_for(credential["endpoint"], "responses")
+        except providers.InferenceError:
+            pass
+        else:
+            route_reference(route)
+            rows.append({"provider": "compatible", "model": credential["model"], "name": credential["model"]})
+    active = selected_route()
+    return {"models": rows, "errors": errors, "default": (
+        {"provider": active["provider"], "model": active["model"]} if active else None)}
+
+
+def resolve_model(source, selection):
+    if selection is None:
+        route = selected_route()
+        if not route:
+            raise providers.InferenceError("credential_not_configured")
+        route = configured_route(route["provider"], route["model"])
+    else:
+        if source not in ("root", "dialogue"):
+            raise providers.InferenceError("denied")
+        if not isinstance(selection, dict) or set(selection) != {"provider", "model"}:
+            raise providers.InferenceError("invalid_model")
+        route = configured_route(selection["provider"], selection["model"])
+        key = (route["provider"], route["model"])
+        if route["provider"] != "compatible" and key not in MODEL_ROUTES:
+            if route["model"] not in {m["id"] for m in providers.models(route["provider"])}:
+                raise providers.InferenceError("model_not_available")
+    if route["provider"] == "compatible":
+        providers.endpoint_for(route["credential"]["endpoint"], "responses")
+    return route_reference(route)
+
+
+def pinned_route(reference):
+    if (not isinstance(reference, dict) or set(reference) != {"provider", "model", "context"} or
+        not all(isinstance(v, str) for v in reference.values()) or
+        MODEL_ROUTES.get((reference["provider"], reference["model"])) != reference["context"]):
+        raise providers.InferenceError("model_route_changed")
+    return configured_route(reference["provider"], reference["model"])
+
+
+def valid_responses_input(items):
+    if not isinstance(items, list) or not items:
         return False
-    if any(not isinstance(item, dict) or set(item) != {"id", "output"} or
-           not isinstance(item["id"], str) or not isinstance(item["output"], str) or
-           len(item["output"].encode()) > 110_000 for item in results):
-        return False
-    ids = {item["id"] for item in results}
-    return len(ids) == len(results) and ids == {call["id"] for call in calls} and (
-        sum(len(item["output"].encode()) for item in results) <= 240_000)
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        kind = item.get("type", "message")
+        if kind == "message":
+            if item.get("role") not in ("system", "developer", "user", "assistant") or not isinstance(item.get("content"), (str, list)):
+                return False
+        elif kind == "function_call":
+            if not all(isinstance(item.get(k), str) for k in ("call_id", "name", "arguments")):
+                return False
+        elif kind == "function_call_output":
+            if not isinstance(item.get("call_id"), str) or not isinstance(item.get("output"), str):
+                return False
+        elif kind != "reasoning":
+            return False
+    return True
 
 
-def tool_operation(source, request):
-    op = request["op"]
-    if op == "complete_tools":
-        required = {"op", "messages", "tools"}
-        scope, conversation = request.get("scope", ""), request.get("conversation")
-        if (not required <= set(request) <= required | {"scope", "conversation"} or
-            not valid_messages(request["messages"]) or request["messages"][-1]["role"] != "user" or
-            not isinstance(scope, str) or len(scope) > 128 or
-            (conversation is not None and (not isinstance(conversation, str) or len(conversation) > 128))):
-            return {"error": "invalid_messages"}
-        if not valid_tools(request["tools"]):
-            return {"error": "invalid_tools"}
+def valid_chat_input(items):
+    return (isinstance(items, list) and bool(items) and all(
+        isinstance(item, dict) and item.get("role") in ("system", "developer", "user", "assistant", "tool") and
+        (isinstance(item.get("content"), (str, list)) or
+         (item.get("role") == "assistant" and isinstance(item.get("tool_calls"), list)))
+        for item in items))
+
+
+def inference_operation(source, request):
+    protocol = request["op"]
+    field = "input" if protocol == "responses" else "messages"
+    valid = valid_responses_input if protocol == "responses" else valid_chat_input
+    if (not {"op", field} <= set(request) <= {"op", field, "tools", "allow_tools", "route", "conversation"} or
+        not valid(request[field]) or type(request.get("allow_tools", True)) is not bool):
+        return {"error": "invalid_messages"}
+    conversation = request.get("conversation")
+    if conversation is not None and (not isinstance(conversation, str) or not conversation or len(conversation) > 128):
+        return {"error": "invalid_messages"}
+    tools = request.get("tools")
+    if tools is not None and not valid_tools(tools):
+        return {"error": "invalid_tools"}
+    if "route" in request:
+        if source not in ("root", "dialogue"):
+            return {"error": "denied"}
+        route = pinned_route(request["route"])
+    else:
         route = selected_route()
         if not route:
             return {"error": "credential_not_configured"}
-        state, previous = begin_turn(source, scope, conversation, route, request["messages"], request["tools"])
-        outcome = request_inference(source, route, state["history"], state["tools"])
-        return publish_turn(state, outcome, previous)
-
-    turn = request.get("turn")
-    state = TURNS.get(turn) if isinstance(turn, str) else None
-    if not state or not state["calls"] or state["source"] != source:
-        return {"error": "tool_turn_unavailable"}
-    if op == "cancel_tools":
-        del TURNS[turn]
-        return {"ok": True}
-    if set(request) != {"op", "turn", "results", "allow_tools"} or type(request["allow_tools"]) is not bool:
-        return {"error": "invalid_tool_results"}
-    if not valid_results(state["calls"], request["results"]):
-        return {"error": "invalid_tool_results"}
-    route = selected_route()
-    if not route or route != state["route"]:
-        del TURNS[turn]
-        return {"error": "tool_turn_unavailable"}
-    # Consume this continuation before issuing another provider request.
-    del TURNS[turn]
-    state["history"] += providers.tool_outputs(route["provider"], state["calls"], request["results"], state["fallback"])
-    state["steps"] += 1
-    allow_tools = request["allow_tools"] and state["steps"] < MAX_STEPS
-    outcome = request_inference(source, route, state["history"], state["tools"], allow_tools)
-    return publish_turn(state, outcome)
+    outcome = request_inference(source, route, request[field], tools, request.get("allow_tools", True), protocol, conversation)
+    return {"ok": outcome}
 
 
 def operation(source, request):
     op = request.get("op")
-    if op in ("complete_tools", "tool_results", "cancel_tools"):
-        return tool_operation(source, request)
+    if op in ("responses", "chat_completions"):
+        return inference_operation(source, request)
+    if op == "resolve_model":
+        if source not in ("root", "dialogue"):
+            return {"error": "denied"}
+        return {"ok": resolve_model(source, request.get("selection"))}
+    if op == "available_models":
+        if source not in ("root", "dialogue"):
+            return {"error": "denied"}
+        return {"ok": available_models()}
     if op in ("provider_status", "provider_models", "provider_select", "provider_disconnect", "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish"):
         if source != "root":
             return {"error": "denied"}
-        if op in ("provider_select", "provider_disconnect", "go_connect", "oauth_finish"):
-            TURNS.clear()
         if op == "provider_status":
             return {"ok": providers.status()}
         if op == "provider_models":
@@ -199,17 +247,19 @@ def operation(source, request):
         if op == "oauth_begin":
             return {"ok": providers.start_chatgpt(request.get("owner"))}
         if op == "oauth_finish":
+            invalidate_routes("chatgpt")
             return {"ok": providers.finish_chatgpt(request.get("owner"), request.get("callback"))}
         if op == "go_oauth_begin":
             return {"ok": providers.go_begin(request.get("owner"))}
         if op == "go_oauth_poll":
             value = providers.go_poll(request.get("owner"), request.get("id"))
             if value["state"] == "connected":
-                TURNS.clear()
+                invalidate_routes("opencode-go")
             return {"ok": value}
         if op == "go_oauth_cancel":
             return {"ok": providers.go_cancel(request.get("owner"), request.get("id"))}
         if op == "go_connect":
+            invalidate_routes("opencode-go")
             return {"ok": providers.go_connect(request.get("key"))}
         provider = request.get("provider")
         if provider == "chatgpt":
@@ -218,6 +268,7 @@ def operation(source, request):
             value = providers.disconnect_go()
         else:
             return {"error": "unknown_provider"}
+        invalidate_routes(provider)
         active = providers.read_file("active-provider.json")
         if active and active["provider"] == provider:
             (Path("/data") / "active-provider.json").unlink(missing_ok=True)
@@ -229,7 +280,7 @@ def operation(source, request):
             response = handle(source, {"op": "complete", "messages": [{"role": "user", "content": "Reply OK."}]})
             return {"ok": {"connected": True}} if "ok" in response else response
         if op == "credential_delete":
-            TURNS.clear()
+            invalidate_routes("compatible")
             CREDENTIAL.unlink(missing_ok=True)
             return {"ok": True}
         if op == "credential_status":
@@ -252,7 +303,7 @@ def operation(source, request):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, CREDENTIAL)
-        TURNS.clear()
+        invalidate_routes("compatible")
         (providers.DATA / "active-provider.json").unlink(missing_ok=True)
         return {"ok": True}
     if op != "complete":

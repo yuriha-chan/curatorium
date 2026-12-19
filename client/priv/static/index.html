@@ -43,6 +43,7 @@
       </section>
       <section id="dialogue-view" class="workspace-view" hidden>
         <div class="chat-card panel">
+          <div class="chat-model-row"><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><button id="load-chat-models" class="quiet" type="button">モデルを取得</button></div>
           <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><p>メッセージを入力して対話を開始する。</p></div></div>
           <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="send-chat" class="primary" type="submit">送信</button></form>
         </div>
@@ -76,7 +77,7 @@
             </div>
           </div>
           <div class="panel wide"><div class="panel-heading"><div><h2>利用モデル</h2><p id="active-model">未選択</p></div><button id="refresh-providers" class="secondary">更新</button></div><form id="model-form" class="content model-form"><label>プロバイダー<select id="provider-select"><option value="chatgpt">ChatGPT / Codex</option><option value="opencode-go">OpenCode Go</option></select></label><button id="load-models" type="button" class="secondary">モデルを取得</button><label>モデル<select id="model-select" required><option value="">モデルを取得する</option></select></label><button class="primary" type="submit">使用するモデルを設定</button></form></div>
-          <div class="panel wide"><div class="panel-heading"><div><h2>APIトークン</h2><p>OpenAI互換エンドポイント</p></div></div><form id="api-form" class="content form"><label>エンドポイント<input id="api-endpoint" type="url" required placeholder="https://api.example.com/v1/chat/completions"></label><label>モデル<input id="api-model" required></label><label>トークン<input id="api-token" type="password" required autocomplete="off"></label><button class="secondary" type="submit">トークンを登録</button></form></div>
+          <div class="panel wide"><div class="panel-heading"><div><h2>APIトークン</h2><p>OpenAI互換エンドポイント</p></div></div><form id="api-form" class="content form"><label>エンドポイント<input id="api-endpoint" type="url" required placeholder="https://api.example.com/v1/responses"></label><label>モデル<input id="api-model" required></label><label>トークン<input id="api-token" type="password" required autocomplete="off"></label><button class="secondary" type="submit">トークンを登録</button></form></div>
         </div>
       </section>
     </main>

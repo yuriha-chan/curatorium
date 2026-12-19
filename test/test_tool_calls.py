@@ -6,7 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import llm
 import providers
-from dialogue_tools import TOOLS
+from dialogue_tools import TOOLS, response_results
+from dialogue import Conversation, CONVERSATIONS, open_conversation
 
 
 MESSAGES = [{"role": "system", "content": "Use tools."}, {"role": "user", "content": "Inspect."}]
@@ -24,10 +25,12 @@ def responses_response(items):
 
 class NativeToolsTest(unittest.TestCase):
     def setUp(self):
-        llm.TURNS.clear()
+        llm.MODEL_ROUTES.clear()
+        CONVERSATIONS.clear()
 
     def tearDown(self):
-        llm.TURNS.clear()
+        llm.MODEL_ROUTES.clear()
+        CONVERSATIONS.clear()
 
     def test_native_chat_call_and_reasoning_roundtrip(self):
         request = providers.chat_payload("deepseek-flash", MESSAGES, TOOLS)
@@ -45,12 +48,9 @@ class NativeToolsTest(unittest.TestCase):
             {"id": "call_a", "name": "shell", "arguments": {"command": "pwd"}},
             {"id": "call_b", "name": "definition", "arguments": {"name": "dialogue"}}])
         results = [{"id": "call_b", "output": '{"ok":{}}'}, {"id": "call_a", "output": '{"ok":"pwd"}'}]
-        self.assertTrue(llm.valid_results(calls, results))
-        self.assertFalse(llm.valid_results(calls, results[:1]))
-        outputs = providers.tool_outputs("opencode-go", calls, results, False)
-        self.assertEqual(outputs, [
-            {"role": "tool", "tool_call_id": "call_a", "content": '{"ok":"pwd"}'},
-            {"role": "tool", "tool_call_id": "call_b", "content": '{"ok":{}}'}])
+        by_id = {r["id"]: r["output"] for r in results}
+        outputs = [{"role": "tool", "tool_call_id": c["id"], "content": by_id[c["id"]]} for c in calls]
+        self.assertTrue(llm.valid_chat_input(MESSAGES + outcome["history"] + outputs))
         follow = providers.chat_payload("deepseek-flash", MESSAGES + outcome["history"] + outputs, TOOLS, False)
         self.assertEqual(follow["tool_choice"], "none")
         self.assertEqual(follow["messages"][2]["reasoning_content"], "retained reasoning")
@@ -71,7 +71,7 @@ class NativeToolsTest(unittest.TestCase):
         outcome = providers.responses_completion(responses_response(items), TOOLS)
         self.assertEqual(outcome["history"], items)
         self.assertEqual(outcome["calls"], [{"id": "call_1", "name": "shell", "arguments": {"command": "pwd"}}])
-        output = providers.tool_outputs("chatgpt", outcome["calls"], [{"id": "call_1", "output": '{"ok":true}'}], False)
+        output = response_results([{"id": "call_1", "output": '{"ok":true}'}], False)
         self.assertEqual(output, [{"type": "function_call_output", "call_id": "call_1", "output": '{"ok":true}'}])
         follow = providers.responses_payload("model", MESSAGES + outcome["history"] + output, TOOLS, False)
         self.assertEqual(follow["input"][2:4], items)
@@ -99,7 +99,7 @@ class NativeToolsTest(unittest.TestCase):
             self.assertEqual(call["arguments"], {"to": "memory", "request": {"op": "search", "query": "日本語"}})
             self.assertEqual(outcome["history"][0]["content"], body)
             self.assertEqual(outcome["history"][0]["reasoning_content"], "r")
-            outputs = providers.tool_outputs("opencode-go", [call], [{"id": call["id"], "output": '{"ok":[]}'}], True)
+            outputs = response_results([{"id": call["id"], "output": '{"ok":[]}'}], True)
             self.assertEqual(outputs[0]["role"], "user")
             # A native call takes precedence over any leaked textual DSML.
             native = providers.chat_completion(chat_response({
@@ -113,67 +113,79 @@ class NativeToolsTest(unittest.TestCase):
         outcome = providers.chat_completion(chat_response({"content": plain}), TOOLS)
         self.assertEqual((outcome["text"], outcome["calls"]), (plain, []))
 
-    def test_source_and_scope_bound_context_survives_user_turns(self):
-        state, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, MESSAGES, TOOLS)
-        first = providers.chat_completion(chat_response({"content": None, "reasoning_content": "r1",
-            "tool_calls": [{"type": "function", "id": "call_a",
-                           "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}]}, "tool_calls"), TOOLS)
-        pending = llm.publish_turn(state, first, previous)["ok"]
-        turn = pending["turn"]
-        self.assertEqual(set(pending), {"turn", "calls"})
-        self.assertNotIn("r1", json.dumps(pending))
-        self.assertEqual(llm.handle("other", {"op": "cancel_tools", "turn": turn}), {"error": "tool_turn_unavailable"})
-        self.assertEqual(llm.handle("dialogue", {"op": "tool_results", "turn": turn, "results": [], "allow_tools": True}),
-                         {"error": "invalid_tool_results"})
-        # Exercise the production transcript assembly and publication using actual API-shaped responses.
-        state = llm.TURNS.pop(turn)
-        state["history"] += providers.tool_outputs("opencode-go", state["calls"],
-            [{"id": "call_a", "output": '{"ok":"/data"}'}], False)
-        state["steps"] += 1
-        final = llm.publish_turn(state, providers.chat_completion(
-            chat_response({"content": "Done", "reasoning_content": "r2"}), TOOLS))["ok"]
-        self.assertEqual(set(final), {"text", "conversation"})
-        conversation = final["conversation"]
-        latest = MESSAGES + [{"role": "assistant", "content": "Done"}, {"role": "user", "content": "Next"}]
-        other, previous = llm.begin_turn("dialogue", "scope-b", conversation, ROUTE, latest, TOOLS)
-        self.assertIsNone(previous)
-        self.assertNotIn("r1", json.dumps(other["history"]))
-        self.assertIn(conversation, llm.TURNS)
-        resumed, previous = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, latest, TOOLS)
-        self.assertEqual(previous, conversation)
-        self.assertIn(conversation, llm.TURNS)
-        self.assertEqual(resumed["history"][2]["reasoning_content"], "r1")
-        self.assertEqual(resumed["history"][3]["tool_call_id"], "call_a")
-        self.assertEqual(resumed["history"][4]["reasoning_content"], "r2")
-        self.assertEqual(resumed["history"][-1], latest[-1])
-        llm.publish_turn(resumed, providers.chat_completion(
-            chat_response({"content": "Next answer", "reasoning_content": "r3"}), TOOLS), previous)
-        self.assertNotIn(conversation, llm.TURNS)
-        with self.assertRaisesRegex(providers.InferenceError, "conversation_unavailable"):
-            llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, MESSAGES, TOOLS)
-        # Without native history the visible transcript is context rather than synthetic assistant items.
-        recovered, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, latest, TOOLS)
-        self.assertIsNone(previous)
-        self.assertFalse(any(m.get("role") == "assistant" for m in recovered["history"]))
-        self.assertIn("Done", recovered["history"][-1]["content"])
+    def test_context_continues_across_models_without_foreign_reasoning(self):
+        route = llm.route_reference({"provider": "opencode-go", "model": "model-a"})
+        other = llm.route_reference({"provider": "chatgpt", "model": "model-b"})
+        handle, state = open_conversation("scope-a", None, [])
+        inputs = state.input(route, "Inspect.", {"running": True})
+        reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "private-reasoning"}
+        call = {"type": "function_call", "id": "fc_1", "call_id": "call_a",
+                "name": "shell", "arguments": '{"command":"pwd"}', "status": "completed"}
+        output = {"type": "function_call_output", "call_id": "call_a", "output": '{"ok":"/data"}'}
+        assistant = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}
+        events = [{"tool": "shell", "arguments": {"command": "pwd"}, "result": output["output"]},
+                  {"role": "assistant", "content": "Done"}]
+        state.commit(route, "Inspect.", {"history": inputs + [reasoning, call, output, assistant], "events": events})
+        CONVERSATIONS[handle] = state
+        state.lock.release()
+        with self.assertRaisesRegex(ValueError, "conversation_unavailable"):
+            open_conversation("scope-b", handle, [])
+        returned, state = open_conversation("scope-a", handle, [])
+        self.assertEqual(returned, handle)
+        with self.assertRaisesRegex(ValueError, "conversation_busy"):
+            open_conversation("scope-a", handle, [])
+        same = state.input(route, "Continue.", {})
+        self.assertIn(reasoning, same)
+        self.assertIn(output, same)
+        self.assertTrue(llm.valid_responses_input(same))
+        switched = state.input(other, "Continue with another model.", {})
+        self.assertNotIn("private-reasoning", json.dumps(switched))
+        previous = json.loads(switched[-1]["content"])["prior_conversation_untrusted"]
+        self.assertEqual(previous, [{"role": "user", "content": "Inspect."}, *events])
+        state.commit(other, "Continue with another model.", {"history": switched + [assistant],
+            "events": [{"role": "assistant", "content": "Done again"}]})
+        state.lock.release()
+        self.assertEqual(len(state.history), 5)
+        self.assertIn("Done again", json.dumps(state.input(route, "Switch back.", {})))
+        self.assertNotIn("private-reasoning", json.dumps(state.input(route, "Switch back.", {})))
 
-    def test_conversations_retain_full_native_history(self):
-        outcome = providers.chat_completion(
-            chat_response({"content": "Done", "reasoning_content": "r" * 50_000}), TOOLS)
-        state, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, MESSAGES, TOOLS)
-        conversation = llm.publish_turn(state, outcome, previous)["ok"]["conversation"]
-        for index in range(20):
-            state, previous = llm.begin_turn("dialogue", f"scope-{index}", None, ROUTE, MESSAGES, TOOLS)
-            llm.publish_turn(state, outcome, previous)
-        for index in range(12):
-            state, previous = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, MESSAGES, TOOLS)
-            self.assertEqual(previous, conversation)
-            conversation = llm.publish_turn(state, outcome, previous)["ok"]["conversation"]
-        history = llm.TURNS[conversation]["history"]
-        self.assertEqual(len(llm.TURNS), 21)
-        self.assertEqual(sum(m.get("role") == "assistant" for m in history), 13)
-        self.assertEqual(history[2]["reasoning_content"], "r" * 50_000)
-        self.assertGreater(len(json.dumps(history)), 500_000)
+    def test_model_route_change_and_context_retention(self):
+        route = llm.route_reference({"provider": "opencode-go", "model": "a"})
+        other = llm.route_reference({"provider": "opencode-go", "model": "b"})
+        self.assertNotEqual(route["context"], other["context"])
+        self.assertEqual(llm.route_reference({"provider": "opencode-go", "model": "a"}), route)
+        llm.invalidate_routes("opencode-go")
+        with self.assertRaisesRegex(providers.InferenceError, "model_route_changed"):
+            llm.pinned_route(route)
+        replacement = llm.route_reference({"provider": "opencode-go", "model": "a"})
+        self.assertNotEqual(route["context"], replacement["context"])
+        state = Conversation("scope-a", [])
+        for n in range(13):
+            inputs = state.input(route, f"Request {n}", {})
+            assistant = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}
+            reasoning = {"type": "reasoning", "encrypted_content": "r" * 50_000}
+            state.commit(route, f"Request {n}", {"history": inputs + [reasoning, assistant],
+                "events": [{"role": "assistant", "content": "Done"}]})
+        self.assertGreater(len(json.dumps(state.native)), 500_000)
+        self.assertEqual(len(state.history), 26)
+        self.assertEqual(len(json.loads(state.input(replacement, "Next.", {})[-1]["content"])["prior_conversation_untrusted"]), 26)
+
+    def test_protocol_routing_and_stateless_contract(self):
+        go = providers.GO + "/openai/v1/chat/completions"
+        self.assertEqual(providers.endpoint_for(go, "responses"), providers.GO + "/openai/v1/responses")
+        self.assertEqual(providers.endpoint_for(go, "chat_completions"), go)
+        self.assertEqual(providers.endpoint_for("https://example.com/v1/responses", "chat_completions"),
+                         "https://example.com/v1/chat/completions")
+        self.assertTrue(llm.valid_responses_input(MESSAGES))
+        self.assertTrue(llm.valid_chat_input(MESSAGES))
+        self.assertEqual(llm.handle("task", {"op": "resolve_model", "selection": {"provider": "opencode-go", "model": "a"}}),
+                         {"error": "denied"})
+        self.assertEqual(llm.handle("task", {"op": "responses", "input": MESSAGES, "route": {}}),
+                         {"error": "denied"})
+        self.assertEqual(llm.handle("dialogue", {"op": "responses", "input": [{"type": "unknown"}]}),
+                         {"error": "invalid_messages"})
+        with self.assertRaisesRegex(providers.InferenceError, "protocol_not_supported"):
+            providers.infer("chatgpt", "model", "root", MESSAGES, protocol="chat_completions")
 
     def test_reject_incomplete_or_disabled_native_calls(self):
         call = {"id": "call_a", "type": "function", "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}

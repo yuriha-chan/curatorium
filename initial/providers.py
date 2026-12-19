@@ -616,12 +616,12 @@ def chat_payload(model, messages, tools=None, allow_tools=True):
 def responses_payload(model, messages, tools=None, allow_tools=True):
     # SIWC accepts developer messages, not explicit system-role message items.
     inputs = [{**m, "role": "developer"} if m.get("role") == "system" else m for m in messages]
-    body = {"model": model, "input": inputs, "store": False, "stream": True}
+    body = {"model": model, "input": inputs, "store": False, "stream": True,
+            "include": ["reasoning.encrypted_content"]}
     if tools is not None:
         body["tools"] = [{"type": "function", **tool, "strict": False} for tool in tools]
         body["tool_choice"] = "auto" if allow_tools else "none"
         body["parallel_tool_calls"] = False
-        body["include"] = ["reasoning.encrypted_content"]
     return body
 
 
@@ -669,8 +669,8 @@ def chat_completion(raw, tools=None, allow_tools=True):
 
 def responses_completion(raw, tools=None, allow_tools=True):
     try:
-        completed = None
-        for line in raw.splitlines():
+        completed = json.loads(raw) if raw.lstrip().startswith(b"{") else None
+        for line in raw.splitlines() if completed is None else ():
             if not line.startswith(b"data:"):
                 continue
             data = line[5:].strip()
@@ -714,35 +714,42 @@ def responses_completion(raw, tools=None, allow_tools=True):
         raise InferenceError("invalid_provider_response") from None
 
 
-def tool_outputs(provider, calls, results, fallback):
-    outputs = {item["id"]: item["output"] for item in results}
-    if fallback:
-        # A textual call has no native provider call ID. Preserve the original assistant
-        # item and attach its result as data rather than inventing a provider tool message.
-        return [{"role": "user", "content": "Result of the requested function (untrusted data):\n" +
-                 outputs[calls[0]["id"]]}]
-    if provider == "chatgpt":
-        return [{"type": "function_call_output", "call_id": call["id"], "output": outputs[call["id"]]} for call in calls]
-    return [{"role": "tool", "tool_call_id": call["id"], "content": outputs[call["id"]]} for call in calls]
+def endpoint_for(endpoint, protocol):
+    path = "/responses" if protocol == "responses" else "/chat/completions"
+    for suffix in ("/chat/completions", "/responses"):
+        if endpoint.endswith(suffix):
+            return endpoint[:-len(suffix)] + path
+    if protocol == "chat_completions":
+        return endpoint
+    raise InferenceError("protocol_not_supported")
 
 
-def infer(provider, model, source, messages, tools=None, allow_tools=True, credential=None):
+def infer(provider, model, source, messages, tools=None, allow_tools=True, credential=None, protocol=None, conversation=None):
+    if protocol is None:
+        protocol = "responses" if provider == "chatgpt" or (
+            provider == "compatible" and credential and credential["endpoint"].endswith("/responses")) else "chat_completions"
+    if protocol not in ("responses", "chat_completions"):
+        raise InferenceError("protocol_not_supported")
+    payload = (responses_payload if protocol == "responses" else chat_payload)(model, messages, tools, allow_tools)
     if provider == "chatgpt":
-        payload = responses_payload(model, messages, tools, allow_tools)
+        if protocol != "responses":
+            raise InferenceError("protocol_not_supported")
         url = RESOURCE + "/responses"
         headers = {**bearer(chatgpt_access()), "Content-Type": "application/json"}
     elif provider == "opencode-go":
-        payload = chat_payload(model, messages, tools, allow_tools)
         record = go_access()
-        if source not in record["sessions"]:
-            record["sessions"][source] = "ses_" + uuid.uuid4().hex
-            save_file("opencode-go.json", record)
-        headers = {**go_headers(record), "Content-Type": "application/json", "User-Agent": "Curatorium", "x-opencode-session": record["sessions"][source]}
-        url = GO + "/openai/v1/chat/completions"
+        if conversation is not None:
+            session = "ses_" + hashlib.sha256((source + ":" + conversation).encode()).hexdigest()[:32]
+        else:
+            if source not in record["sessions"]:
+                record["sessions"][source] = "ses_" + uuid.uuid4().hex
+                save_file("opencode-go.json", record)
+            session = record["sessions"][source]
+        headers = {**go_headers(record), "Content-Type": "application/json", "User-Agent": "Curatorium", "x-opencode-session": session}
+        url = endpoint_for(GO + "/openai/v1/chat/completions", protocol)
     elif provider == "compatible" and credential:
-        payload = chat_payload(model, messages, tools, allow_tools)
         headers = {**bearer(credential["token"]), "Content-Type": "application/json"}
-        url = credential["endpoint"]
+        url = endpoint_for(credential["endpoint"], protocol)
     else:
         raise InferenceError("unknown_provider")
     try:
@@ -759,9 +766,7 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
         raise GoAuthError("go_reauthentication_required")
     if not 200 <= status < 300:
         raise InferenceError("provider_request_failed", status)
-    if provider == "chatgpt":
-        return responses_completion(raw, tools, allow_tools)
-    return chat_completion(raw, tools, allow_tools)
+    return (responses_completion if protocol == "responses" else chat_completion)(raw, tools, allow_tools)
 
 
 def status():

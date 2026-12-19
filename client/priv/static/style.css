@@ -53,3 +53,5 @@ html,body{height:100%;overflow:hidden}
   .container-row,.proposal-row{flex-wrap:wrap}
   .login-view{padding:8px}
 }
+
+.chat-model-row{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);flex:none}.chat-model-row select{min-width:0;flex:1;width:auto;max-width:420px;padding:6px 8px}.chat-model-row button{flex:none;padding:6px 8px;font-size:12px}

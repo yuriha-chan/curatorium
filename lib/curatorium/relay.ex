@@ -9,8 +9,6 @@ defmodule Curatorium.Relay do
                :ok <- :inet.setopts(b, packet: :raw, active: :once) do
             forward(a, b)
           end
-      after
-        5_000 -> :ok
       end
     end)
     with :ok <- :gen_tcp.controlling_process(a, pid),
@@ -34,8 +32,6 @@ defmodule Curatorium.Relay do
       {:tcp, ^b, bytes} ->
         with :ok <- :gen_tcp.send(a, bytes), :ok <- :inet.setopts(b, active: :once), do: forward(a, b)
       _ -> :ok
-    after
-      120_000 -> :ok
     end
   end
 end

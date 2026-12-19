@@ -3,8 +3,8 @@ defmodule Curatorium.Policy do
   @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream)
   def privileges, do: @privileges
   def actions, do: @actions
-  def name?(name), do: is_binary(name) and Regex.match?(~r/\A[a-z][a-z0-9-]{0,23}\z/, name)
-  def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/, name)
+  def name?(name), do: is_binary(name) and byte_size(name) <= 255 and Regex.match?(~r/\A[a-z][a-z0-9-]*\z/, name)
+  def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/, name)
   def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
   def empty, do: %{"containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [], "scheduler" => nil}
   def active?(cfg, name), do: match?(%{"running" => true}, cfg["containers"][name])
@@ -15,19 +15,18 @@ defmodule Curatorium.Policy do
       Enum.sort(~w(name kind image command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
-      is_list(m["command"]) and length(m["command"]) in 1..16 and
-      Enum.all?(m["command"], &(is_binary(&1) and byte_size(&1) in 1..2048 and not String.contains?(&1, <<0>>))) and
-      is_map(m["files"]) and map_size(m["files"]) in 1..32 and
+      is_list(m["command"]) and m["command"] != [] and
+      Enum.all?(m["command"], &(is_binary(&1) and &1 != "" and not String.contains?(&1, <<0>>))) and
+      is_map(m["files"]) and map_size(m["files"]) > 0 and
       Enum.all?(m["files"], fn {k, v} ->
-        filename?(k) and is_binary(v)
-      end) and is_binary(m["security"]) and byte_size(m["security"]) in 1..24000 and
+        filename?(k) and byte_size(k) <= 255 and is_binary(v)
+      end) and is_binary(m["security"]) and String.trim(m["security"]) != "" and
       is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
       is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
-      (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and byte_size(m["protocol"]) in 1..4000)) and
+      (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
       (m["endpoint"] != "user" or (m["name"] == "dialogue" and m["kind"] == "task")) and
-      (m["endpoint"] != "auth" or (m["name"] == "auth" and m["kind"] == "service" and not m["shared"] and not m["network"])) and
-      byte_size(Jason.encode!(m)) <= 100_000
+      (m["endpoint"] != "auth" or (m["name"] == "auth" and m["kind"] == "service" and not m["shared"] and not m["network"]))
   end
   def manifest?(_), do: false
 
@@ -71,7 +70,7 @@ defmodule Curatorium.Policy do
   def restore_task(_, _, _), do: {:error, "invalid_task_revision"}
 
   def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
-    if manifest?(m) and (map_size(cfg["containers"]) < 32 or cfg["containers"][m["name"]] != nil) and
+    if manifest?(m) and
        not Enum.any?(cfg["containers"], fn {n, d} ->
          n != m["name"] and m["endpoint"] != nil and d["manifest"]["endpoint"] == m["endpoint"]
        end) and (m["name"] != "root" or (m["kind"] == "task" and m["endpoint"] == "admin" and not m["shared"])) and
@@ -122,7 +121,7 @@ defmodule Curatorium.Policy do
     do: {:ok, Map.put(cfg, "scheduler", nil)}
   def apply_change(cfg, %{"action" => "scheduler", "settings" => %{"decider" => d, "targets" => ts, "minutes" => mins} = s} = c)
       when map_size(c) == 2 and map_size(s) == 3 do
-    if is_list(ts) and ts != [] and length(ts) <= 32 and is_integer(mins) and mins in 1..1440 and
+    if is_list(ts) and ts != [] and is_integer(mins) and mins > 0 and
        Enum.all?([d | ts], &match?(%{"manifest" => %{"kind" => "task"}}, cfg["containers"][&1])) do
       {:ok, Map.put(cfg, "scheduler", s)}
     else

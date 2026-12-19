@@ -26,7 +26,7 @@ def main():
         image = "sha256:" + image
     files = {}
     for path in sorted(args.code.iterdir()):
-        if not path.is_file() or path.is_symlink() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", path.name):
+        if not path.is_file() or path.is_symlink() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", path.name):
             raise SystemExit("code directory must contain only regular text files with simple names")
         files[path.name] = path.read_text()
     manifest = {"name": args.name, "kind": args.kind, "image": image, "command": args.command,

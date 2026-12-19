@@ -97,13 +97,8 @@ def dialogue_turn(inputs, route, context, parent, conversation):
     events = []
     items = list(inputs)
     while True:
-        try:
-            response = service("llm", {"op": "responses", "route": route, "input": items, "conversation": conversation,
-                                       "tools": TOOLS}, parent=parent)
-        except ValueError as error:
-            if str(error) == "message too large":
-                return {"error": "context_transport_limit"}
-            raise
+        response = service("llm", {"op": "responses", "route": route, "input": items, "conversation": conversation,
+                                   "tools": TOOLS}, parent=parent)
         if "error" in response:
             return response
         answer = result(response)

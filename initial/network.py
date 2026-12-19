@@ -5,9 +5,6 @@ import socket
 import ssl
 from urllib.parse import urlsplit
 
-MAX_RESPONSE = 524_288
-
-
 def public_address(host, port):
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
@@ -16,7 +13,7 @@ def public_address(host, port):
     return str(ips[0])
 
 
-def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPONSE):
+def public_http(method, url, body=None, headers=None):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.fragment:
         raise ValueError("invalid URL")
@@ -25,10 +22,10 @@ def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPON
         raise ValueError("unsupported port")
     address = public_address(parts.hostname, port)
     host = parts.hostname
-    conn = http.client.HTTPSConnection(host, port, timeout=15) if parts.scheme == "https" else http.client.HTTPConnection(host, port, timeout=15)
+    conn = http.client.HTTPSConnection(host, port, timeout=None) if parts.scheme == "https" else http.client.HTTPConnection(host, port, timeout=None)
     # Pin the approved DNS result while retaining TLS hostname verification.
     def connect():
-        raw = socket.create_connection((address, port), 15)
+        raw = socket.create_connection((address, port), None)
         if parts.scheme == "https":
             try:
                 raw = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
@@ -43,9 +40,7 @@ def public_http(method, url, body=None, headers=None, *, max_response=MAX_RESPON
             path += "?" + parts.query
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
-        data = response.read() if max_response is None else response.read(max_response + 1)
-        if max_response is not None and len(data) > max_response:
-            raise ValueError("response too large")
+        data = response.read()
         return response.status, response.getheader("Content-Type", ""), data
     finally:
         conn.close()

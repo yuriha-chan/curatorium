@@ -9,7 +9,7 @@ defmodule Curatorium.Core do
     db = Store.open(Path.join(runtime.data, "curatorium.sqlite3"))
     {epoch, cfg} = load_config(db)
     Store.transaction(db, fn -> Store.record_task_revisions(db, epoch, cfg) end)
-    state = %{db: db, epoch: epoch, cfg: cfg, runtime: runtime, offers: %{}, relays: %{}}
+    state = %{db: db, epoch: epoch, cfg: cfg, runtime: runtime, offers: %{}, waiting: %{}, relays: %{}}
     send(self(), :tick)
     {:ok, state}
   end
@@ -67,7 +67,6 @@ defmodule Curatorium.Core do
   end
 
   def handle_info(:tick, s) do
-    s = expire_offers(s)
     s = %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}
     schedule(s)
     Process.send_after(self(), :tick, 5_000)
@@ -76,6 +75,16 @@ defmodule Curatorium.Core do
 
   def handle_info(:reconcile, s), do: {:noreply, %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}}
   def handle_info({:DOWN, ref, :process, _pid, _reason}, s), do: {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
+
+  def handle_info({:tcp_closed, sock}, s), do: {:noreply, forget_socket(s, sock)}
+  def handle_info({:tcp_error, sock, _}, s) do
+    :gen_tcp.close(sock)
+    {:noreply, forget_socket(s, sock)}
+  end
+  def handle_info({:tcp, sock, _}, s) do
+    :gen_tcp.close(sock)
+    {:noreply, forget_socket(s, sock)}
+  end
 
   defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body} = request) do
     if [name, target] in s.cfg["messages"] and Policy.active?(s.cfg, target) do
@@ -99,7 +108,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "activity", "title" => title, "state" => state} = request)
-      when is_binary(title) and byte_size(title) in 1..512 and state in ["start", "progress", "done", "error"] do
+      when is_binary(title) and title != "" and state in ["start", "progress", "done", "error"] do
     parent = own_parent(s, name, request["parent"])
     if request["parent"] == nil or parent != nil do
       {ok(Store.event(s.db, name, "activity", title, state, parent, nil)), s}
@@ -137,16 +146,10 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "shared_put", "name" => file, "contents" => contents})
-      when is_binary(contents) and byte_size(contents) <= 100_000 do
+      when is_binary(contents) do
     if s.cfg["containers"][name]["manifest"]["shared"] and Policy.filename?(file) do
-      [[count]] = Store.query(s.db, "SELECT count(*) FROM shared_files")
-      exists = Store.query(s.db, "SELECT name FROM shared_files WHERE name=?", [file]) != []
-      if count < 128 or exists do
-        Store.query(s.db, "INSERT INTO shared_files VALUES(?,?) ON CONFLICT(name) DO UPDATE SET contents=excluded.contents", [file, contents])
-        {ok(), s}
-      else
-        {err("shared_limit"), s}
-      end
+      Store.query(s.db, "INSERT INTO shared_files VALUES(?,?) ON CONFLICT(name) DO UPDATE SET contents=excluded.contents", [file, contents])
+      {ok(), s}
     else
       {err("shared_denied_or_invalid_name"), s}
     end
@@ -175,7 +178,7 @@ defmodule Curatorium.Core do
       defs = Map.new(s.cfg["containers"], fn {n, d} ->
         {n, Map.merge(Map.take(d, ["running"]), Map.take(d["manifest"], ~w(kind image network shared endpoint protocol)))}
       end)
-      proposals = Store.query(s.db, "SELECT id,status FROM proposals WHERE actor=? ORDER BY created DESC LIMIT 10", [name])
+      proposals = Store.query(s.db, "SELECT id,status FROM proposals WHERE actor=? ORDER BY created DESC", [name])
       {ok(%{"epoch" => s.epoch, "containers" => defs, "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"], "proposals" => Enum.map(proposals, fn [id, status] ->
@@ -215,7 +218,7 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "task_history", "name" => target}) when is_binary(target) do
     if root_privilege?(s, name, "inspect") and Policy.task_snapshot(s.cfg, target) != nil do
-      rows = Store.query(s.db, "SELECT epoch,at FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 100", [target])
+      rows = Store.query(s.db, "SELECT epoch,at FROM task_revisions WHERE name=? ORDER BY epoch DESC", [target])
       {ok(%{"epoch" => s.epoch, "revisions" => Enum.map(rows, fn [epoch, at] -> %{"epoch" => epoch, "at" => at} end)}), s}
     else
       {err("denied_or_not_task"), s}
@@ -258,7 +261,7 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "proposals"}) do
     if root_privilege?(s, name, "inspect") do
-      rows = Store.query(s.db, "SELECT id,epoch,actor,status,created,decided FROM proposals ORDER BY created DESC LIMIT 100")
+      rows = Store.query(s.db, "SELECT id,epoch,actor,status,created,decided FROM proposals ORDER BY created DESC")
       {ok(Enum.map(rows, fn [id, epoch, actor, status, created, decided] ->
         %{"id" => id, "epoch" => epoch, "actor" => actor, "status" => status, "created" => created, "decided" => decided}
       end)), s}
@@ -273,7 +276,7 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "audit"}) do
     if root_privilege?(s, name, "inspect") do
-      rows = Store.query(s.db, "SELECT at,actor,event,detail FROM audit ORDER BY id DESC LIMIT 100")
+      rows = Store.query(s.db, "SELECT at,actor,event,detail FROM audit ORDER BY id DESC")
       {ok(Enum.map(rows, fn [at, actor, event, detail] ->
         %{"at" => at, "actor" => actor, "event" => event, "detail" => Jason.decode!(detail)}
       end)), s}
@@ -415,14 +418,9 @@ defmodule Curatorium.Core do
 
   defp enqueue(s, sender, target, body, parent \\ nil) do
     encoded = Jason.encode!(body)
-    [[count]] = Store.query(s.db, "SELECT count(*) FROM messages WHERE target=?", [target])
-    if byte_size(encoded) <= 32_768 and count < 128 do
-      event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
-      Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id) VALUES(?,?,?,?)", [sender, target, encoded, event_id])
-      ok()
-    else
-      err("message_limit")
-    end
+    event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
+    Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id) VALUES(?,?,?,?)", [sender, target, encoded, event_id])
+    ok()
   end
 
   defp schedule(s) do
@@ -442,38 +440,54 @@ defmodule Curatorium.Core do
   end
 
   defp stream(s, name, %{"op" => "accept"}, sock) do
-    offers = Map.get(s.offers, name, [])
-    if s.cfg["containers"][name]["manifest"]["kind"] == "service" and length(offers) < 8 do
-      %{s | offers: Map.put(s.offers, name, offers ++ [{sock, System.monotonic_time(:second)}])}
+    if s.cfg["containers"][name]["manifest"]["kind"] == "service" do
+      case Map.get(s.waiting, name, []) do
+        [] -> wait_socket(s, :offers, name, sock)
+        [{caller, source, parent} | rest] ->
+          s = %{s | waiting: Map.put(s.waiting, name, rest)}
+          connect_peers(s, source, name, parent, caller, sock)
+      end
     else
-      reject_socket(s, sock, "accept_denied_or_busy")
+      reject_socket(s, sock, "accept_denied")
     end
   end
 
   defp stream(s, name, %{"op" => "connect", "to" => target} = request, sock) do
-    cond do
-      not ([name, target] in s.cfg["access"]) or not Policy.active?(s.cfg, target) ->
-        reject_socket(s, sock, "service_denied")
-      map_size(s.relays) >= 64 ->
-        reject_socket(s, sock, "relay_limit")
-      true ->
-        case Map.get(s.offers, target, []) do
-          [] -> reject_socket(s, sock, "service_unavailable")
-          [{peer, _} | rest] ->
-            s = %{s | offers: Map.put(s.offers, target, rest)}
-            case Relay.start(sock, peer, name) do
-              {:ok, pid} ->
-                if Map.get(s.cfg["containers"][target]["manifest"], "trace_connections", true) do
-                  Store.event(s.db, name, "service_connected", nil, "done", own_parent(s, name, request["parent"]), target)
-                end
-                %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
-              _ -> s
-            end
-        end
+    if [name, target] in s.cfg["access"] and Policy.active?(s.cfg, target) do
+      parent = own_parent(s, name, request["parent"])
+      case Map.get(s.offers, target, []) do
+        [] -> wait_socket(s, :waiting, target, {sock, name, parent})
+        [peer | rest] ->
+          s = %{s | offers: Map.put(s.offers, target, rest)}
+          connect_peers(s, name, target, parent, sock, peer)
+      end
+    else
+      reject_socket(s, sock, "service_denied")
     end
   end
 
   defp stream(s, _, _, sock), do: reject_socket(s, sock, "invalid_stream")
+
+  defp wait_socket(s, key, target, entry) do
+    sock = if key == :waiting, do: elem(entry, 0), else: entry
+    case :inet.setopts(sock, active: :once) do
+      :ok -> Map.update!(s, key, &Map.update(&1, target, [entry], fn entries -> entries ++ [entry] end))
+      _ -> :gen_tcp.close(sock); s
+    end
+  end
+
+  defp connect_peers(s, source, target, parent, caller, peer) do
+    with :ok <- :inet.setopts(caller, active: false),
+         :ok <- :inet.setopts(peer, active: false),
+         {:ok, pid} <- Relay.start(caller, peer, source) do
+      if Map.get(s.cfg["containers"][target]["manifest"], "trace_connections", true) do
+        Store.event(s.db, source, "service_connected", nil, "done", parent, target)
+      end
+      %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
+    else
+      _ -> :gen_tcp.close(caller); :gen_tcp.close(peer); s
+    end
+  end
 
   defp reject_socket(s, sock, reason) do
     Gateway.send_json(sock, err(reason))
@@ -481,22 +495,20 @@ defmodule Curatorium.Core do
     s
   end
 
-  defp expire_offers(s) do
-    offers = Map.new(s.offers, fn {name, offers} ->
-      {expired, remaining} = Enum.split_with(offers, fn {_, ts} -> System.monotonic_time(:second) - ts >= 30 end)
-      for {sock, _} <- expired, do: :gen_tcp.close(sock)
-      {name, remaining}
-    end)
-    %{s | offers: offers}
+  defp forget_socket(s, sock) do
+    offers = Map.new(s.offers, fn {name, entries} -> {name, Enum.reject(entries, &(&1 == sock))} end)
+    waiting = Map.new(s.waiting, fn {name, entries} -> {name, Enum.reject(entries, &(elem(&1, 0) == sock))} end)
+    %{s | offers: offers, waiting: waiting}
   end
 
   defp close_streams(s) do
-    for {_name, offers} <- s.offers, {sock, _} <- offers, do: :gen_tcp.close(sock)
+    for {_name, offers} <- s.offers, sock <- offers, do: :gen_tcp.close(sock)
+    for {_name, waiting} <- Map.get(s, :waiting, %{}), {sock, _, _} <- waiting, do: :gen_tcp.close(sock)
     for {ref, pid} <- s.relays do
       Process.demonitor(ref, [:flush])
       Process.unlink(pid)
       Process.exit(pid, :kill)
     end
-    %{s | offers: %{}, relays: %{}}
+    Map.merge(s, %{offers: %{}, waiting: %{}, relays: %{}})
   end
 end

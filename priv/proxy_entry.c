@@ -47,38 +47,22 @@ static int service_stream(const char *path, int *denied) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(path) >= sizeof(addr.sun_path)) return -1;
     strcpy(addr.sun_path, path);
-    /* Same transient-offer retry as the initial Python SDK. */
-    for (int attempt = 0; attempt < 5; attempt++) {
-        char status[256];
-        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (fd < 0) return -1;
-        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
-            send_all(fd, connect_request, sizeof(connect_request) - 1) == 0 &&
-            read_status(fd, status, sizeof(status)) == 0) {
-            if (!strcmp(status, "{\"ok\":true}\n")) {
-                if (send_all(fd, proxy_request, sizeof(proxy_request) - 1) == 0 &&
-                    read_status(fd, status, sizeof(status)) == 0 &&
-                    !strcmp(status, "{\"ok\":true}\n")) return fd;
-                close(fd);
-                return -1;
-            }
-            if (!strcmp(status, "{\"error\":\"service_denied\"}\n") ||
-                !strcmp(status, "{\"error\":\"inactive_identity\"}\n")) {
-                *denied = 1;
-                close(fd);
-                return -1;
-            }
-            if (strcmp(status, "{\"error\":\"service_unavailable\"}\n")) {
-                close(fd);
-                return -1;
-            }
-        } else {
-            close(fd);
-            return -1;
+    char status[256];
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+        send_all(fd, connect_request, sizeof(connect_request) - 1) == 0 &&
+        read_status(fd, status, sizeof(status)) == 0) {
+        if (!strcmp(status, "{\"ok\":true}\n")) {
+            if (send_all(fd, proxy_request, sizeof(proxy_request) - 1) == 0 &&
+                read_status(fd, status, sizeof(status)) == 0 &&
+                !strcmp(status, "{\"ok\":true}\n")) return fd;
+        } else if (!strcmp(status, "{\"error\":\"service_denied\"}\n") ||
+                   !strcmp(status, "{\"error\":\"inactive_identity\"}\n")) {
+            *denied = 1;
         }
-        close(fd);
-        usleep(500000);
     }
+    close(fd);
     return -1;
 }
 

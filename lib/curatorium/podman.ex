@@ -33,7 +33,7 @@ defmodule Curatorium.Podman do
   end
 
   defp request(socket, method, path, body) do
-    args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "--unix-socket", socket,
+    args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--unix-socket", socket,
       "--request", method, "--write-out", "\n%{http_code}", "http://localhost" <> path]
     args = if body, do: args ++ ["--header", "Content-Type: application/json", "--data-binary", Jason.encode!(body)], else: args
     case System.cmd("curl", args, stderr_to_stdout: true) do
@@ -99,8 +99,7 @@ defmodule Curatorium.Podman do
         "netns" => if(manifest["network"], do: %{"nsmode" => "slirp4netns", "value" => "allow_host_loopback=false"}, else: %{"nsmode" => "none"}),
         "pidns" => %{"nsmode" => "private"}, "ipcns" => %{"nsmode" => "private"},
         "utsns" => %{"nsmode" => "private"}, "userns" => %{"nsmode" => "host"},
-        "mounts" => mounts,
-        "resource_limits" => %{"memory" => %{"limit" => 536_870_912}, "cpu" => %{"quota" => 100_000, "period" => 100_000}, "pids" => %{"limit" => 128}}
+        "mounts" => mounts
       }
   end
 end

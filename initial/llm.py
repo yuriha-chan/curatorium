@@ -58,7 +58,7 @@ def valid_tools(tools):
         if not isinstance(tool, dict) or set(tool) != {"name", "description", "parameters"}:
             return False
         name, description, parameters = tool["name"], tool["description"], tool["parameters"]
-        if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) or name in names or
+        if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name in names or
             not isinstance(description, str) or
             not isinstance(parameters, dict) or parameters.get("type") != "object"):
             return False
@@ -209,7 +209,7 @@ def inference_operation(source, request):
         not valid(request[field]) or type(request.get("allow_tools", True)) is not bool):
         return {"error": "invalid_messages"}
     conversation = request.get("conversation")
-    if conversation is not None and (not isinstance(conversation, str) or not conversation or len(conversation) > 128):
+    if conversation is not None and (not isinstance(conversation, str) or not conversation):
         return {"error": "invalid_messages"}
     tools = request.get("tools")
     if tools is not None and not valid_tools(tools):
@@ -298,8 +298,6 @@ def operation(source, request):
         parts = urlsplit(endpoint)
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
             return {"error": "invalid_endpoint"}
-        if len(token) > 8192 or len(endpoint) > 4096 or len(model) > 256:
-            return {"error": "invalid_credential"}
         temp = CREDENTIAL.with_suffix(".tmp")
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as stream:

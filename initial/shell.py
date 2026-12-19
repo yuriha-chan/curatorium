@@ -3,7 +3,7 @@ import selectors
 import signal
 import subprocess
 
-from sdk import LIMIT, serve
+from sdk import serve
 
 
 def execute(command, cwd, client=None):
@@ -34,9 +34,6 @@ def execute(command, cwd, client=None):
                         selector.unregister(key.fileobj)
                         continue
                     output[key.data].extend(chunk)
-                    if sum(map(len, output.values())) > LIMIT:
-                        reason = "response_transport_limit"
-                        break
                 if reason:
                     break
     finally:
@@ -47,8 +44,6 @@ def execute(command, cwd, client=None):
         process.wait()
         process.stdout.close()
         process.stderr.close()
-    if reason == "response_transport_limit":
-        return {"error": reason}
     return {"exit_code": process.returncode, "stopped": reason,
             **{key: value.decode("utf-8", errors="replace") for key, value in output.items()}}
 
@@ -59,8 +54,7 @@ def handle(source, request, client=None):
     command = request.get("command")
     if set(request) != {"op", "command"} or request["op"] != "run" or not isinstance(command, str) or not command or "\x00" in command:
         return {"error": "invalid_command"}
-    reply = execute(command, "/data", client)
-    return reply if "error" in reply else {"ok": reply}
+    return {"ok": execute(command, "/data", client)}
 
 
 if __name__ == "__main__":

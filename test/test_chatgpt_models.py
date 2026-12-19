@@ -42,8 +42,7 @@ class ChatGPTCatalogTest(unittest.TestCase):
             self.assertEqual(catalogue[0], {"id": "model-0", "name": "Model 0"})
             self.assertEqual(catalogue[-1], {"id": "no-name", "name": "no-name"})
             request.assert_called_once_with("GET", providers.RESOURCE + "/models",
-                                           headers={"Authorization": "Bearer test-access", "Accept": "application/json"},
-                                           max_response=None)
+                                           headers={"Authorization": "Bearer test-access", "Accept": "application/json"})
             dialogue = llm.handle("dialogue", {"op": "available_models"})["ok"]
             self.assertEqual(dialogue["errors"], {})
             self.assertEqual(dialogue["models"], [

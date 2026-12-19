@@ -5,7 +5,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from sdk import SOCKET, read, write, write_reply, result
+from sdk import SOCKET, read, write, result
 from network import public_http, public_address, encode_body
 
 
@@ -26,7 +26,7 @@ def handle(source, request):
 
 def connect_public(host, port):
     address = public_address(host, port)
-    upstream = socket.create_connection((address, port), timeout=15)
+    upstream = socket.create_connection((address, port), timeout=None)
     upstream.settimeout(None)
     return upstream
 
@@ -169,18 +169,16 @@ def serve_connection(source, sock, reader):
                     reply = handle(source, request)
                 except Exception:
                     reply = {"error": "operation_failed"}
-                write_reply(sock, reply)
+                write(sock, reply)
         except (OSError, ValueError, RuntimeError):
             pass
 
 
 def serve_http():
     # Keep accepting broker streams while earlier CONNECT tunnels are in use.
-    # The framework already limits/authorizes active relay streams.
     while True:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.settimeout(150)
             sock.connect(SOCKET)
             reader = sock.makefile("rb")
             try:

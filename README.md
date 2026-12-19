@@ -6,7 +6,7 @@
 
 このソースは開発用の実装であり、実運用の前に専用Linuxホストで統合検証を行うこと。カーネル、Podman、cgroup、SELinux/AppArmor、外部ネットワークポリシーを信頼境界とする。ホストの通常利用アカウントではなく専用の非rootアカウントを使用し、管理ソケットをTCP公開せず、サービス用の外向き通信についてもホスト及び内部ネットワーク宛てを遮断する。
 
-必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。カーネルの資源制限を適用できるようにする。
+必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
 
 専用アカウントのセッションで以下を実行する。最初に管理者がPython実行環境のイメージを検証し、ローカルに導入する。
 
@@ -59,7 +59,7 @@ location / {
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_buffering off;
-    proxy_read_timeout 180s;
+    # 応答待ち期限は必要に応じて管理者が決定する。
 }
 ```
 
@@ -110,7 +110,7 @@ https_proxy=http://127.0.0.1:3128
 
 `HTTP_PROXY`、`HTTPS_PROXY` も同じ値で設定する。3128番は各コンテナ内のループバック専用であり、ホストに公開しない。元のcommandはそのまま実行され、コンテナのIPネットワーク権限は変化しない。環境変数を利用するソフトウェアであれば専用SDKやライブラリの変更は不要である。インストール済みのcurlで `curl https://example.org/`、Python標準ライブラリで `python3 -c 'import urllib.request; print(urllib.request.urlopen("https://example.org/").status)'` のように利用できる。
 
-通常HTTPは公開80番への転送、HTTPSは公開443番へのCONNECTトンネルとなる。TLS証明書はクライアントが検証し、プロキシで復号しない。CONNECTは接続先の公開TCP 443へ双方向のバイト列を転送するため、暗号化通信内部のプロトコルや内容は検査しない。プライベートアドレスへの接続は拒否する。従来のJSON RPCは互換性のため維持する。標準プロキシは既存のrelay・コンテナ資源制御に従うが、JSON RPCの応答サイズ上限を適用しない。JSON RPCにも独自の回数制限はない。接続を撤回すると既存streamが切断され、プロキシ環境が除かれた構成へ復帰する。既存の私有データは保持される。
+通常HTTPは公開80番への転送、HTTPSは公開443番へのCONNECTトンネルとなる。TLS証明書はクライアントが検証し、プロキシで復号しない。CONNECTは接続先の公開TCP 443へ双方向のバイト列を転送するため、暗号化通信内部のプロトコルや内容は検査しない。プライベートアドレスへの接続は拒否する。従来のJSON RPCは互換性のため維持する。標準プロキシとJSON RPCのどちらにもCuratorium独自の本文サイズ・回数・通信期限を設けない。外部サービスやホストのポリシーには従う。接続を撤回すると既存streamが切断され、プロキシ環境が除かれた構成へ復帰する。既存の私有データは保持される。
 
 既存デプロイで利用するには固定フレームワークを更新して再コンパイル・再起動し、構成管理の定義変更で `http` に `initial/http_proxy.py`、`initial/network.py`、`initial/http.md` を、`shell` に `initial/shell.py`、`initial/shell.md` を反映する。対話のツール説明も更新するには `dialogue` に `initial/dialogue_tools.py` と `initial/dialogue.md` を反映する。bootstrapの再生成やWebクライアント・ベースイメージの再ビルドは不要である。
 
@@ -173,14 +173,18 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 
 現行の固定値と撤廃した制限の一覧は [固定制限の監査](docs/limits.md) を参照。
 
-ツール回数制限の撤廃を既存構成へ反映する場合、固定フレームワークとWebを再コンパイル・再起動した上で、次の初期コンテナ定義を既存のデータを保持したまま更新する。Webの配信済みJavaScriptも同梱済みである。
+固定資源制限の撤廃を既存構成へ反映する場合、固定フレームワークとWebを再コンパイル・再起動した上で、各初期コンテナ定義を私有データを保持したまま更新する。全コンテナのSDKが変更対象である。Webの配信済みJavaScriptも同梱する。
 
 | コンテナ | 変更ファイル（initial/以下） |
 | --- | --- |
-| llm | sdk.py, llm.py, providers.py, llm.md |
+| llm | sdk.py, llm.py, providers.py, network.py, llm.md |
 | dialogue | sdk.py, dialogue.py, dialogue_tools.py, dialogue.md |
 | shell | sdk.py, shell.py, shell.md |
-| http | sdk.py, http_proxy.py, http.md |
-| root | sdk.py, root.py |
+| http | sdk.py, http_proxy.py, network.py, http.md |
+| root | sdk.py |
+| auth | sdk.py, auth.py, auth.md |
+| decider | sdk.py |
 
-llmとhttpの旧manifestにquota.pyが含まれている場合は、定義のfilesから削除できる。そのファイルはもう参照されない。対話とLLMの契約を揃えるため、llmをdialogueより先に更新する。シェルの新しい処理は新しいsdk.pyと同じ定義変更に含める。既存の認証情報や私有データを初期化する必要はない。
+llmとhttpのmanifestにquota.pyが含まれている場合はfilesから削除できる。llmをdialogueより先に更新する。シェル・HTTP・authの変更は対応するsdk.pyと同じ定義変更に含める。authの設定ファイル、既存の認証情報、私有データを初期化しない。固定部分の再起動時はgatewayのパス・Podmanの実行設定を適用するため、既存の管理対象コンテナを構成と私有データを保持して再作成する。
+
+認証の有効期間を管理者が指定する場合は、auth定義内の `auth_config.json` に正の秒数 `session_seconds`、`sudo_seconds`、`challenge_seconds` を明示する。短時間のsudo JWT、署名検証、セッションへの束縛、使い切りchallengeは維持される。指定がなければ既存の認証契約との互換性を保つ。

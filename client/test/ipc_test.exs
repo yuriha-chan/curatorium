@@ -20,7 +20,7 @@ defmodule CuratoriumClient.IPCTest do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, {:ifaddr, {:local, path}},
       {:packet, :line}, {:active, false}])
     response = %{"containers" => Enum.map(1..100, fn n ->
-      %{"name" => "task-#{n}", "config" => String.duplicate("x", 200)}
+      %{"name" => "task-#{n}", "config" => String.duplicate("x", 20_000)}
     end)}
     server = Task.async(fn ->
       {:ok, socket} = :gen_tcp.accept(listener, 2_000)

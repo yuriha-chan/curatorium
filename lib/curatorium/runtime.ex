@@ -6,7 +6,7 @@ defmodule Curatorium.Runtime do
     run = Path.expand(System.get_env("CURATORIUM_RUN") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "curatorium"))
     socket = System.get_env("CURATORIUM_PODMAN_SOCKET") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "podman/podman.sock")
     for dir <- [data, run], do: private_dir(dir)
-    if byte_size(Path.join([run, String.duplicate("a", 24) <> "-" <> String.duplicate("a", 32), "s"])) > 107,
+    if byte_size(Path.join([run, String.duplicate("a", 32), "s"])) > 107,
       do: raise("CURATORIUM_RUN path too long")
     connection = case Podman.connect(socket) do
       {:ok, connection} -> connection
@@ -108,7 +108,7 @@ defmodule Curatorium.Runtime do
   defp ensure_running(rt, instance, name, pod_name, d, exists, proxy_entry) do
     generation = d["generation"]
     key = {name, generation}
-    ipc = private_dir(Path.join(rt.run, name <> "-" <> generation))
+    ipc = private_dir(Path.join(rt.run, generation))
     rt = case rt.gateways[key] do
       nil ->
         {:ok, pid} = Gateway.start_link({key, Path.join(ipc, "s")})

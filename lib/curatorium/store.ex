@@ -104,9 +104,9 @@ defmodule Curatorium.Store do
 
   def events(db, cursor) do
     {page, args} = if cursor == nil do
-      {"SELECT * FROM events WHERE kind IN (#{@execution_kinds}) ORDER BY id DESC LIMIT 200", []}
+      {"SELECT * FROM events WHERE kind IN (#{@execution_kinds}) ORDER BY id DESC", []}
     else
-      {"SELECT * FROM events WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id LIMIT 200", [cursor]}
+      {"SELECT * FROM events WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id", [cursor]}
     end
     rows = query(db, """
     WITH RECURSIVE page AS (#{page}),

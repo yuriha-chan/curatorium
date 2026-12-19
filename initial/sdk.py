@@ -6,26 +6,16 @@ import threading
 from contextlib import contextmanager
 
 SOCKET = os.environ.get("CURATORIUM_SOCKET", "/curatorium/ipc/s")
-LIMIT = 1_048_576
 
 
 def write(sock, value):
     payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    if len(payload) > LIMIT:
-        raise ValueError("message too large")
     sock.sendall(payload)
 
 
-def write_reply(sock, value):
-    try:
-        write(sock, value)
-    except (ValueError, UnicodeError):
-        write(sock, {"error": "response_transport_limit"})
-
-
 def read(reader):
-    line = reader.readline(LIMIT + 1)
-    if not line or len(line) > LIMIT or not line.endswith(b"\n"):
+    line = reader.readline()
+    if not line or not line.endswith(b"\n"):
         raise ValueError("invalid message frame")
     value = json.loads(line)
     if not isinstance(value, dict):
@@ -34,7 +24,7 @@ def read(reader):
 
 
 @contextmanager
-def socket_to(path=SOCKET, timeout=150):
+def socket_to(path=SOCKET, timeout=None):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
@@ -58,23 +48,20 @@ def result(response):
 
 
 def service(target, request, parent=None):
-    for _ in range(5):
-        with socket_to() as (sock, reader):
-            write(sock, {"op": "connect", "to": target, "parent": parent})
-            reply = read(reader)
-            if reply.get("error") == "service_unavailable":
-                time.sleep(0.5)
-                continue
-            result(reply)
-            write(sock, request)
-            return read(reader)
-    return {"error": "service_unavailable"}
+    with socket_to() as (sock, reader):
+        write(sock, {"op": "connect", "to": target, "parent": parent})
+        reply = read(reader)
+        if "error" in reply:
+            return reply
+        result(reply)
+        write(sock, request)
+        return read(reader)
 
 
 def serve(handler, *, pass_socket=False):
     while True:
         try:
-            with socket_to(timeout=150) as (sock, reader):
+            with socket_to() as (sock, reader):
                 write(sock, {"op": "accept"})
                 hello = read(reader)
                 result(hello)
@@ -83,7 +70,7 @@ def serve(handler, *, pass_socket=False):
                     reply = handler(hello["source"], request, sock) if pass_socket else handler(hello["source"], request)
                 except Exception:
                     reply = {"error": "operation_failed"}
-                write_reply(sock, reply)
+                write(sock, reply)
         except (OSError, ValueError, RuntimeError):
             time.sleep(0.5)
 
@@ -101,30 +88,21 @@ def endpoint(name, handler):
         os.unlink(path)
     except FileNotFoundError:
         pass
-    slots = threading.BoundedSemaphore(8)
-
     def process(client):
-        try:
-            with client:
-                client.settimeout(150)
+        with client:
+            try:
+                with client.makefile("rb") as reader:
+                    write(client, handler(read(reader)))
+            except Exception:
                 try:
-                    with client.makefile("rb") as reader:
-                        write_reply(client, handler(read(reader)))
-                except Exception:
-                    try:
-                        write(client, {"error": "request_failed"})
-                    except OSError:
-                        pass
-        finally:
-            slots.release()
+                    write(client, {"error": "request_failed"})
+                except OSError:
+                    pass
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(path)
         os.chmod(path, 0o600)
-        listener.listen(8)
+        listener.listen(socket.SOMAXCONN)
         while True:
             client, _ = listener.accept()
-            if not slots.acquire(blocking=False):
-                client.close()
-                continue
             threading.Thread(target=process, args=(client,), daemon=True).start()

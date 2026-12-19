@@ -32,3 +32,9 @@ ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://develo
 
 
 標準HTTPプロキシを追加した。access ACLから付与対象を判定し、呼出しコンテナ内の127.0.0.1:3128に固定アダプタを起動し、HTTP(S)プロキシ環境変数をOCI設定とシェル実行環境に反映する。既存の認証stream上でHTTP/CONNECTを転送し、httpサービスが公開アドレス検証と外部接続を担当する。静的Cアダプタをコンパイルし、broker不在時の502、実際のcurlでの1MiB超のHTTPダウンロードとチャンクupload、検証済み証明書付きTLSトンネル、不正証明書拒否、非公開宛先と非標準ポート拒否、Podman specのネットワーク・capability維持、shell環境変数継承を検証した。Unix domain socketを介した実アダプタの接続およびrootless Podmanでのコンテナ統合動作は作業環境の制約により未検証である。
+
+## 資源制限の監査と検証
+
+設計上の資源制限の方針と個々の実装上限の関係はdocs/design.mdとdocs/rules.mdに記述し、撤廃項目と維持する認証・形式上の制約はdocs/limits.mdに整理した。資源ポリシーを新たに実装せず、主体・ACL・credentialの責任境界を維持した。
+
+固定フレームワークのコンパイル、ExUnit 16件（Unix socketの1件除外）、Webクライアントのコンパイル、ExUnit 3件（Unix socketの1件除外）、TypeScriptのビルド、Python unittest 38件（Unix socketを必要とする1件skip）を確認した。40件を超えるコンテナ定義、32件を超えるスケジューラー対象、130件の共有ファイル・配送キュー、2MBのJSONとシェル出力、接続先のacceptを待つ認可済みrelay、34件のパスキー登録を検証した。実行環境はfilesystem Unix socketのbindを許可しないため、その経路及び実機Podmanの移行は確認していない。JSONフレームとrelayの検証には実際のTCP socket pairを使用した。認可された接続にサービス側の応答がない場合、独自の期限を持たず、接続終了または構成変更を待つ。

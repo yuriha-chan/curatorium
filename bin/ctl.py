@@ -12,7 +12,7 @@ from sdk import socket_to, read, write, result
 
 
 def call(path, request):
-    with socket_to(str(path), timeout=180) as (sock, reader):
+    with socket_to(str(path)) as (sock, reader):
         write(sock, request)
         return read(reader)
 

@@ -22,13 +22,14 @@ class DialogueToolsTest(unittest.TestCase):
             self.assertEqual(Path(directory, "script.txt").read_text(), "hello")
         self.assertEqual(handle("other", {"op": "run", "command": "pwd"}), {"error": "denied"})
 
-    def test_shell_uses_transport_bound_not_arbitrary_output_limit(self):
+    def test_shell_returns_large_output_without_truncation(self):
         with tempfile.TemporaryDirectory() as directory:
             reply = execute("python3 -c 'print(100000 * \"x\")'", directory)
             self.assertIsNone(reply["stopped"])
             self.assertEqual(len(reply["stdout"]), 100001)
             reply = execute("python3 -c 'print(2000000 * \"x\")'", directory)
-            self.assertEqual(reply, {"error": "response_transport_limit"})
+            self.assertIsNone(reply["stopped"])
+            self.assertEqual(len(reply["stdout"]), 2_000_001)
 
     def test_generic_service_cannot_reach_dedicated_auth(self):
         context = {"containers": {"auth": {"protocol": "test", "running": True}},

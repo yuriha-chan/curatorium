@@ -38,4 +38,22 @@ defmodule Curatorium.PolicyTest do
     refute Policy.manifest?(Map.put(manifest("worker", "task"), "protocol", "not a service"))
   end
 
+  test "definitions and scheduling are not subject to fixed application counts or sizes" do
+    names = Enum.map(1..40, &"task-#{&1}")
+    cfg = Enum.reduce(names, Policy.empty(), fn name, acc ->
+      {:ok, next} = Policy.apply_change(acc, %{"action" => "define", "manifest" => manifest(name, "task")})
+      next
+    end)
+    long = "service-" <> String.duplicate("a", 80)
+    m = manifest(long, "service")
+        |> Map.put("files", Map.new(1..40, &{"file-#{&1}.py", String.duplicate("x", 3000)}))
+        |> Map.put("command", ["python3" | List.duplicate(String.duplicate("a", 3000), 20)])
+        |> Map.put("security", String.duplicate("a", 25_000))
+        |> Map.put("protocol", String.duplicate("p", 5000))
+    assert {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "define", "manifest" => m})
+    assert map_size(cfg["containers"]) == 41
+    assert {:ok, _} = Policy.apply_change(cfg, %{"action" => "scheduler",
+      "settings" => %{"decider" => hd(names), "targets" => names, "minutes" => 3000}})
+  end
+
 end

@@ -79,7 +79,7 @@ def handle(request):
     text = request.get("text")
     history = request.get("history", [])
     conversation = request.get("conversation")
-    if conversation is not None and (not isinstance(conversation, str) or len(conversation) > 128):
+    if conversation is not None and (not isinstance(conversation, str)):
         return {"error": "invalid_history"}
     if not isinstance(text, str) or not text.strip():
         return {"error": "invalid_text"}

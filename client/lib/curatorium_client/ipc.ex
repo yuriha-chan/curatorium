@@ -5,8 +5,7 @@ defmodule CuratoriumClient.IPC do
   def request(target, payload) do
     path = Path.join(Application.fetch_env!(:curatorium_client, :run), Map.fetch!(@paths, target))
     case :gen_tcp.connect({:local, path}, 0,
-           [:binary, {:active, false}, {:packet, :line}, {:packet_size, 1_048_576}, {:buffer, 1_048_576},
-            {:send_timeout, 5_000}, {:send_timeout_close, true}], 5_000) do
+           [:binary, {:active, false}, {:packet, :raw}]) do
       {:ok, socket} ->
         try do
           case :gen_tcp.send(socket, Jason.encode!(payload) <> "\n") do
@@ -21,8 +20,7 @@ defmodule CuratoriumClient.IPC do
   end
 
   defp receive_response(socket, target, op) do
-    timeout = if {target, op} in [{:dialogue, "chat"}, {:root, "review"}], do: :infinity, else: 150_000
-    case :gen_tcp.recv(socket, 0, timeout) do
+    case read_frame(socket) do
       {:ok, line} ->
         with true <- String.ends_with?(line, "\n"),
              {:ok, response} when is_map(response) <- Jason.decode(line) do
@@ -34,6 +32,19 @@ defmodule CuratoriumClient.IPC do
       {:error, reason} when reason in [:closed, :econnreset] ->
         failure(target, op, "container_response_closed", reason)
       {:error, reason} -> failure(target, op, "container_response_failed", reason)
+    end
+  end
+
+  defp read_frame(sock, chunks \\ []) do
+    case :gen_tcp.recv(sock, 0) do
+      {:ok, bytes} ->
+        case :binary.match(bytes, "\n") do
+          :nomatch -> read_frame(sock, [bytes | chunks])
+          {offset, 1} when offset == byte_size(bytes) - 1 ->
+            {:ok, IO.iodata_to_binary(Enum.reverse([bytes | chunks]))}
+          _ -> {:error, :unexpected_frame_data}
+        end
+      error -> error
     end
   end
 

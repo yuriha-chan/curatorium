@@ -91,12 +91,16 @@ class ToolLimitsTest(unittest.TestCase):
         self.assertEqual(inference.call_count, 1)
         self.assertEqual(tool.call_count, 1)
 
-    def test_oversized_reply_has_explicit_transport_error(self):
+    def test_large_message_roundtrip(self):
         left, right = socket.socketpair()
         with left, right:
-            sdk.write_reply(left, {"ok": "x" * sdk.LIMIT})
+            value = {"ok": "x" * 2_000_000}
+            writer = threading.Thread(target=sdk.write, args=(left, value), daemon=True)
+            writer.start()
             with right.makefile("rb") as reader:
-                self.assertEqual(sdk.read(reader), {"error": "response_transport_limit"})
+                self.assertEqual(sdk.read(reader), value)
+            writer.join(5)
+            self.assertFalse(writer.is_alive())
 
     def test_shell_stops_on_disconnect(self):
         left, right = socket.socketpair()

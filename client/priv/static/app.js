@@ -29,7 +29,6 @@ const errorLabels = {
     container_response_invalid: "コンテナから受信した応答がJSONオブジェクトではない。",
     container_response_failed: "コンテナから応答を受信できなかった。",
     initialization_denied: "初期化パスワードが一致しない。稼働中のauthサービスからCLIで再取得して入力する。",
-    rate_limited: "実行回数の上限に達した。しばらく待って再試行する。",
     authentication_failed: "パスキーの検証に失敗した。",
     invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
     unexpected_tool_call: "ツールを指定していない推論でツール要求が返された。",
@@ -39,8 +38,6 @@ const errorLabels = {
     model_not_available: "利用できないモデルである。",
     invalid_model: "モデル選択が不正である。",
     protocol_not_supported: "この接続ではResponses APIを利用できない。",
-    response_transport_limit: "サービス応答がコンテナ間通信のフレーム上限を超えた。",
-    context_transport_limit: "会話コンテキストがコンテナ間通信のフレーム上限を超えた。履歴は削除していない。",
     conversation_unavailable: "対話コンテナに会話状態が存在しない。",
     incomplete_completion: "モデル応答が完了する前に終了した。",
     invalid_provider_response: "モデルAPIの応答形式が不正である。",
@@ -451,8 +448,6 @@ async function showDefinition(name) {
             throw new Error("定義が変更された。開き直す必要がある。");
         const manifest = current.manifest;
         for (const file of files) {
-            if (file.size > 100_000)
-                throw new Error("ファイルが大きすぎる。");
             const content = await file.text();
             if (file.name === name + ".md")
                 manifest.security = content;

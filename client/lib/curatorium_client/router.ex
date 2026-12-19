@@ -58,7 +58,7 @@ defmodule CuratoriumClient.Router do
         case IPC.request(:dialogue, request) do
           %{"ok" => rows} when is_list(rows) ->
             conn = conn |> put_resp_content_type("text/event-stream") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
-            stream(conn, request, rows, System.monotonic_time(:millisecond) + 30_000)
+            stream(conn, request, rows)
           error -> json(conn, error)
         end
       _ -> json(conn, %{"error" => "invalid_cursor"})
@@ -71,7 +71,7 @@ defmodule CuratoriumClient.Router do
     with [^origin] <- get_req_header(conn, "origin"),
          [content_type] <- get_req_header(conn, "content-type"),
          true <- content_type == "application/json" or String.starts_with?(content_type, "application/json;"),
-         {:ok, body, conn} <- read_body(conn, length: 1_048_576, read_length: 64_000, read_timeout: 10_000),
+         {:ok, body, conn} <- read_json_body(conn),
          {:ok, payload} when is_map(payload) <- Jason.decode(body) do
       post(conn, path, payload)
     else
@@ -80,6 +80,14 @@ defmodule CuratoriumClient.Router do
   end
 
   defp route(conn), do: send_resp(conn, 404, "Not found")
+
+  defp read_json_body(conn, chunks \\ []) do
+    case read_body(conn, read_timeout: :infinity) do
+      {:more, body, conn} -> read_json_body(conn, [body | chunks])
+      {:ok, body, conn} -> {:ok, IO.iodata_to_binary(Enum.reverse([body | chunks])), conn}
+      error -> error
+    end
+  end
 
   defp post(conn, "/api/auth", %{"op" => op} = payload) do
     case Map.fetch(@auth, op) do
@@ -115,8 +123,8 @@ defmodule CuratoriumClient.Router do
     conn |> clear_cookie(@session) |> clear_cookie(@sudo) |> json(%{"ok" => true})
   end
 
-  defp auth_response(conn, _op, %{"ok" => %{"session" => session}}) when is_binary(session) do
-    conn |> cookie(@session, session, 43_200) |> clear_cookie(@sudo) |> json(%{"ok" => %{"authenticated" => true}})
+  defp auth_response(conn, _op, %{"ok" => %{"session" => session} = issued}) when is_binary(session) do
+    conn |> cookie(@session, session, issued["expires_in"]) |> clear_cookie(@sudo) |> json(%{"ok" => %{"authenticated" => true}})
   end
 
   defp auth_response(conn, _op, %{"ok" => %{"sudo_token" => token, "expires_in" => seconds}})
@@ -126,13 +134,16 @@ defmodule CuratoriumClient.Router do
 
   defp auth_response(conn, _, response), do: json(conn, response)
 
-  defp cookie(conn, name, value, age),
-    do: put_resp_cookie(conn, name, value, secure: true, http_only: true, same_site: "Strict", path: "/", max_age: age)
+  defp cookie(conn, name, value, age) do
+    opts = [secure: true, http_only: true, same_site: "Strict", path: "/"]
+    opts = if is_integer(age), do: Keyword.put(opts, :max_age, age), else: opts
+    put_resp_cookie(conn, name, value, opts)
+  end
 
   defp clear_cookie(conn, name),
     do: delete_resp_cookie(conn, name, secure: true, http_only: true, same_site: "Strict", path: "/")
 
-  defp stream(conn, request, rows, deadline) do
+  defp stream(conn, request, rows) do
     last = Enum.reduce_while(rows, {:ok, conn, request["after"]}, fn row, {:ok, c, _} ->
       case chunk(c, ["id: ", Integer.to_string(row["id"]), "\ndata: ", Jason.encode!(row), "\n\n"]) do
         {:ok, c} -> {:cont, {:ok, c, row["id"]}}
@@ -142,21 +153,17 @@ defmodule CuratoriumClient.Router do
     case last do
       {:closed, c} -> c
       {:ok, c, cursor} ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          c
-        else
-          case chunk(c, ": keepalive\n\n") do
-            {:error, _} -> c
-            {:ok, c} ->
-              Process.sleep(1000)
-              next = Map.put(request, "after", cursor)
-              case IPC.request(:dialogue, next) do
-                %{"ok" => more} when is_list(more) -> stream(c, next, more, deadline)
-                error ->
-                  chunk(c, ["event: denied\ndata: ", Jason.encode!(error), "\n\n"])
-                  c
-              end
-          end
+        case chunk(c, ": keepalive\n\n") do
+          {:error, _} -> c
+          {:ok, c} ->
+            Process.sleep(1000)
+            next = Map.put(request, "after", cursor)
+            case IPC.request(:dialogue, next) do
+              %{"ok" => more} when is_list(more) -> stream(c, next, more)
+              error ->
+                chunk(c, ["event: denied\ndata: ", Jason.encode!(error), "\n\n"])
+                c
+            end
         end
     end
   end

@@ -50,8 +50,10 @@ class AuthenticationTest(unittest.TestCase):
             auth.db.close()
             auth = Auth(Path(path), config)
             self.assertEqual(auth.host({"op": "bootstrap"})["ok"]["password"], password)
-            self.assertEqual(auth.host({"op": "register_begin", "password": "incorrect"})["error"], "initialization_denied")
-            registration = auth.host({"op": "register_begin", "password": password})["ok"]
+            for _ in range(10):
+                self.assertEqual(auth.host({"op": "register_begin", "password": "incorrect"})["error"], "initialization_denied")
+            for _ in range(65):
+                registration = auth.host({"op": "register_begin", "password": password})["ok"]
             key = Passkey(3)
             reply = auth.host({"op": "register_finish", "id": registration["id"],
                                "credential": key.credential(registration["options"]["challenge"], True)})
@@ -65,7 +67,7 @@ class AuthenticationTest(unittest.TestCase):
 
     def test_registration_login_sudo_and_additional_passkey(self):
         with tempfile.TemporaryDirectory() as path:
-            auth = Auth(Path(path), {"origin": ORIGIN, "rp_id": RP})
+            auth = Auth(Path(path), {"origin": ORIGIN, "rp_id": RP, "session_seconds": 7200, "sudo_seconds": 300, "challenge_seconds": 120})
             def host(op, **fields):
                 return auth.host({"op": op, **fields})
             def ceremony(purpose, key, **fields):
@@ -74,15 +76,21 @@ class AuthenticationTest(unittest.TestCase):
             password = host("bootstrap")["ok"]["password"]
             self.assertEqual(host("register_begin", password="incorrect")["error"], "initialization_denied")
             first = Passkey(1)
-            session = ceremony("register", first, password=password)["ok"]["session"]
+            issued = ceremony("register", first, password=password)["ok"]
+            self.assertEqual(issued["expires_in"], 7200)
+            session = issued["session"]
             self.assertIsNone(host("bootstrap")["ok"]["password"])
             self.assertEqual(host("register_begin", password=password)["error"], "sudo_required")
             self.assertTrue(auth.verify("dialogue", {"op": "verify", "session": session})["ok"]["authenticated"])
             self.assertFalse(auth.verify("root", {"op": "verify", "session": session})["ok"]["sudo"])
-            sudo = ceremony("sudo", first, session=session)["ok"]["sudo_token"]
+            issued = ceremony("sudo", first, session=session)["ok"]
+            self.assertEqual(issued["expires_in"], 300)
+            sudo = issued["sudo_token"]
             self.assertTrue(auth.verify("root", {"op": "verify", "session": session, "sudo": sudo})["ok"]["sudo"])
             second = Passkey(2)
             self.assertTrue(ceremony("register", second, session=session, sudo=sudo)["ok"]["registered"])
+            for n in range(3, 35):
+                self.assertTrue(ceremony("register", Passkey(n), session=session, sudo=sudo)["ok"]["registered"])
             other = ceremony("login", second)["ok"]["session"]
             self.assertFalse(host("status", session=other, sudo=sudo)["ok"]["sudo"])
             host("logout", session=session)
@@ -90,5 +98,5 @@ class AuthenticationTest(unittest.TestCase):
             auth.db.close()
             reopened = Auth(Path(path), {"origin": ORIGIN, "rp_id": RP})
             self.assertIsNone(reopened.initial_password)
-            self.assertEqual(reopened.count(), 2)
+            self.assertEqual(reopened.count(), 34)
             reopened.db.close()

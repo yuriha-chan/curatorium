@@ -24,7 +24,7 @@ CHALLENGE_SECONDS = 180
 
 
 def digest(value):
-    if not isinstance(value, str) or len(value) > 8192:
+    if not isinstance(value, str):
         return None
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -34,9 +34,14 @@ class Auth:
         self.data = data
         self.origin = config["origin"]
         self.rp_id = config["rp_id"]
+        self.session_seconds = config.get("session_seconds", SESSION_SECONDS)
+        self.sudo_seconds = config.get("sudo_seconds", SUDO_SECONDS)
+        self.challenge_seconds = config.get("challenge_seconds", CHALLENGE_SECONDS)
+        if not all(type(v) is int and v > 0 for v in
+                   (self.session_seconds, self.sudo_seconds, self.challenge_seconds)):
+            raise ValueError("invalid authentication lifetime")
         self.lock = threading.RLock()
         self.pending = {}
-        self.attempts = []
         self.db = sqlite3.connect(data / "auth.sqlite3", check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
@@ -78,7 +83,7 @@ class Auth:
         return sid if record and record[0] > int(time.time()) else None
 
     def sudo(self, sid, token):
-        if not sid or not isinstance(token, str) or len(token) > 4096:
+        if not sid or not isinstance(token, str):
             return False
         try:
             claims = jwt.decode(token, self.key, algorithms=["HS256"], issuer="curatorium-auth",
@@ -95,23 +100,21 @@ class Auth:
         token = secrets.token_urlsafe(32)
         with self.db:
             self.db.execute("DELETE FROM sessions WHERE expiry<=?", (int(time.time()),))
-            self.db.execute("INSERT INTO sessions VALUES(?,?)", (digest(token), int(time.time()) + SESSION_SECONDS))
+            self.db.execute("INSERT INTO sessions VALUES(?,?)", (digest(token), int(time.time()) + self.session_seconds))
         return token
 
     def issue_sudo(self, sid):
         stamp = int(time.time())
         return jwt.encode({"iss": "curatorium-auth", "aud": "curatorium-admin", "sub": "administrator",
                            "sid": sid, "jti": secrets.token_urlsafe(16), "iat": stamp,
-                           "exp": stamp + SUDO_SECONDS}, self.key, algorithm="HS256")
+                           "exp": stamp + self.sudo_seconds}, self.key, algorithm="HS256")
 
     def challenge(self, purpose, options, sid=None, initial=False):
         cutoff = time.monotonic()
         self.pending = {k: v for k, v in self.pending.items() if v["expiry"] > cutoff}
-        if len(self.pending) >= 64:
-            return {"error": "challenge_limit"}
         key = secrets.token_urlsafe(24)
         self.pending[key] = {"purpose": purpose, "value": options.challenge, "sid": sid,
-                             "initial": initial, "expiry": cutoff + CHALLENGE_SECONDS}
+                             "initial": initial, "expiry": cutoff + self.challenge_seconds}
         return {"ok": {"id": key, "options": json.loads(options_to_json(options))}}
 
     def consume(self, request, purpose):
@@ -148,21 +151,15 @@ class Auth:
         if op == "register_begin":
             initial = self.count() == 0
             if initial:
-                stamp = time.monotonic()
-                self.attempts = [x for x in self.attempts if stamp - x < 60]
-                if len(self.attempts) >= 8:
-                    return {"error": "rate_limited"}
-                self.attempts.append(stamp)
                 password = request.get("password")
                 expected = self.initial_password
-                if not isinstance(password, str) or len(password) > 256 or not password.isascii() or not expected or not hmac.compare_digest(password, expected):
+                if not isinstance(password, str) or not password.isascii() or not expected or not hmac.compare_digest(password, expected):
                     return {"error": "initialization_denied"}
             elif not who["sudo"]:
                 return {"error": "sudo_required"}
-            if self.count() >= 32:
-                return {"error": "passkey_limit"}
             options = generate_registration_options(rp_id=self.rp_id, rp_name="Curatorium",
                 user_name="administrator", user_id=USER, user_display_name="Curatorium administrator",
+                timeout=self.challenge_seconds * 1000,
                 exclude_credentials=self.descriptors(), authenticator_selection=AuthenticatorSelectionCriteria(
                     resident_key=ResidentKeyRequirement.REQUIRED, user_verification=UserVerificationRequirement.REQUIRED))
             return self.challenge("register", options, who["session_id"], initial)
@@ -182,7 +179,7 @@ class Auth:
                 if pending["initial"]:
                     self.db.execute("DELETE FROM initialization")
             if pending["initial"]:
-                return {"ok": {"session": self.issue_session()}}
+                return {"ok": {"session": self.issue_session(), "expires_in": self.session_seconds}}
             return {"ok": {"registered": True}}
         if op in ("login_begin", "sudo_begin"):
             if not self.count():
@@ -191,6 +188,7 @@ class Auth:
                 return {"error": "session_required"}
             purpose = "sudo" if op == "sudo_begin" else "login"
             options = generate_authentication_options(rp_id=self.rp_id, allow_credentials=self.descriptors(),
+                timeout=self.challenge_seconds * 1000,
                 user_verification=UserVerificationRequirement.REQUIRED)
             return self.challenge(purpose, options, who["session_id"] if purpose == "sudo" else None)
         if op in ("login_finish", "sudo_finish"):
@@ -211,8 +209,8 @@ class Auth:
             with self.db:
                 self.db.execute("UPDATE passkeys SET sign_count=? WHERE id=?", (verified.new_sign_count, key_id))
             if purpose == "login":
-                return {"ok": {"session": self.issue_session()}}
-            return {"ok": {"sudo_token": self.issue_sudo(who["session_id"]), "expires_in": SUDO_SECONDS}}
+                return {"ok": {"session": self.issue_session(), "expires_in": self.session_seconds}}
+            return {"ok": {"sudo_token": self.issue_sudo(who["session_id"]), "expires_in": self.sudo_seconds}}
         return {"error": "unknown_operation"}
 
     def verify(self, source, request):

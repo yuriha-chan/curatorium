@@ -126,12 +126,12 @@ def start_chatgpt(owner):
 
 
 def callback_fields(callback, attempt):
-    if not isinstance(callback, str) or len(callback) > 16384:
+    if not isinstance(callback, str):
         raise ChatGPTAuthError("chatgpt_invalid_callback")
     try:
         uri = urlsplit(callback.strip())
         wanted = urlsplit(attempt["redirect_uri"])
-        fields = parse_qs(uri.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16)
+        fields = parse_qs(uri.query, keep_blank_values=True, strict_parsing=True)
     except ValueError:
         raise ChatGPTAuthError("chatgpt_invalid_callback") from None
     if (uri.scheme, uri.netloc, uri.path) != (wanted.scheme, wanted.netloc, wanted.path) or uri.fragment:
@@ -144,7 +144,7 @@ def callback_fields(callback, attempt):
     client = fields.get("client_id", [attempt["client"]])[0]
     if not code:
         raise ChatGPTAuthError("chatgpt_missing_code")
-    if not client.startswith("oaiapp_") or not 7 < len(client) <= 512 or not all(33 <= ord(c) <= 126 for c in client):
+    if not client.startswith("oaiapp_") or len(client) <= len("oaiapp_") or not all(33 <= ord(c) <= 126 for c in client):
         raise ChatGPTAuthError("chatgpt_missing_client")
     if attempt["client"] != "dynamic_agent_client" and client != attempt["client"]:
         raise ChatGPTAuthError("chatgpt_client_mismatch")
@@ -152,7 +152,7 @@ def callback_fields(callback, attempt):
 
 
 def verify_id_token(raw, client, nonce, keys):
-    if not isinstance(raw, str) or len(raw) > 65536:
+    if not isinstance(raw, str):
         raise ValueError("invalid_identity_token")
     header = jwt.get_unverified_header(raw)
     if header.get("alg") != "RS256" or not header.get("kid"):
@@ -181,7 +181,7 @@ def token_record(response, base, refresh=False):
     access, renewable = response.get("access_token"), response.get("refresh_token")
     if refresh and not renewable:
         renewable = base.get("refresh_token")
-    if not all(isinstance(v, str) and v and len(v) <= 65536 and "\r" not in v and "\n" not in v for v in [access, renewable]):
+    if not all(isinstance(v, str) and v and "\r" not in v and "\n" not in v for v in [access, renewable]):
         raise ChatGPTAuthError("invalid_tokens")
     if not isinstance(response.get("token_type"), str) or response["token_type"].lower() != "bearer":
         raise ChatGPTAuthError("invalid_token_type")
@@ -271,14 +271,14 @@ class GoAuthError(ValueError):
     pass
 
 
-def go_text(value, maximum=8192):
-    return isinstance(value, str) and 0 < len(value) <= maximum and all(33 <= ord(c) <= 126 for c in value)
+def go_text(value):
+    return isinstance(value, str) and bool(value) and all(33 <= ord(c) <= 126 for c in value)
 
 
 def go_client():
     saved = read_file("opencode-go-client.json")
     if saved:
-        if not go_text(saved.get("client_id"), 512):
+        if not go_text(saved.get("client_id")):
             raise GoAuthError("go_client_registration_failed")
         return saved["client_id"]
     # Console registration accepts code/refresh metadata; the issued public client also uses the device grant.
@@ -289,7 +289,7 @@ def go_client():
         result = request_json("POST", GO_CONSOLE + "/auth/oauth/register", json.dumps(payload).encode(),
                               {"Content-Type": "application/json", "User-Agent": "Curatorium"})
         client = result.get("client_id")
-        if not go_text(client, 512) or result.get("token_endpoint_auth_method", "none") != "none" or result.get("client_secret"):
+        if not go_text(client) or result.get("token_endpoint_auth_method", "none") != "none" or result.get("client_secret"):
             raise ValueError("invalid public client")
     except (OSError, ValueError):
         raise GoAuthError("go_client_registration_failed") from None
@@ -300,19 +300,18 @@ def go_client():
 def go_device_attempt(response, owner, client):
     code, user_code, raw_uri = (response.get(k) for k in ("device_code", "user_code", "verification_uri_complete"))
     lifetime, interval = response.get("expires_in"), response.get("interval", 5)
-    if (not go_text(code) or not go_text(user_code, 64) or not isinstance(raw_uri, str)
-        or not 0 < len(raw_uri) <= 4096 or type(lifetime) is not int or lifetime <= 0
-        or type(interval) is not int or not 0 <= interval <= 600):
+    if (not go_text(code) or not go_text(user_code) or not isinstance(raw_uri, str)
+        or not raw_uri or type(lifetime) is not int or lifetime <= 0
+        or type(interval) is not int or interval < 0):
         raise GoAuthError("go_invalid_authorization")
     uri = urljoin(GO_CONSOLE + "/", raw_uri)
     parts = urlsplit(uri)
     if (parts.scheme, parts.netloc, parts.path.rstrip("/")) != ("https", "opencode.ai", "/console/device") or parts.fragment:
         raise GoAuthError("go_invalid_authorization")
     stamp = time.monotonic()
-    interval = max(5, interval)
     return {"owner": owner, "id": secrets.token_urlsafe(24), "client_id": client,
             "device_code": code, "user_code": user_code, "url": uri, "interval": interval,
-            "expires": stamp + min(lifetime, 600), "next": stamp + interval}
+            "expires": stamp + lifetime, "next": stamp + interval}
 
 
 def go_attempt_view(attempt):
@@ -353,11 +352,11 @@ def go_token_record(response, client, previous=None):
     org = response.get("org_id")
     if previous is not None and org is None:
         org = previous["org_id"]
-    if not isinstance(org, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", org):
+    if not isinstance(org, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", org):
         raise GoAuthError("go_workspace_required")
     if previous is not None and org != previous["org_id"]:
         raise GoAuthError("go_workspace_changed")
-    if (not go_text(access, 65536) or not go_text(refresh, 65536) or
+    if (not go_text(access) or not go_text(refresh) or
         type(lifetime) is not int or lifetime <= 0 or str(response.get("token_type", "Bearer")).lower() != "bearer"):
         raise GoAuthError("go_invalid_token")
     return {"method": "oauth", "client_id": client, "access_token": access,
@@ -502,7 +501,7 @@ def chatgpt_catalog():
     headers = {**bearer(chatgpt_access()), "Accept": "application/json"}
     try:
         # The account catalog includes provider metadata that is not sent over IPC.
-        status, _, raw = public_http("GET", RESOURCE + "/models", headers=headers, max_response=None)
+        status, _, raw = public_http("GET", RESOURCE + "/models", headers=headers)
     except (OSError, ValueError, http.client.HTTPException):
         raise InferenceError("provider_unreachable") from None
     if not 200 <= status < 300:
@@ -604,7 +603,7 @@ def dsml_calls(text):
 
 
 def native_call(call_id, name, raw_arguments):
-    if (not isinstance(call_id, str) or not 1 <= len(call_id) <= 256 or
+    if (not isinstance(call_id, str) or not call_id or
         not all(33 <= ord(c) <= 126 for c in call_id) or
         not isinstance(name, str) or not isinstance(raw_arguments, str)):
         raise ToolCallError("invalid_tool_call")
@@ -799,7 +798,7 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
     except (ValueError, UnicodeError):
         raise InferenceError("invalid_messages") from None
     try:
-        status, _, raw = public_http("POST", url, body, headers, max_response=None)
+        status, _, raw = public_http("POST", url, body, headers)
     except (OSError, ValueError, http.client.HTTPException):
         raise InferenceError("provider_unreachable") from None
     if provider == "opencode-go" and status == 401 and record.get("method") == "oauth":

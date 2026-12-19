@@ -40,6 +40,8 @@ defmodule Curatorium.PodmanTest do
     assert proxied["no_new_privileges"]
     refute proxied["env_host"]
     refute proxied["httpproxy"]
+    refute Map.has_key?(proxied, "resource_limits")
+    refute Map.has_key?(plain, "resource_limits")
   end
 
 end

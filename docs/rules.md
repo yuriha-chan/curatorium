@@ -24,6 +24,12 @@ Do not introduce additional abstraction layers, dependency injection, or mocks s
 
 Prefer implementations whose security properties can be understood through code inspection and examination of the relevant system configuration.
 
+# Resource policy and implementation authority
+
+The strategy of resisting goal hijacking and waste through possible rate limits does not delegate resource policy to the implementer. Not every resource requires protection, not every path crosses the same trust boundary, and the initial implementation need not enforce speculative limits. Select a simple architecture that identifies authenticated callers, separates privilege and external credentials, and leaves a suitable enforcement point for a future explicitly requested policy.
+
+Do not introduce a quota, rate, count, size ceiling, retention policy, delay, deadline, resource allocation cap, or default value on the implementer's own authority. Before adding one, obtain an explicit requirement identifying the resource, threat, scope, trust boundary and the value or authority that decides it. Do not create a general quota subsystem or configurable arbitrary defaults solely to anticipate such requests. Preserve authorization, credential validity, protocol grammar and genuine system bounds; explain the source of a necessary bound rather than presenting application choices as technical necessities.
+
 # Goal
 1 OTPアプリケーション、SQLite、Podman連携 コンテナの生成・起動・停止・状態復元ができる
 2 Unix domain socket、メッセージング、接続制御 隔離されたコンテナ間で許可された通信だけが成立する

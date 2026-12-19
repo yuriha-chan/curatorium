@@ -16,6 +16,13 @@ def write(sock, value):
     sock.sendall(payload)
 
 
+def write_reply(sock, value):
+    try:
+        write(sock, value)
+    except (ValueError, UnicodeError):
+        write(sock, {"error": "response_transport_limit"})
+
+
 def read(reader):
     line = reader.readline(LIMIT + 1)
     if not line or len(line) > LIMIT or not line.endswith(b"\n"):
@@ -64,7 +71,7 @@ def service(target, request, parent=None):
     return {"error": "service_unavailable"}
 
 
-def serve(handler):
+def serve(handler, *, pass_socket=False):
     while True:
         try:
             with socket_to(timeout=150) as (sock, reader):
@@ -73,10 +80,10 @@ def serve(handler):
                 result(hello)
                 request = read(reader)
                 try:
-                    reply = handler(hello["source"], request)
+                    reply = handler(hello["source"], request, sock) if pass_socket else handler(hello["source"], request)
                 except Exception:
                     reply = {"error": "operation_failed"}
-                write(sock, reply)
+                write_reply(sock, reply)
         except (OSError, ValueError, RuntimeError):
             time.sleep(0.5)
 
@@ -102,7 +109,7 @@ def endpoint(name, handler):
                 client.settimeout(150)
                 try:
                     with client.makefile("rb") as reader:
-                        write(client, handler(read(reader)))
+                        write_reply(client, handler(read(reader)))
                 except Exception:
                     try:
                         write(client, {"error": "request_failed"})

@@ -101,11 +101,10 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "activity", "title" => title, "state" => state} = request)
       when is_binary(title) and byte_size(title) in 1..512 and state in ["start", "progress", "done", "error"] do
     parent = own_parent(s, name, request["parent"])
-    [[count]] = Store.query(s.db, "SELECT count(*) FROM events WHERE actor=? AND kind='activity' AND at>=?", [name, now() - 60])
-    if count < 120 and (request["parent"] == nil or parent != nil) do
+    if request["parent"] == nil or parent != nil do
       {ok(Store.event(s.db, name, "activity", title, state, parent, nil)), s}
     else
-      {err("activity_limit_or_invalid_parent"), s}
+      {err("activity_invalid_parent"), s}
     end
   end
 
@@ -156,10 +155,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "propose", "change" => %{"action" => action} = change}) do
     with true <- action in Policy.actions(),
          true <- Policy.privileged?(s.cfg, name, "propose:" <> action),
-         {:ok, _} <- Policy.apply_change(s.cfg, change),
-         [[count]] <- Store.query(s.db, "SELECT count(*) FROM proposals WHERE status='pending'"),
-         true <- count < 64,
-         [] <- Store.query(s.db, "SELECT id FROM proposals WHERE actor=? AND created>? LIMIT 1", [name, now() - 60]) do
+         {:ok, _} <- Policy.apply_change(s.cfg, change) do
       id = Policy.token()
       Store.transaction(s.db, fn ->
         Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created) VALUES(?,?,?,?,'pending',?)",
@@ -170,7 +166,7 @@ defmodule Curatorium.Core do
       {ok(id), s}
     else
       {:error, reason} -> {err(reason), s}
-      _ -> {err("proposal_denied_or_rate_limited"), s}
+      _ -> {err("proposal_denied"), s}
     end
   end
 
@@ -287,7 +283,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "record_review", "id" => id, "review" => review})
-      when is_binary(id) and is_binary(review) and byte_size(review) in 1..24_000 do
+      when is_binary(id) and is_binary(review) and byte_size(review) > 0 do
     p = proposal(s, id)
     if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["epoch"] == s.epoch do
       Store.transaction(s.db, fn ->

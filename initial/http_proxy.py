@@ -5,9 +5,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from sdk import SOCKET, read, write, result
+from sdk import SOCKET, read, write, write_reply, result
 from network import public_http, public_address, encode_body
-from quota import consume
 
 
 def handle(source, request):
@@ -16,12 +15,10 @@ def handle(source, request):
     method = request.get("method", "GET")
     url = request.get("url")
     body = request.get("body")
-    if method not in ("GET", "HEAD", "POST") or not isinstance(url, str) or len(url) > 4096:
+    if method not in ("GET", "HEAD", "POST") or not isinstance(url, str):
         return {"error": "invalid_request"}
-    if body is not None and (method != "POST" or not isinstance(body, str) or len(body.encode()) > 32768):
+    if body is not None and (method != "POST" or not isinstance(body, str)):
         return {"error": "invalid_body"}
-    if not consume("source:" + source, [("http-all", 30)]):
-        return {"error": "rate_limited"}
     status, content_type, raw = public_http(method, url, None if body is None else body.encode(),
                                            {"Content-Type": "text/plain; charset=utf-8"})
     return {"ok": {"status": status, "content_type": content_type, "body_base64": encode_body(raw)}}
@@ -172,7 +169,7 @@ def serve_connection(source, sock, reader):
                     reply = handle(source, request)
                 except Exception:
                     reply = {"error": "operation_failed"}
-                write(sock, reply)
+                write_reply(sock, reply)
         except (OSError, ValueError, RuntimeError):
             pass
 

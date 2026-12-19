@@ -28,8 +28,8 @@ def main():
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
         ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
-        ("http", "service", "http_proxy.py", ["sdk.py", "network.py", "quota.py"], True, None),
-        ("llm", "service", "llm.py", ["sdk.py", "network.py", "quota.py", "providers.py"], True, None),
+        ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
+        ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
         ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
         ("shell", "service", "shell.py", ["sdk.py"], False, None),
     ]:

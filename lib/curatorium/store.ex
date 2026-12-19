@@ -99,7 +99,6 @@ defmodule Curatorium.Store do
     query(db, "INSERT INTO events(at,actor,kind,title,state,parent,related) VALUES(?,?,?,?,?,?,?)",
       [System.system_time(:second), actor, kind, title, state, parent, related])
     [[id]] = query(db, "SELECT last_insert_rowid()")
-    query(db, "DELETE FROM events WHERE id <= ?", [id - 10_000])
     id
   end
 

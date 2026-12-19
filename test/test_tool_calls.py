@@ -61,7 +61,8 @@ class NativeToolsTest(unittest.TestCase):
         request = providers.responses_payload("model", MESSAGES, TOOLS)
         self.assertEqual(request["input"][0], {"role": "developer", "content": "Use tools."})
         self.assertEqual(request["tools"][0], {"type": "function", **TOOLS[0], "strict": False})
-        self.assertEqual((request["store"], request["stream"], request["parallel_tool_calls"]), (False, True, False))
+        self.assertEqual((request["store"], request["stream"]), (False, True))
+        self.assertNotIn("parallel_tool_calls", request)
         self.assertEqual(request["include"], ["reasoning.encrypted_content"])
         items = [
             {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "encrypted"},
@@ -190,7 +191,7 @@ class NativeToolsTest(unittest.TestCase):
     def test_reject_incomplete_or_disabled_native_calls(self):
         call = {"id": "call_a", "type": "function", "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}
         raw = chat_response({"content": None, "tool_calls": [call]}, "tool_calls")
-        with self.assertRaisesRegex(providers.ToolCallError, "tool_limit"):
+        with self.assertRaisesRegex(providers.ToolCallError, "unexpected_tool_call"):
             providers.chat_completion(raw, TOOLS, False)
         invalid = {**call, "function": {"name": "shell", "arguments": '{"command":NaN}'}}
         with self.assertRaisesRegex(providers.ToolCallError, "invalid_tool_call"):

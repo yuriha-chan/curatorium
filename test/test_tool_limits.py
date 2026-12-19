@@ -1,0 +1,110 @@
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
+import dialogue_tools
+import llm
+import providers
+import sdk
+import shell
+from test_tool_calls import responses_response, MESSAGES, ROUTE
+
+
+class ToolLimitsTest(unittest.TestCase):
+    def test_large_schema_and_many_native_calls(self):
+        tools = [{"name": f"tool_{i}", "description": "x" * 3000,
+                  "parameters": {"type": "object"}} for i in range(40)]
+        self.assertTrue(llm.valid_tools(tools))
+        request = providers.responses_payload("model", MESSAGES, tools)
+        self.assertEqual(len(request["tools"]), 40)
+        self.assertNotIn("parallel_tool_calls", request)
+        self.assertNotIn("max_output_tokens", request)
+        self.assertNotIn("max_tokens", providers.chat_payload("model", MESSAGES, tools))
+        items = [{"type": "function_call", "call_id": f"call_{i}", "name": f"tool_{i}",
+                  "arguments": json.dumps({"value": "x" * 3000})} for i in range(40)]
+        answer = providers.responses_completion(responses_response(items), tools)
+        self.assertEqual(len(answer["calls"]), 40)
+        self.assertEqual(answer["calls"][-1]["arguments"]["value"], "x" * 3000)
+        plain = [{"type": "message", "role": "assistant", "content":
+                  [{"type": "output_text", "text": "x" * 30000}]}]
+        self.assertEqual(providers.responses_completion(responses_response(plain), tools)["text"], "x" * 30000)
+
+    def test_multiple_rounds_and_tool_results_are_forwarded_without_truncation(self):
+        calls = 0
+        inference = 0
+        def infer(target, request, parent=None):
+            nonlocal inference
+            self.assertEqual(target, "llm")
+            self.assertTrue(request.get("allow_tools", True))
+            if inference:
+                outputs = [i for i in request["input"] if i.get("type") == "function_call_output"]
+                self.assertEqual(len(outputs), inference * 3)
+                self.assertEqual(json.loads(outputs[0]["output"]), {"ok": "x" * 120000})
+            inference += 1
+            if inference == 9:
+                items = [{"type": "message", "role": "assistant", "content":
+                          [{"type": "output_text", "text": "done"}]}]
+            else:
+                items = [{"type": "function_call", "call_id": f"{inference}_{i}", "name": "shell",
+                          "arguments": '{"command":"true"}'} for i in range(3)]
+            return {"ok": providers.responses_completion(responses_response(items), dialogue_tools.TOOLS)}
+        def tool(*args):
+            nonlocal calls
+            calls += 1
+            return {"ok": "x" * 120000 if calls == 1 else "done"}
+        with patch.object(dialogue_tools, "service", side_effect=infer), \
+             patch.object(dialogue_tools, "call_tool", side_effect=tool), \
+             patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
+            outcome = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
+        self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
+
+    def test_inference_is_not_throttled_by_local_counters(self):
+        with patch.object(providers, "infer", return_value={"text": "ok"}) as infer:
+            for i in range(30):
+                self.assertEqual(llm.request_inference("dialogue", ROUTE, MESSAGES), {"text": "ok"})
+            self.assertEqual(infer.call_count, 30)
+
+    def test_batched_dsml_calls(self):
+        block = '<｜DSML｜tool_calls>' + ''.join(
+            '<｜DSML｜invoke name="shell"><｜DSML｜parameter name="command" string="true">pwd</｜DSML｜parameter></｜DSML｜invoke>'
+            for i in range(20)) + '</｜DSML｜tool_calls>'
+        result = providers.completion_result(block, [], [], dialogue_tools.TOOLS, True)
+        self.assertTrue(result["fallback"])
+        self.assertEqual(len(result["calls"]), 20)
+        outputs = dialogue_tools.response_results([{"id": c["id"], "output": str(i)} for i, c in enumerate(result["calls"])], True)
+        self.assertEqual(json.loads(outputs[0]["content"].split("\n", 1)[1]), list(map(str, range(20))))
+
+    def test_successful_proposal_still_waits_for_approval(self):
+        calls = [{"id": "a", "name": "propose", "arguments": {"message": "review"}},
+                 {"id": "b", "name": "shell", "arguments": {"command": "pwd"}}]
+        with patch.object(dialogue_tools, "service", return_value={"ok": {"calls": calls, "history": []}}) as inference, \
+             patch.object(dialogue_tools, "call_tool", return_value={"ok": "proposal"}) as tool, \
+             patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
+            result = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
+        self.assertEqual(result["ok"]["proposal_id"], "proposal")
+        self.assertEqual(inference.call_count, 1)
+        self.assertEqual(tool.call_count, 1)
+
+    def test_oversized_reply_has_explicit_transport_error(self):
+        left, right = socket.socketpair()
+        with left, right:
+            sdk.write_reply(left, {"ok": "x" * sdk.LIMIT})
+            with right.makefile("rb") as reader:
+                self.assertEqual(sdk.read(reader), {"error": "response_transport_limit"})
+
+    def test_shell_stops_on_disconnect(self):
+        left, right = socket.socketpair()
+        with left, right, tempfile.TemporaryDirectory() as path:
+            replies = []
+            worker = threading.Thread(target=lambda: replies.append(shell.execute("sleep 60", path, left)), daemon=True)
+            worker.start()
+            right.close()
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(replies[0]["stopped"], "disconnected")

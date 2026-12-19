@@ -16,7 +16,8 @@ defmodule CuratoriumClient.Application do
         cert = System.fetch_env!("CURATORIUM_TLS_CERT")
         key = System.fetch_env!("CURATORIUM_TLS_KEY")
         {Plug.Cowboy, scheme: :https, plug: CuratoriumClient.Router,
-          options: [ip: bind, port: uri.port || 443, certfile: cert, keyfile: key]}
+          options: [ip: bind, port: uri.port || 443, certfile: cert, keyfile: key,
+            protocol_options: [idle_timeout: :infinity, inactivity_timeout: :infinity]]}
       "proxy" ->
         if System.get_env("CURATORIUM_WEB_BIND", "127.0.0.1") != "127.0.0.1",
           do: raise("proxy mode requires a loopback-only CURATORIUM_WEB_BIND")
@@ -25,7 +26,8 @@ defmodule CuratoriumClient.Application do
           _ -> raise("CURATORIUM_WEB_PORT must be a valid port other than 1455")
         end
         {Plug.Cowboy, scheme: :http, plug: CuratoriumClient.Router,
-          options: [ip: {127,0,0,1}, port: port]}
+          options: [ip: {127,0,0,1}, port: port,
+            protocol_options: [idle_timeout: :infinity, inactivity_timeout: :infinity]]}
       _ -> raise("CURATORIUM_WEB_MODE must be tls or proxy")
     end
     children = [router,

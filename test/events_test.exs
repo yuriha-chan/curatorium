@@ -22,6 +22,20 @@ defmodule Curatorium.EventsTest do
     :ok = Exqlite.Sqlite3.close(db)
   end
 
+  test "new events do not delete older events" do
+    db = Store.open(":memory:")
+    parent = Store.event(db, "dialogue", "activity", "Start", "start", nil, nil)
+    Store.transaction(db, fn ->
+      for _ <- 1..10_001, do: Store.event(db, "dialogue", "service_connected", nil, "done", parent, "llm")
+    end)
+    child = Store.event(db, "dialogue", "activity", "Finish", "done", parent, nil)
+    assert [old, recent] = Store.events(db, nil)
+    assert old["id"] == parent
+    assert recent["id"] == child
+    assert recent["parent"] == parent
+    :ok = Exqlite.Sqlite3.close(db)
+  end
+
   test "event reading and streaming privileges are distinct" do
     manifest = %{"name" => "dialogue", "kind" => "task", "image" => "sha256:" <> String.duplicate("a", 64),
       "command" => ["python3", "/curatorium/code/main.py"], "files" => %{"main.py" => "pass"},

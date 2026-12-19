@@ -34,12 +34,12 @@ const errorLabels = {
     invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
     unexpected_tool_call: "ツールを指定していない推論でツール要求が返された。",
     invalid_tools: "ツール定義が不正である。",
-    tool_limit: "この応答で実行できるツールの回数に達した。",
     conversation_busy: "この会話は応答を作成中である。",
     model_route_changed: "モデル接続が変更された。再度指示する。",
     model_not_available: "利用できないモデルである。",
     invalid_model: "モデル選択が不正である。",
     protocol_not_supported: "この接続ではResponses APIを利用できない。",
+    response_transport_limit: "サービス応答がコンテナ間通信のフレーム上限を超えた。",
     context_transport_limit: "会話コンテキストがコンテナ間通信のフレーム上限を超えた。履歴は削除していない。",
     conversation_unavailable: "対話コンテナに会話状態が存在しない。",
     incomplete_completion: "モデル応答が完了する前に終了した。",
@@ -341,7 +341,6 @@ async function refreshEvents() {
         const item = JSON.parse(ev.data);
         if (!events.some(e => e.id === item.id)) {
             events.push(item);
-            events = events.slice(-500);
             renderEvents();
         }
     };

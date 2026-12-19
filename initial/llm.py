@@ -7,7 +7,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from sdk import serve
-from quota import consume
 import providers
 
 CREDENTIAL = Path("/data/credential.json")
@@ -52,7 +51,7 @@ def valid_messages(messages):
 
 
 def valid_tools(tools):
-    if not isinstance(tools, list) or not 1 <= len(tools) <= 16:
+    if not isinstance(tools, list) or not tools:
         return False
     names = set()
     for tool in tools:
@@ -60,11 +59,11 @@ def valid_tools(tools):
             return False
         name, description, parameters = tool["name"], tool["description"], tool["parameters"]
         if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) or name in names or
-            not isinstance(description, str) or len(description.encode()) > 2000 or
+            not isinstance(description, str) or
             not isinstance(parameters, dict) or parameters.get("type") != "object"):
             return False
         names.add(name)
-    return len(json.dumps(tools, ensure_ascii=False).encode()) <= 32_000
+    return True
 
 
 def selected_route():
@@ -78,14 +77,12 @@ def selected_route():
 
 
 def request_inference(source, route, messages, tools=None, allow_tools=True, protocol=None, conversation=None):
-    if not consume("source:" + source, [("llm-credential", 6)]):
-        raise providers.InferenceError("rate_limited")
     return providers.infer(route["provider"], route["model"], source, messages, tools,
                            allow_tools, credential=route.get("credential"), protocol=protocol, conversation=conversation)
 
 
 def configured_route(provider, model):
-    if not isinstance(model, str) or not model or len(model) > 256:
+    if not isinstance(model, str) or not model:
         raise providers.InferenceError("invalid_model")
     route = {"provider": provider, "model": model}
     if provider == "compatible":

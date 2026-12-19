@@ -35,8 +35,6 @@ def review(proposal_id):
     )
     context = json.dumps({"proposal": proposal, "configuration": status, "related_definitions": definitions,
                           "review_level": "elevated" if elevated else "standard"}, ensure_ascii=False)
-    if len(context.encode()) > 200_000:
-        return {"error": "audit_context_limit"}
     started = rpc("activity", title="構成変更をレビュー", state="start").get("ok")
     try:
         advice = result(service("llm", {"op": "complete", "messages": [
@@ -48,9 +46,6 @@ def review(proposal_id):
                 {"role": "user", "content": context + "\nADVISORY TO CHALLENGE:\n" + advice}
             ]}, parent=step or started))
             advice = "Primary advisory:\n" + advice + "\nIndependent challenge:\n" + second
-        if len(advice.encode()) > 24000:
-            rpc("activity", title="レビューの出力制限に到達", state="error", parent=started)
-            return {"error": "audit_output_limit"}
         response = rpc("record_review", id=proposal_id, review=advice)
         rpc("activity", title="レビューを記録した" if "ok" in response else "レビューを記録できなかった",
             state="done" if "ok" in response else "error", parent=started)

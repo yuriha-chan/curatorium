@@ -110,7 +110,7 @@ https_proxy=http://127.0.0.1:3128
 
 `HTTP_PROXY`、`HTTPS_PROXY` も同じ値で設定する。3128番は各コンテナ内のループバック専用であり、ホストに公開しない。元のcommandはそのまま実行され、コンテナのIPネットワーク権限は変化しない。環境変数を利用するソフトウェアであれば専用SDKやライブラリの変更は不要である。インストール済みのcurlで `curl https://example.org/`、Python標準ライブラリで `python3 -c 'import urllib.request; print(urllib.request.urlopen("https://example.org/").status)'` のように利用できる。
 
-通常HTTPは公開80番への転送、HTTPSは公開443番へのCONNECTトンネルとなる。TLS証明書はクライアントが検証し、プロキシで復号しない。CONNECTは接続先の公開TCP 443へ双方向のバイト列を転送するため、暗号化通信内部のプロトコルや内容は検査しない。プライベートアドレスへの接続は拒否する。従来のJSON RPCは互換性のため維持する。標準プロキシは既存のrelay・コンテナ資源制御に従うが、JSON RPCの本文サイズ・回数制限を適用しない。接続を撤回すると既存streamが切断され、プロキシ環境が除かれた構成へ復帰する。既存の私有データは保持される。
+通常HTTPは公開80番への転送、HTTPSは公開443番へのCONNECTトンネルとなる。TLS証明書はクライアントが検証し、プロキシで復号しない。CONNECTは接続先の公開TCP 443へ双方向のバイト列を転送するため、暗号化通信内部のプロトコルや内容は検査しない。プライベートアドレスへの接続は拒否する。従来のJSON RPCは互換性のため維持する。標準プロキシは既存のrelay・コンテナ資源制御に従うが、JSON RPCの応答サイズ上限を適用しない。JSON RPCにも独自の回数制限はない。接続を撤回すると既存streamが切断され、プロキシ環境が除かれた構成へ復帰する。既存の私有データは保持される。
 
 既存デプロイで利用するには固定フレームワークを更新して再コンパイル・再起動し、構成管理の定義変更で `http` に `initial/http_proxy.py`、`initial/network.py`、`initial/http.md` を、`shell` に `initial/shell.py`、`initial/shell.md` を反映する。対話のツール説明も更新するには `dialogue` に `initial/dialogue_tools.py` と `initial/dialogue.md` を反映する。bootstrapの再生成やWebクライアント・ベースイメージの再ビルドは不要である。
 
@@ -170,3 +170,17 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
 
 設計判断と信頼境界はdocs/architecture.md、検証結果と残作業はdocs/report.mdに記載している。
+
+現行の固定値と撤廃した制限の一覧は [固定制限の監査](docs/limits.md) を参照。
+
+ツール回数制限の撤廃を既存構成へ反映する場合、固定フレームワークとWebを再コンパイル・再起動した上で、次の初期コンテナ定義を既存のデータを保持したまま更新する。Webの配信済みJavaScriptも同梱済みである。
+
+| コンテナ | 変更ファイル（initial/以下） |
+| --- | --- |
+| llm | sdk.py, llm.py, providers.py, llm.md |
+| dialogue | sdk.py, dialogue.py, dialogue_tools.py, dialogue.md |
+| shell | sdk.py, shell.py, shell.md |
+| http | sdk.py, http_proxy.py, http.md |
+| root | sdk.py, root.py |
+
+llmとhttpの旧manifestにquota.pyが含まれている場合は、定義のfilesから削除できる。そのファイルはもう参照されない。対話とLLMの契約を揃えるため、llmをdialogueより先に更新する。シェルの新しい処理は新しいsdk.pyと同じ定義変更に含める。既存の認証情報や私有データを初期化する必要はない。

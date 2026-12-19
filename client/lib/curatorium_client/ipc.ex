@@ -21,7 +21,8 @@ defmodule CuratoriumClient.IPC do
   end
 
   defp receive_response(socket, target, op) do
-    case :gen_tcp.recv(socket, 0, 150_000) do
+    timeout = if {target, op} in [{:dialogue, "chat"}, {:root, "review"}], do: :infinity, else: 150_000
+    case :gen_tcp.recv(socket, 0, timeout) do
       {:ok, line} ->
         with true <- String.ends_with?(line, "\n"),
              {:ok, response} when is_map(response) <- Jason.decode(line) do

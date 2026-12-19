@@ -385,7 +385,7 @@ def go_catalog(record):
     if not isinstance(entries, list):
         raise GoAuthError("go_invalid_catalog")
     return [{"id": m["id"], "name": m.get("name", m["id"])}
-            for m in entries if isinstance(m, dict) and m.get("type") == "chat" and isinstance(m.get("id"), str)][:100]
+            for m in entries if isinstance(m, dict) and m.get("type") == "chat" and isinstance(m.get("id"), str)]
 
 
 def go_poll(owner, attempt_id):
@@ -549,7 +549,7 @@ def models(provider):
 
 
 def select(provider, model):
-    if not isinstance(model, str) or not model or len(model) > 256:
+    if not isinstance(model, str) or not model:
         raise ValueError("invalid_model")
     if model not in {m["id"] for m in models(provider)}:
         raise ValueError("model_not_available")
@@ -572,29 +572,35 @@ INVOKE = re.compile(r"<" + DSML + r'invoke name="([a-zA-Z_][a-zA-Z0-9_-]*)">\s*(
 PARAMETER = re.compile(r"<" + DSML + r'parameter name="([a-zA-Z_][a-zA-Z0-9_]*)" string="(true|false)">(.*?)</' + DSML + r"parameter>\s*", re.DOTALL)
 
 
-def dsml_call(text):
+def dsml_calls(text):
     if "｜DSML｜" not in text:
-        return None
+        return []
     body = text.strip()
     fenced = re.fullmatch(r"```(?:xml|dsml)?[ \t]*\n(.*?)\n```", body, re.DOTALL | re.IGNORECASE)
     if fenced:
         body = fenced[1].strip()
     block = BLOCK.fullmatch(body)
-    invoke = INVOKE.fullmatch(block[2]) if block else None
-    if not invoke or re.search(r"</?" + DSML + r"invoke\b", invoke[2]):
+    if not block or not block[2]:
         raise ToolCallError("invalid_tool_call")
-    args, rest = {}, invoke[2]
-    while rest:
-        parameter = PARAMETER.match(rest)
-        if not parameter or parameter[1] in args:
+    calls, remaining = [], block[2]
+    while remaining:
+        invoke = INVOKE.match(remaining)
+        if not invoke or re.search(r"</?" + DSML + r"invoke\b", invoke[2]):
             raise ToolCallError("invalid_tool_call")
-        name, string, value = parameter.groups()
-        try:
-            args[name] = value if string == "true" else json.loads(value)
-        except ValueError:
-            raise ToolCallError("invalid_tool_call") from None
-        rest = rest[parameter.end():]
-    return {"id": "dsml_" + secrets.token_urlsafe(18), "name": invoke[1], "arguments": args}
+        args, rest = {}, invoke[2]
+        while rest:
+            parameter = PARAMETER.match(rest)
+            if not parameter or parameter[1] in args:
+                raise ToolCallError("invalid_tool_call")
+            name, string, value = parameter.groups()
+            try:
+                args[name] = value if string == "true" else json.loads(value)
+            except ValueError:
+                raise ToolCallError("invalid_tool_call") from None
+            rest = rest[parameter.end():]
+        calls.append({"id": "dsml_" + secrets.token_urlsafe(18), "name": invoke[1], "arguments": args})
+        remaining = remaining[invoke.end():].lstrip()
+    return calls
 
 
 def native_call(call_id, name, raw_arguments):
@@ -612,7 +618,7 @@ def native_call(call_id, name, raw_arguments):
 
 
 def completion_result(text, calls, history, tools, allow_tools):
-    if not isinstance(text, str) or len(text.encode()) > 24_000:
+    if not isinstance(text, str):
         raise InferenceError("invalid_completion")
     fallback = False
     if tools is None:
@@ -623,21 +629,18 @@ def completion_result(text, calls, history, tools, allow_tools):
         # The plain completion contract does not interpret text as executable calls.
         return {"text": text, "calls": [], "history": history, "fallback": False}
     if not calls:
-        call = dsml_call(text)
-        if call:
-            calls = [call]
-            fallback = True
+        calls = dsml_calls(text)
+        fallback = bool(calls)
     if calls:
         if not allow_tools:
-            raise ToolCallError("tool_limit")
+            raise ToolCallError("unexpected_tool_call")
         names = {tool["name"] for tool in tools}
         try:
-            call_size = len(json.dumps(calls, ensure_ascii=False, allow_nan=False).encode())
+            json.dumps(calls, ensure_ascii=False, allow_nan=False).encode()
         except (ValueError, UnicodeError):
             raise ToolCallError("invalid_tool_call") from None
-        if (len(calls) > 16 or len({c["id"] for c in calls}) != len(calls) or
-            any(c["name"] not in names for c in calls) or
-            call_size > 24_000):
+        if (len({c["id"] for c in calls}) != len(calls) or
+            any(c["name"] not in names for c in calls)):
             raise ToolCallError("invalid_tool_call")
         return {"text": "", "calls": calls, "history": history, "fallback": fallback}
     if not text.strip():
@@ -646,7 +649,7 @@ def completion_result(text, calls, history, tools, allow_tools):
 
 
 def chat_payload(model, messages, tools=None, allow_tools=True):
-    body = {"model": model, "messages": messages, "max_tokens": 8192 if tools is not None else 4096}
+    body = {"model": model, "messages": messages}
     if tools is not None:
         body["tools"] = [{"type": "function", "function": tool} for tool in tools]
         body["tool_choice"] = "auto" if allow_tools else "none"
@@ -661,7 +664,6 @@ def responses_payload(model, messages, tools=None, allow_tools=True):
     if tools is not None:
         body["tools"] = [{"type": "function", **tool, "strict": False} for tool in tools]
         body["tool_choice"] = "auto" if allow_tools else "none"
-        body["parallel_tool_calls"] = False
     return body
 
 
@@ -797,7 +799,7 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
     except (ValueError, UnicodeError):
         raise InferenceError("invalid_messages") from None
     try:
-        status, _, raw = public_http("POST", url, body, headers)
+        status, _, raw = public_http("POST", url, body, headers, max_response=None)
     except (OSError, ValueError, http.client.HTTPException):
         raise InferenceError("provider_unreachable") from None
     if provider == "opencode-go" and status == 401 and record.get("method") == "oauth":

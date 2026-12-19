@@ -133,7 +133,7 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 - `{"op":"propose","change":...}` : action固有のpropose privilegeが必要。
 - `{"op":"schedule_decision","nonce":"...","delivery":{"to":"task","body":...}}` : 登録済み決定タスクが受け取ったnonceを使用する。deliveryはnullでもよい。
 
-実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずにイベント化する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。WebクライアントはこれをSSEに変換し、親子関係を表示する。
+実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを親子関係の探索に限って使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。WebクライアントはこれをSSEに変換し、親子関係を表示する。
 
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 

@@ -255,7 +255,7 @@ async function refreshSession() {
         el("messages").replaceChildren();
     }
 }
-const labels = { message_sent: "メッセージを送信", message_received: "メッセージを受信", service_connected: "サービスに接続", connected: "サービスに接続", change_proposed: "構成変更を提案", change_approved: "構成変更を承認", change_rejected: "構成変更を拒否", task_rolled_back: "タスク構成を復元", activity: "タスクの進行" };
+const labels = { change_proposed: "構成変更を提案", change_approved: "構成変更を承認", change_rejected: "構成変更を拒否", task_rolled_back: "タスク構成を復元", activity: "タスクの進行" };
 function renderEvents() {
     const ids = new Set(events.map(e => e.id));
     const children = new Map();

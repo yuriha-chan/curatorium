@@ -1,6 +1,8 @@
 defmodule Curatorium.Store do
   alias Exqlite.Sqlite3, as: S
 
+  @execution_kinds "'activity','change_proposed','change_approved','change_rejected','task_rolled_back'"
+
   def open(path) do
     {:ok, db} = S.open(path)
     :ok = S.execute(db, """
@@ -102,11 +104,26 @@ defmodule Curatorium.Store do
   end
 
   def events(db, cursor) do
-    rows = if cursor == nil do
-      query(db, "SELECT id,at,actor,kind,title,state,parent,related FROM events ORDER BY id DESC LIMIT 200") |> Enum.reverse()
+    {page, args} = if cursor == nil do
+      {"SELECT * FROM events WHERE kind IN (#{@execution_kinds}) ORDER BY id DESC LIMIT 200", []}
     else
-      query(db, "SELECT id,at,actor,kind,title,state,parent,related FROM events WHERE id>? ORDER BY id LIMIT 200", [cursor])
+      {"SELECT * FROM events WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id LIMIT 200", [cursor]}
     end
+    rows = query(db, """
+    WITH RECURSIVE page AS (#{page}),
+    ancestry(child, parent) AS (
+      SELECT id, parent FROM page
+      UNION ALL
+      SELECT ancestry.child, e.parent
+      FROM ancestry JOIN events e ON e.id=ancestry.parent
+      WHERE e.kind NOT IN (#{@execution_kinds})
+    )
+    SELECT p.id,p.at,p.actor,p.kind,p.title,p.state,e.id,p.related
+    FROM page p JOIN ancestry a ON a.child=p.id
+    LEFT JOIN events e ON e.id=a.parent
+    WHERE e.id IS NULL OR e.kind IN (#{@execution_kinds})
+    ORDER BY p.id
+    """, args)
     Enum.map(rows, fn [id, at, actor, kind, title, state, parent, related] ->
       %{"id" => id, "at" => at, "actor" => actor, "kind" => kind, "title" => title,
         "state" => state, "parent" => parent, "related" => related}

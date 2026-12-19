@@ -2,15 +2,23 @@ defmodule Curatorium.EventsTest do
   use ExUnit.Case, async: true
   alias Curatorium.{Store, Policy}
 
-  test "activity and connection records retain their parent and support cursor reads" do
+  test "execution history and cursor reads show activity and changes, skipping transport records" do
     db = Store.open(":memory:")
     parent = Store.event(db, "dialogue", "activity", "Respond", "start", nil, nil)
-    child = Store.event(db, "dialogue", "service_connected", nil, "done", parent, "llm")
-    [a, b] = Store.events(db, nil)
-    assert a["title"] == "Respond"
-    assert b["parent"] == parent
+    sent = Store.event(db, "dialogue", "message_sent", nil, "done", parent, "task")
+    received = Store.event(db, "task", "message_received", nil, "done", sent, "dialogue")
+    child = Store.event(db, "task", "activity", "Check result", "done", received, nil)
+    approved = Store.event(db, "root", "change_approved", nil, "done", nil, "define")
+    for _ <- 1..205, do: Store.event(db, "dialogue", "service_connected", nil, "done", parent, "llm")
+    [a, b, c] = Store.events(db, nil)
+    assert a["id"] == parent
     assert b["id"] == child
-    assert [^b] = Store.events(db, parent)
+    assert b["parent"] == parent
+    assert b["title"] == "Check result"
+    assert c["id"] == approved
+    assert [^b, ^c] = Store.events(db, parent)
+    assert [^b, ^c] = Store.events(db, received)
+    assert [] = Store.events(db, approved)
     :ok = Exqlite.Sqlite3.close(db)
   end
 

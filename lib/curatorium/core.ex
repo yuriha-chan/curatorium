@@ -101,7 +101,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "activity", "title" => title, "state" => state} = request)
       when is_binary(title) and byte_size(title) in 1..512 and state in ["start", "progress", "done", "error"] do
     parent = own_parent(s, name, request["parent"])
-    [[count]] = Store.query(s.db, "SELECT count(*) FROM events WHERE actor=? AND at>=?", [name, now() - 60])
+    [[count]] = Store.query(s.db, "SELECT count(*) FROM events WHERE actor=? AND kind='activity' AND at>=?", [name, now() - 60])
     if count < 120 and (request["parent"] == nil or parent != nil) do
       {ok(Store.event(s.db, name, "activity", title, state, parent, nil)), s}
     else

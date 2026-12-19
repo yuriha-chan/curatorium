@@ -29,6 +29,26 @@ const errorLabels: Record<string, string> = {
   initialization_denied: "初期化パスワードが一致しない。稼働中のauthサービスからCLIで再取得して入力する。",
   rate_limited: "実行回数の上限に達した。しばらく待って再試行する。",
   authentication_failed: "パスキーの検証に失敗した。",
+  invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
+  chatgpt_invalid_callback: "認証後のコールバックURL全体を貼り付ける必要がある。",
+  chatgpt_invalid_state: "開始した認証とコールバックが一致しない。認証を開始し直す。",
+  chatgpt_authorization_expired: "認証の期限が切れたか、認証を開始したセッションと一致しない。開始し直す。",
+  chatgpt_authorization_denied: "OpenAIで認証が拒否された。",
+  chatgpt_missing_code: "コールバックURLに認証コードがない。",
+  chatgpt_missing_client: "コールバックURLに発行されたクライアントIDがない。",
+  chatgpt_client_mismatch: "登録済みのクライアントIDと認証応答が一致しない。",
+  chatgpt_token_unreachable: "LLMサービスからOpenAIのトークンエンドポイントに接続できない。",
+  chatgpt_token_exchange_failed: "OpenAIが認証コードまたはトークンの交換を拒否した。",
+  chatgpt_invalid_token_response: "OpenAIのトークン応答が不正である。",
+  chatgpt_signing_keys_failed: "OpenAIの署名検証鍵を取得できなかった。",
+  chatgpt_storage_failed: "LLMサービスの認証情報を読み書きできなかった。",
+  chatgpt_identity_verification_failed: "OpenAIのIDトークンを検証できなかった。",
+  chatgpt_account_mismatch: "登録済みのChatGPTアカウントと一致しない。",
+  plan_permission_required: "ChatGPTプランを利用する権限が許可されていない。もう一度認証して許可する。",
+  invalid_tokens: "必要なアクセストークンまたはリフレッシュトークンがない。",
+  invalid_token_type: "OpenAIのトークン種別が不正である。",
+  invalid_expiry: "OpenAIのトークン有効期限が不正である。",
+  chatgpt_not_connected: "ChatGPTにログインする必要がある。",
   go_client_registration_failed: "OpenCode ConsoleにCuratoriumを登録できなかった。",
   go_auth_start_failed: "OpenCode Goの認証を開始できなかった。",
   go_authorization_in_progress: "別のセッションでGoの認証が進行中である。",
@@ -55,7 +75,14 @@ function explain(err: unknown) {
 async function request(path: string, body?: Reply) {
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const result = await r.json();
-  if (!r.ok || result.error) throw new Error(result.error ?? "request_failed");
+  if (!r.ok || result.error) {
+    const code = result.error ?? "request_failed";
+    if (typeof code === "string" && code.startsWith("chatgpt_") && Number.isInteger(result.status)) {
+      throw new Error((errorLabels[code] ?? code) + " (HTTP " + result.status +
+        (result.provider_error ? ", " + result.provider_error : "") + ")");
+    }
+    throw new Error(code);
+  }
   return result.ok;
 }
 const auth = (op: string, fields: Reply = {}) => request("/api/auth", {op, ...fields});
@@ -116,11 +143,20 @@ if (location.hash.startsWith("#oauth=")) {
   history.replaceState(null, "", location.pathname);
 }
 function setView(next: string) {
+  const enteringDialogue = el("dialogue-view").hidden && authenticated && next === "dialogue";
+  if (view !== next) el<HTMLDetailsElement>("account-menu").open = false;
   view = next;
+  document.body.dataset.view = authenticated ? next : "login";
   el("login-view").hidden = authenticated;
   for (const k of Object.keys(titles)) el(k + "-view").hidden = !authenticated || k !== next;
   el("page-title").textContent = authenticated ? titles[next] : "接続";
-  for (const button of document.querySelectorAll<HTMLElement>("[data-view]")) button.classList.toggle("selected", button.dataset.view === next);
+  for (const button of document.querySelectorAll<HTMLElement>("[data-view]")) {
+    const selected = button.dataset.view === next;
+    button.classList.toggle("selected", selected);
+    if (selected) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  if (enteringDialogue) requestAnimationFrame(scrollMessages);
 }
 async function refreshSession() {
   const wasAuthenticated = authenticated;
@@ -140,7 +176,7 @@ async function refreshSession() {
     el<HTMLButtonElement>("login-button").disabled = true;
     el("retry").hidden = false;
   }
-  el("navigation").hidden = el("account-actions").hidden = !authenticated;
+  el("navigation").hidden = el("account-menu").hidden = !authenticated;
   const state = authenticated ? (sudo ? "管理権限 有効" : "認証済み") : "未認証";
   el("session-status").textContent = state;
   el("auth-indicator").replaceChildren(node("span", "", "dot"), node("span", state));
@@ -182,7 +218,7 @@ function renderEvents() {
     if (descendants?.length) {const branch = node("div", "", "event-children"); descendants.forEach(d => branch.append(make(d))); item.append(branch);}
     return item;
   }
-  for (const target of [el("event-tree"), el("full-event-tree")]) {
+  for (const target of [el("full-event-tree")]) {
     const closed = new Set(Array.from(target.querySelectorAll<HTMLDetailsElement>("details:not([open])")).map(x => x.dataset.eventId));
     target.replaceChildren();
     const roots = children.get(null) ?? [];
@@ -215,11 +251,26 @@ async function refreshEvents() {
   });
   s.onerror = () => {el("stream-status").textContent = read ? "ストリームの再接続待ち" : "イベント取得権限・接続を確認";};
 }
+function scrollMessages() {
+  const m = el("messages");
+  m.scrollTop = m.scrollHeight;
+}
+function fitViewport() {
+  const m = el("messages");
+  const atBottom = m.scrollHeight - m.scrollTop - m.clientHeight < 48;
+  const height = window.visualViewport?.height;
+  if (height && window.visualViewport?.scale === 1) document.documentElement.style.setProperty("--viewport-height", height + "px");
+  else document.documentElement.style.removeProperty("--viewport-height");
+  if (atBottom && view === "dialogue") requestAnimationFrame(scrollMessages);
+}
+window.visualViewport?.addEventListener("resize", fitViewport);
+window.addEventListener("resize", fitViewport);
+fitViewport();
 function pushMessage(role: "user"|"assistant"|"error", content: string) {
   el("messages").querySelector(".empty-chat")?.remove();
   const row = node("div", "", "message " + role);
   row.append(node("span", role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー", "message-role"), node("div", content, "bubble"));
-  const m = el("messages"); m.append(row); m.scrollTop = m.scrollHeight;
+  const m = el("messages"); m.append(row); scrollMessages();
 }
 function pretty(data: unknown) { return JSON.stringify(data, null, 2); }
 function localTime(value: number) { return new Date(value * 1000).toLocaleString(); }
@@ -238,7 +289,7 @@ async function refreshAdmin() {
     const row = node("div", "", "container-row");
     const main = node("div"); main.append(node("strong", name), node("p", d.kind + " · " + (d.network ? "外部接続あり" : "隔離")));
     row.append(main, node("span", typeof s.runtime[name] === "string" ? s.runtime[name] : pretty(s.runtime[name] ?? d.running ?? "不明"), "badge")); c.append(row);
-    row.append(button("定義", async () => {const x = await admin("definition", {name}); const detail = el("proposal-detail"); detail.hidden = false; detail.replaceChildren(node("h3", name), node("pre", pretty(x)));}, "quiet"));
+    row.append(button("定義", () => showDefinition(name), "quiet"));
     if (d.kind === "task" && name !== "root") row.append(button("復元履歴", () => showTaskHistory(name), "quiet"));
   }
   el("configuration").replaceChildren(node("pre", pretty({epoch:s.epoch, privileges:s.privileges, access:s.access, messages:s.messages, scheduler:s.scheduler})));
@@ -255,6 +306,37 @@ async function refreshAdmin() {
     row.append(node("div", item.actor + " · " + localTime(item.created)), node("span", item.status, "badge"),
       button("詳細", () => showProposal(item.id))); p.append(row);
   }
+}
+async function showDefinition(name: string) {
+  const definition = await admin("definition", {name});
+  if (!definition?.manifest) throw new Error("定義を取得できない。");
+  const detail = el("proposal-detail");
+  detail.hidden = false;
+  const upload = node("input");
+  upload.type = "file"; upload.multiple = true; upload.accept = ".py,.md,.json,.txt";
+  const label = node("label", "置換するソースファイルを選択（既存ファイル名のみ）");
+  label.append(upload);
+  detail.replaceChildren(node("h3", name + " の定義"), node("pre", pretty(definition)), label,
+    button("選択したファイルで変更案を作成", async () => {
+      const files = Array.from(upload.files ?? []);
+      if (!files.length) throw new Error("ファイルを選択する必要がある。");
+      const current = await admin("definition", {name});
+      if (current.generation !== definition.generation) throw new Error("定義が変更された。開き直す必要がある。");
+      const manifest = current.manifest;
+      for (const file of files) {
+        if (file.size > 100_000) throw new Error("ファイルが大きすぎる。");
+        const content = await file.text();
+        if (file.name === name + ".md") manifest.security = content;
+        else if (Object.hasOwn(manifest.files, file.name)) manifest.files[file.name] = content;
+        else throw new Error("定義に存在しないファイル: " + file.name);
+      }
+      const field = el<HTMLTextAreaElement>("proposal-json");
+      field.value = pretty({action: "define", manifest});
+      field.scrollIntoView({block:"center"});
+      field.focus({preventScroll:true});
+      notice("変更案を作成した。内容を確認し、提案を登録してレビュー・承認する。");
+    }));
+  detail.scrollIntoView({block:"start"});
 }
 async function showTaskHistory(name: string) {
   const result = await admin("task_history", {name});
@@ -302,7 +384,7 @@ async function showProposal(id: string) {
 }
 async function refreshProviders() {
   const [s, credential] = await Promise.all([admin("provider_status"), admin("credential_status")]);
-  el("chatgpt-state").textContent = s.chatgpt.connected ? "接続済み" : "未接続";
+  el("chatgpt-state").textContent = s.chatgpt.connected ? "接続済み" : s.chatgpt.sharing_disabled ? "プラン利用未許可" : "未接続";
   const go = s["opencode-go"];
   el("go-state").textContent = go.reauth_required ? "再ログインが必要" : go.connected ? (go.method === "oauth" ? "OAuth 接続済み" : "APIキー 接続済み") : "未接続";
   el("go-state").title = go.workspace ? "ワークスペース: " + go.workspace : "";
@@ -321,10 +403,9 @@ action("login-form", async () => {
   finally {el<HTMLInputElement>("initial-password").value = "";}
   await refreshSession();
 }, true);
-action("sudo", async () => {await passkey("sudo"); await refreshSession(); notice("管理権限は10分間有効である。");});
+action("sudo", async () => {await passkey("sudo"); el<HTMLDetailsElement>("account-menu").open = false; await refreshSession(); notice("管理権限は10分間有効である。");});
 action("add-passkey", async () => {if (!sudo) {await passkey("sudo"); await refreshSession();} await passkey("register"); notice("パスキーを追加した。");});
 action("logout", async () => {await auth("logout"); pendingCallback = ""; el<HTMLInputElement>("callback-url").value = ""; await refreshSession();});
-action("refresh-events", refreshEvents);
 action("refresh-all-events", refreshEvents);
 action("chat-form", async () => {
   const input = el<HTMLTextAreaElement>("chat-input"), content = input.value.trim();
@@ -352,14 +433,28 @@ action("show-audit", async () => {const a = el("audit-log"); a.hidden = false; a
 action("refresh-providers", refreshProviders);
 action("oauth-start", async () => {
   const {url} = await admin("oauth_begin");
+  el<HTMLInputElement>("callback-url").value = "";
+  pendingCallback = "";
   const u = new URL(url);
   if (u.protocol !== "https:" || u.hostname !== "auth.openai.com") throw new Error("認証URLが不正である。");
   const link = el<HTMLAnchorElement>("oauth-link"); link.href = url; link.hidden = false;
-  notice("認証ページを開き、認証後に戻る。届かない場合はコールバックURLを貼り付ける。");
+  notice("認証ページを開く。ブラウザが127.0.0.1に接続できない場合は、アドレス欄の完全なURLをコピーして貼り付ける。");
 });
 async function finishCallback() {
   const input = el<HTMLInputElement>("callback-url"); const callback = input.value.trim();
-  await admin("oauth_finish", {callback}); input.value = ""; pendingCallback = ""; el("oauth-link").hidden = true; await refreshProviders(); notice("ChatGPTの認証を登録した。");
+  try { await admin("oauth_finish", {callback}); }
+  catch (error) {
+    // A consumed code cannot be retried. Keep the input only for correctable callback errors or sudo.
+    const code = error instanceof Error ? error.message : "";
+    if (!["sudo_required", "chatgpt_invalid_callback", "chatgpt_invalid_state", "chatgpt_missing_code", "chatgpt_missing_client"].includes(code)) {
+      input.value = ""; pendingCallback = ""; el("oauth-link").hidden = true;
+    }
+    await refreshProviders().catch(() => {});
+    throw error;
+  }
+  input.value = ""; pendingCallback = ""; el("oauth-link").hidden = true;
+  notice("ChatGPTの認証を登録した。");
+  await refreshProviders().catch(err => notice("認証登録済み。状態の再取得に失敗した: " + explain(err), true));
 }
 action("callback-form", finishCallback, true);
 function closeGoPanel() {

@@ -21,8 +21,19 @@ def read_credential():
 def handle(source, request):
     try:
         return operation(source, request)
-    except providers.GoAuthError as error:
+    except providers.ChatGPTAuthError as error:
+        reply = {"error": str(error)}
+        if error.status is not None:
+            reply["status"] = error.status
+        if error.provider_error is not None:
+            reply["provider_error"] = error.provider_error
+        return reply
+    except (providers.GoAuthError, providers.ToolCallError) as error:
         return {"error": str(error)}
+    except OSError:
+        if source == "root" and request.get("op") in ("oauth_begin", "oauth_finish"):
+            return {"error": "chatgpt_storage_failed"}
+        raise
 
 
 def operation(source, request):
@@ -118,7 +129,7 @@ def operation(source, request):
                                 {"Authorization": "Bearer " + credential["token"], "Content-Type": "application/json"})
     if not 200 <= status < 300:
         return {"error": "provider_request_failed", "status": status}
-    text = json.loads(raw)["choices"][0]["message"]["content"]
+    text = providers.chat_completion_text(json.loads(raw)["choices"][0]["message"])
     if not isinstance(text, str) or len(text.encode()) > 24_000:
         return {"error": "invalid_completion"}
     return {"ok": text}

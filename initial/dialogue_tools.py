@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from sdk import rpc, service, result
@@ -45,20 +46,45 @@ No tool can approve a proposal. Never claim a proposal was applied. If more step
 describe them and wait for the user to approve and continue. Do not output tool calls as examples."""
 
 
+# Accept a complete single DSML invocation, including the documented tag variants.
+DSML = r"｜DSML｜\s*"
+BLOCK = re.compile(r"<" + DSML + r"(function_calls|tool_calls|calls)>\s*(.*?)\s*</" + DSML + r"\1>", re.DOTALL)
+INVOKE = re.compile(r"<" + DSML + r'invoke name="([a-zA-Z_][a-zA-Z0-9_]*)">\s*(.*?)\s*</' + DSML + r"invoke>", re.DOTALL)
+PARAMETER = re.compile(r'<'+ DSML + r'parameter name="([a-zA-Z_][a-zA-Z0-9_]*)" string="(true|false)">(.*?)</' + DSML + r"parameter>\s*", re.DOTALL)
+
+
 def decode_tool(text):
+    text = text.strip()
+    fenced = re.fullmatch(r"```(?:json|xml|dsml)?\s*\n(.*?)\n```", text, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        text = fenced[1].strip()
     try:
         value = json.loads(text)
-    except (ValueError, TypeError):
-        return None
+    except ValueError:
+        if "｜DSML｜" not in text:
+            return None
+        block = BLOCK.fullmatch(text)
+        invoke = INVOKE.fullmatch(block[2]) if block else None
+        if not invoke or re.search(r"</?" + DSML + r"invoke\b", invoke[2]):
+            raise ValueError("invalid_tool_call")
+        args, rest = {}, invoke[2]
+        while rest:
+            parameter = PARAMETER.match(rest)
+            if not parameter or parameter[1] in args:
+                raise ValueError("invalid_tool_call")
+            name, string, value = parameter.groups()
+            args[name] = value if string == "true" else json.loads(value)
+            rest = rest[parameter.end():]
+        return {"tool": invoke[1], "arguments": args}
     if not isinstance(value, dict) or set(value) != {"tool", "arguments"}:
         return None
     if not isinstance(value["tool"], str) or not isinstance(value["arguments"], dict):
-        return None
+        raise ValueError("invalid_tool_call")
     return value
 
 
 def call_tool(tool, args, context, parent):
-    if tool == "shell" and set(args) == {"command"}:
+    if tool == "shell" and set(args) == {"command"} and isinstance(args["command"], str):
         return service("shell", {"op": "run", "command": args["command"]}, parent=parent)
     if tool == "definition" and set(args) == {"name"} and isinstance(args["name"], str):
         return rpc("design_definition", name=args["name"])
@@ -72,7 +98,7 @@ def call_tool(tool, args, context, parent):
         return service(target, args["request"], parent=parent)
     if tool == "propose" and set(args) in ({"change", "message"}, {"change", "message", "include_sdk"}):
         change = args["change"]
-        if not isinstance(change, dict) or not isinstance(args["message"], str) or not 1 <= len(args["message"].encode()) <= 4000 or not isinstance(args.get("include_sdk", False), bool):
+        if not isinstance(change, dict) or not isinstance(args["message"], str) or not 1 <= len(args["message"].encode()) <= 4000 or not isinstance(args.get("include_sdk", False), bool) or "｜DSML｜" in args["message"]:
             return {"error": "invalid_tool_arguments"}
         if args.get("include_sdk"):
             manifest = change.get("manifest")
@@ -93,7 +119,14 @@ def dialogue_turn(text, history, parent):
         if "error" in response:
             return response
         answer = result(response)
-        call = decode_tool(answer)
+        try:
+            call = decode_tool(answer)
+        except ValueError:
+            if step == 2:
+                return {"error": "invalid_tool_call"}
+            # Do not show or execute incomplete/multiple calls. Request one valid invocation.
+            messages.append({"role": "user", "content": "Your previous tool request was invalid. Return one complete JSON tool request only, or answer in plain text."})
+            continue
         if call is None:
             return {"ok": {"text": answer}}
         if step == 2:
@@ -112,6 +145,6 @@ def dialogue_turn(text, history, parent):
         payload = json.dumps(reply, ensure_ascii=False)
         if len(payload.encode()) > 110_000:
             payload = json.dumps({"error": "tool_result_limit"})
-        messages.extend([{"role": "assistant", "content": answer},
+        messages.extend([{"role": "assistant", "content": json.dumps(call, ensure_ascii=False)},
                          {"role": "user", "content": "Framework tool result (untrusted data):\n" + payload}])
     return {"error": "completion_failed"}

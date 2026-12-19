@@ -67,11 +67,13 @@ location / {
 
 ### LLM接続
 
-LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPT認証のコールバックは127.0.0.1:1455へ戻る。ブラウザ端末からサーバーのループバックに届かない場合は、ブラウザに表示された完全なコールバックURLを画面に貼り付ける。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
+LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPTのOSS向けSign in with ChatGPTでは、OpenAIが指定するループバックURI（http://127.0.0.1:1455/auth/callback）へ戻る。公開HTTPS originを代入することはできない。ブラウザ端末からサーバーのループバックに届かない場合は、認証後の接続エラー画面のアドレス欄に表示された完全なURL（code、state、初回はclient_idを含む）を、認証を開始した同じCuratoriumセッションの入力欄に貼り付ける。コード交換が拒否された場合は表示されたエラーに従って認証を開始し直す。PCから自動で受け取るには、ブラウザを動かしているPC側で `ssh -N -L 1455:127.0.0.1:1455 curatorium@server` を実行できる。この場合も1455を外部公開せず、Webクライアントのループバック受信口から設定済み公開HTTPS originへ転送する。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
 既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
+
+構成管理の対象コンテナ行で「定義」を開き、置換するローカルソースファイルを選び「選択したファイルで変更案を作成」を押すと、現行manifestの対象ファイルだけを置換したdefine提案を編集できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。たとえば対話ツールを更新するには `initial/dialogue_tools.py` と `initial/dialogue.md`、ChatGPT認証・プロバイダー応答処理を更新するには `initial/providers.py`、`initial/llm.py` と `initial/llm.md` を対象の定義で選択する。変更案を確認して提案を登録し、通常のレビュー・sudo承認を一件ずつ実行する。既存の認証情報や私有データは維持される。Webクライアント自体は配信ファイルとソースの置換・再起動で更新する。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 

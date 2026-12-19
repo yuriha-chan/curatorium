@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Curatorium</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
@@ -10,24 +10,24 @@
 <body>
   <div class="page">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">C</span><div><strong>Curatorium</strong><small>control center</small></div></div>
       <nav id="navigation" hidden>
         <button class="nav-button selected" data-view="dialogue"><span class="nav-icon">◈</span>対話</button>
         <button class="nav-button" data-view="activity"><span class="nav-icon">≡</span>実行イベント</button>
         <button class="nav-button" data-view="admin"><span class="nav-icon">▣</span>構成管理</button>
         <button class="nav-button" data-view="providers"><span class="nav-icon">↗</span>LLM接続</button>
       </nav>
-      <div class="sidebar-bottom">
-        <div id="auth-indicator" class="auth-indicator"><span class="dot"></span><span>接続確認中</span></div>
-        <div id="account-actions" hidden>
+      <details class="account-menu" id="account-menu" hidden>
+        <summary aria-label="アカウントメニュー"><span class="account-label">アカウント</span><span class="account-icon" aria-hidden="true">⋯</span></summary>
+        <div id="account-actions">
+          <div id="auth-indicator" class="auth-indicator"><span class="dot"></span><span>接続確認中</span></div>
           <button id="sudo" class="nav-button">管理権限を有効化</button>
           <button id="add-passkey" class="nav-button">パスキーを追加</button>
           <button id="logout" class="nav-button">ログアウト</button>
         </div>
-      </div>
+      </details>
     </aside>
     <main class="main">
-      <header class="topbar"><div><p class="eyebrow" id="section-label">CURATORIUM</p><h1 id="page-title">接続</h1></div><span class="status-pill" id="session-status">未認証</span></header>
+      <header class="topbar"><h1 id="page-title">接続</h1><span class="status-pill" id="session-status">未認証</span></header>
       <div id="notice" role="status" aria-live="polite" hidden></div>
       <section id="login-view" class="login-view">
         <div class="login-card">
@@ -42,16 +42,12 @@
         </div>
       </section>
       <section id="dialogue-view" class="workspace-view" hidden>
-        <div class="dialogue-layout">
-          <div class="chat-card panel">
-            <div class="panel-heading"><div><h2>対話</h2><p>対話タスクに接続</p></div><span class="small-status"><span class="dot"></span>接続</span></div>
-            <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><div class="empty-symbol">◈</div><h3>何を話すか</h3><p>対話タスクへメッセージを送信する。</p></div></div>
-            <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="3" placeholder="メッセージを入力…" required></textarea><div class="composer-footer"><span>Curatorium / 対話</span><button id="send-chat" class="primary" type="submit">送信 <span>↑</span></button></div></form>
-          </div>
-          <div class="panel event-side"><div class="panel-heading"><div><h2>実行イベント</h2><p id="stream-status">接続待機</p></div><button class="quiet icon-button" id="refresh-events" title="イベントを更新">↻</button></div><div id="event-tree" class="event-tree"></div></div>
+        <div class="chat-card panel">
+          <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><p>メッセージを入力して対話を開始する。</p></div></div>
+          <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="send-chat" class="primary" type="submit">送信</button></form>
         </div>
       </section>
-      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><div><h2>実行イベント</h2><p>フレームワークの記録とタスクの進行状態</p></div><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div></div></section>
+      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div></div></section>
       <section id="admin-view" class="workspace-view" hidden>
         <div class="admin-grid">
           <div class="panel"><div class="panel-heading"><div><h2>コンテナ構成</h2><p>望ましい状態と実行状態</p></div><button class="secondary" id="refresh-admin">更新</button></div><div id="containers" class="content"></div></div>
@@ -63,7 +59,7 @@
       <section id="providers-view" class="workspace-view" hidden>
         <div class="provider-grid">
           <div class="panel provider"><div class="panel-heading"><div><h2>ChatGPT / Codex</h2><p>ChatGPTプランのモデルアクセス</p></div><span id="chatgpt-state" class="badge">未接続</span></div>
-            <div class="content form"><p>公式のChatGPT OAuthで認証し、LLMサービスにモデル利用権限を登録する。</p><button id="oauth-start" class="primary" data-oai-siwc-button>Continue with ChatGPT</button><a id="oauth-link" href="#" target="_blank" rel="noopener noreferrer" hidden>認証ページを開く ↗</a><form id="callback-form" class="form"><label>コールバックURL（手動入力）<input id="callback-url" type="text" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…"></label><button class="secondary" type="submit">認証を完了</button></form><button class="quiet danger" data-disconnect="chatgpt">接続を解除</button></div>
+            <div class="content form"><p>公式のChatGPT OAuthで認証し、LLMサービスにモデル利用権限を登録する。</p><button id="oauth-start" class="primary" data-oai-siwc-button>Continue with ChatGPT</button><a id="oauth-link" href="#" target="_blank" rel="noopener noreferrer" hidden>認証ページを開く ↗</a><form id="callback-form" class="form"><p>認証後にブラウザが接続できない場合は、アドレス欄のURL全体（code、state、初回はclient_idを含む）をコピーして、ここに貼り付ける。127.0.0.1 はOpenAI指定のコールバックである。</p><label>コールバックURL（手動入力）<input id="callback-url" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…"></label><button class="secondary" type="submit">認証を完了</button></form><button class="quiet danger" data-disconnect="chatgpt">接続を解除</button></div>
           </div>
           <div class="panel provider"><div class="panel-heading"><div><h2>OpenCode Go</h2><p>サブスクリプションの推論API</p></div><span id="go-state" class="badge">未接続</span></div>
             <div class="content form">

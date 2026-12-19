@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import http.client
 import json
 import math
 import re
@@ -56,8 +57,35 @@ def request_json(method, url, data=None, headers=None):
     return result
 
 
+class ChatGPTAuthError(ValueError):
+    def __init__(self, code, status=None, provider_error=None):
+        super().__init__(code)
+        self.status = status
+        self.provider_error = provider_error
+
+
 def form(url, fields):
-    return request_json("POST", url, urlencode(fields).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        status, _, raw = public_http("POST", url, urlencode(fields).encode(),
+                                     {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ChatGPTAuthError("chatgpt_token_unreachable") from None
+    try:
+        response = json.loads(raw)
+    except (ValueError, UnicodeError):
+        response = None
+    if not 200 <= status < 300 or (isinstance(response, dict) and response.get("error")):
+        code = response.get("error") if isinstance(response, dict) else None
+        # Only known OAuth machine codes, never provider body, tokens or callback values.
+        if code not in ("invalid_grant", "invalid_client", "invalid_request", "unauthorized_client",
+                        "unsupported_grant_type", "invalid_scope", "access_denied", "temporarily_unavailable",
+                        "server_error", "invalid_refresh_token", "refresh_token_expired", "refresh_token_invalidated",
+                        "refresh_token_reused", "token_expired"):
+            code = None
+        raise ChatGPTAuthError("chatgpt_token_exchange_failed", status, code)
+    if not isinstance(response, dict):
+        raise ChatGPTAuthError("chatgpt_invalid_token_response", status)
+    return response
 
 
 def bearer(access):
@@ -75,9 +103,10 @@ def host_id():
 def start_chatgpt(owner):
     global pending
     if not isinstance(owner, str) or not owner:
-        raise ValueError("invalid_owner")
+        raise ChatGPTAuthError("chatgpt_invalid_owner")
     saved = read_file("chatgpt.json")
-    client = saved["client_id"] if saved else "dynamic_agent_client"
+    registration = read_file("chatgpt-registration.json")
+    client = saved["client_id"] if saved else registration["client_id"] if registration else "dynamic_agent_client"
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -85,41 +114,51 @@ def start_chatgpt(owner):
     args = {"client_id": client, "ext_agent_host_id": host_id(), "response_type": "code", "redirect_uri": CALLBACK,
             "scope": SCOPES, "resource": RESOURCE, "state": state, "nonce": nonce,
             "code_challenge_method": "S256", "code_challenge": challenge}
-    if not saved:
+    if client == "dynamic_agent_client":
         args["agent_name_hint"] = "Curatorium"
-    else:
+    elif saved:
         args["id_token_hint"] = saved["id_token"]
+        if not saved.get("sharing", True):
+            args["prompt"] = "consent"
     pending = {"owner": owner, "state": state, "nonce": nonce, "verifier": verifier, "client": client,
-               "subject": saved["subject"] if saved else None, "expiry": time.monotonic() + 600}
-    return {"url": AUTHORIZE + "?" + urlencode(args), "expires_in": 600}
+               "subject": saved["subject"] if saved else None, "redirect_uri": CALLBACK, "expiry": time.monotonic() + 600}
+    return {"url": AUTHORIZE + "?" + urlencode(args), "redirect_uri": CALLBACK, "expires_in": 600}
 
 
 def callback_fields(callback, attempt):
     if not isinstance(callback, str) or len(callback) > 16384:
-        raise ValueError("invalid_callback")
-    uri = urlsplit(callback)
-    wanted = urlsplit(CALLBACK)
+        raise ChatGPTAuthError("chatgpt_invalid_callback")
+    try:
+        uri = urlsplit(callback.strip())
+        wanted = urlsplit(attempt["redirect_uri"])
+        fields = parse_qs(uri.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16)
+    except ValueError:
+        raise ChatGPTAuthError("chatgpt_invalid_callback") from None
     if (uri.scheme, uri.netloc, uri.path) != (wanted.scheme, wanted.netloc, wanted.path) or uri.fragment:
-        raise ValueError("invalid_callback")
-    fields = parse_qs(uri.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16)
+        raise ChatGPTAuthError("chatgpt_invalid_callback")
     if any(len(v) != 1 for v in fields.values()) or fields.get("state", [None])[0] != attempt["state"]:
-        raise ValueError("invalid_state")
+        raise ChatGPTAuthError("chatgpt_invalid_state")
     if "error" in fields:
-        raise ValueError("authorization_denied")
+        raise ChatGPTAuthError("chatgpt_authorization_denied")
     code = fields.get("code", [""])[0]
     client = fields.get("client_id", [attempt["client"]])[0]
-    if not code or not client.startswith("oaiapp_") or (attempt["client"] != "dynamic_agent_client" and client != attempt["client"]):
-        raise ValueError("invalid_callback")
+    if not code:
+        raise ChatGPTAuthError("chatgpt_missing_code")
+    if not client.startswith("oaiapp_") or not 7 < len(client) <= 512 or not all(33 <= ord(c) <= 126 for c in client):
+        raise ChatGPTAuthError("chatgpt_missing_client")
+    if attempt["client"] != "dynamic_agent_client" and client != attempt["client"]:
+        raise ChatGPTAuthError("chatgpt_client_mismatch")
     return code, client
 
 
-def verify_id_token(raw, client, nonce):
+def verify_id_token(raw, client, nonce, keys):
     if not isinstance(raw, str) or len(raw) > 65536:
         raise ValueError("invalid_identity_token")
     header = jwt.get_unverified_header(raw)
     if header.get("alg") != "RS256" or not header.get("kid"):
         raise ValueError("invalid_signing_header")
-    keys = request_json("GET", JWKS)["keys"]
+    if not isinstance(keys, list) or not all(isinstance(k, dict) for k in keys):
+        raise ValueError("invalid_signing_keys")
     matches = [k for k in keys if k.get("kid") == header["kid"] and k.get("kty") == "RSA"
                and k.get("alg", "RS256") == "RS256" and k.get("use", "sig") == "sig"
                and "verify" in k.get("key_ops", ["verify"])]
@@ -138,17 +177,17 @@ def verify_id_token(raw, client, nonce):
 def token_record(response, base, refresh=False):
     scopes = response.get("scope", base.get("scope", "") if refresh else "")
     if not isinstance(scopes, str) or not {"chatgpt.tokens.use.direct", "resource.invoke"}.issubset(set(scopes.split())):
-        raise ValueError("plan_permission_required")
+        raise ChatGPTAuthError("plan_permission_required")
     access, renewable = response.get("access_token"), response.get("refresh_token")
     if refresh and not renewable:
         renewable = base.get("refresh_token")
     if not all(isinstance(v, str) and v and len(v) <= 65536 and "\r" not in v and "\n" not in v for v in [access, renewable]):
-        raise ValueError("invalid_tokens")
-    if response.get("token_type", "").lower() != "bearer":
-        raise ValueError("invalid_token_type")
+        raise ChatGPTAuthError("invalid_tokens")
+    if not isinstance(response.get("token_type"), str) or response["token_type"].lower() != "bearer":
+        raise ChatGPTAuthError("invalid_token_type")
     lifetime = response.get("expires_in")
     if type(lifetime) is not int or lifetime <= 0:
-        raise ValueError("invalid_expiry")
+        raise ChatGPTAuthError("invalid_expiry")
     return {**base, "access_token": access, "refresh_token": renewable, "scope": scopes,
             "expires_at": int(time.time()) + lifetime}
 
@@ -157,17 +196,38 @@ def finish_chatgpt(owner, callback):
     global pending
     attempt = pending
     if not attempt or attempt["owner"] != owner or attempt["expiry"] < time.monotonic():
-        raise ValueError("authorization_expired")
-    code, client = callback_fields(callback, attempt)
+        raise ChatGPTAuthError("chatgpt_authorization_expired")
+    try:
+        code, client = callback_fields(callback, attempt)
+    except ChatGPTAuthError as error:
+        if str(error) == "chatgpt_authorization_denied":
+            pending = None
+        raise
+    # The validated callback establishes the issued registration, not a signed-in identity.
+    # Retain it if the one-time code cannot be redeemed; never replace an active credential here.
+    if attempt["client"] == "dynamic_agent_client":
+        save_file("chatgpt-registration.json", {"client_id": client})
     pending = None
     response = form(TOKEN, {"grant_type": "authorization_code", "client_id": client, "code": code,
-                            "code_verifier": attempt["verifier"], "redirect_uri": CALLBACK, "resource": RESOURCE})
-    claims = verify_id_token(response["id_token"], client, attempt["nonce"])
+                            "code_verifier": attempt["verifier"], "redirect_uri": attempt["redirect_uri"], "resource": RESOURCE})
+    try:
+        keys = request_json("GET", JWKS)["keys"]
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        raise ChatGPTAuthError("chatgpt_signing_keys_failed") from None
+    try:
+        claims = verify_id_token(response.get("id_token"), client, attempt["nonce"], keys)
+    except (ValueError, KeyError, TypeError, jwt.PyJWTError):
+        raise ChatGPTAuthError("chatgpt_identity_verification_failed") from None
     if attempt["subject"] is not None and claims["sub"] != attempt["subject"]:
-        raise ValueError("account_mismatch")
+        raise ChatGPTAuthError("chatgpt_account_mismatch")
     base = {"client_id": client, "subject": claims["sub"], "email": claims.get("email"),
             "id_token": response["id_token"]}
-    record = token_record(response, base)
+    # Identity sign-in without plan consent is retained, but is not usable for inference.
+    scopes = response.get("scope", "")
+    if isinstance(scopes, str) and not {"chatgpt.tokens.use.direct", "resource.invoke"}.issubset(set(scopes.split())):
+        save_file("chatgpt.json", {**base, "scope": scopes, "sharing": False})
+        raise ChatGPTAuthError("plan_permission_required")
+    record = token_record(response, {**base, "sharing": True})
     save_file("chatgpt.json", record)
     return {"connected": True, "email": record["email"]}
 
@@ -175,7 +235,9 @@ def finish_chatgpt(owner, callback):
 def chatgpt_access():
     record = read_file("chatgpt.json")
     if not record:
-        raise ValueError("chatgpt_not_connected")
+        raise ChatGPTAuthError("chatgpt_not_connected")
+    if not record.get("sharing", True):
+        raise ChatGPTAuthError("plan_permission_required")
     if record["expires_at"] <= int(time.time()) + 60:
         response = form(TOKEN, {"grant_type": "refresh_token", "client_id": record["client_id"],
                                 "refresh_token": record["refresh_token"], "resource": RESOURCE})
@@ -189,7 +251,7 @@ def disconnect_chatgpt():
     pending = None
     record = read_file("chatgpt.json")
     confirmed = False
-    if record:
+    if record and record.get("refresh_token"):
         try:
             uri = request_json("GET", DISCOVERY)["revocation_endpoint"]
             parsed = urlsplit(uri)
@@ -201,6 +263,7 @@ def disconnect_chatgpt():
         except Exception:
             pass
     (DATA / "chatgpt.json").unlink(missing_ok=True)
+    (DATA / "chatgpt-registration.json").unlink(missing_ok=True)
     return {"remote_revoked": confirmed}
 
 
@@ -453,6 +516,35 @@ def select(provider, model):
     save_file("active-provider.json", {"provider": provider, "model": model})
 
 
+class ToolCallError(ValueError):
+    pass
+
+
+def chat_completion_text(message):
+    calls = message.get("tool_calls")
+    if calls:
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            raise ToolCallError("invalid_tool_call")
+        function = calls[0].get("function")
+        if calls[0].get("type") != "function" or not isinstance(function, dict):
+            raise ToolCallError("invalid_tool_call")
+        return function_call_text(function)
+    return message.get("content")
+
+
+def function_call_text(function):
+    name, arguments = function.get("name"), function.get("arguments")
+    if not isinstance(name, str) or not isinstance(arguments, str):
+        raise ToolCallError("invalid_tool_call")
+    try:
+        arguments = json.loads(arguments)
+    except ValueError:
+        raise ToolCallError("invalid_tool_call") from None
+    if not isinstance(arguments, dict):
+        raise ToolCallError("invalid_tool_call")
+    return json.dumps({"tool": name, "arguments": arguments}, ensure_ascii=False)
+
+
 def infer(provider, model, source, messages):
     if provider == "chatgpt":
         access = chatgpt_access()
@@ -461,7 +553,7 @@ def infer(provider, model, source, messages):
         status, _, raw = public_http("POST", RESOURCE + "/responses", payload, headers)
         if status != 200:
             raise ValueError("provider_request_failed")
-        chunks, complete = [], False
+        chunks, calls, complete = [], [], False
         for line in raw.splitlines():
             if not line.startswith(b"data:"):
                 continue
@@ -469,12 +561,18 @@ def infer(provider, model, source, messages):
             kind = event.get("type")
             if kind == "response.output_text.delta":
                 chunks.append(event["delta"])
+            elif kind == "response.output_item.done" and event.get("item", {}).get("type") == "function_call":
+                calls.append(event["item"])
             elif kind in ("response.failed", "response.incomplete", "error"):
                 raise ValueError("provider_request_failed")
             elif kind == "response.completed":
                 complete = True
         if not complete:
             raise ValueError("incomplete_stream")
+        if calls:
+            if len(calls) != 1:
+                raise ToolCallError("invalid_tool_call")
+            return function_call_text(calls[0])
         return "".join(chunks)
     if provider == "opencode-go":
         record = go_access()
@@ -490,13 +588,15 @@ def infer(provider, model, source, messages):
             raise GoAuthError("go_reauthentication_required")
         if not 200 <= status < 300:
             raise ValueError("provider_request_failed")
-        return json.loads(raw)["choices"][0]["message"]["content"]
+        return chat_completion_text(json.loads(raw)["choices"][0]["message"])
     raise ValueError("unknown_provider")
 
 
 def status():
     chatgpt, go, active = read_file("chatgpt.json"), read_file("opencode-go.json"), read_file("active-provider.json")
-    return {"chatgpt": {"connected": bool(chatgpt), "email": chatgpt.get("email") if chatgpt else None},
+    return {"chatgpt": {"connected": bool(chatgpt) and chatgpt.get("sharing", True),
+                        "sharing_disabled": bool(chatgpt) and not chatgpt.get("sharing", True),
+                        "email": chatgpt.get("email") if chatgpt else None},
             "opencode-go": {"connected": bool(go) and not go.get("reauth_required"),
                             "method": go.get("method", "key") if go else None,
                             "workspace": go.get("org_id") if go else None,

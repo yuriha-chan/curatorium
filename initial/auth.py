@@ -43,6 +43,7 @@ class Auth:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS passkeys (id BLOB PRIMARY KEY, public_key BLOB NOT NULL, sign_count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, expiry INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS initialization (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL);
         """)
         path = data / "sudo.key"
         try:
@@ -54,7 +55,17 @@ class Auth:
         self.key = path.read_bytes()
         if len(self.key) != 32:
             raise ValueError("invalid sudo key")
-        self.initial_password = None if self.count() else secrets.token_urlsafe(24)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.count():
+                self.db.execute("DELETE FROM initialization")
+            elif not self.initial_password:
+                self.db.execute("INSERT INTO initialization VALUES(1,?)", (secrets.token_urlsafe(24),))
+
+    @property
+    def initial_password(self):
+        row = self.db.execute("SELECT password FROM initialization WHERE id=1").fetchone()
+        return row[0] if row and self.count() == 0 else None
 
     def count(self):
         return self.db.execute("SELECT count(*) FROM passkeys").fetchone()[0]
@@ -143,7 +154,8 @@ class Auth:
                     return {"error": "rate_limited"}
                 self.attempts.append(stamp)
                 password = request.get("password")
-                if not isinstance(password, str) or len(password) > 256 or not self.initial_password or not hmac.compare_digest(password, self.initial_password):
+                expected = self.initial_password
+                if not isinstance(password, str) or len(password) > 256 or not password.isascii() or not expected or not hmac.compare_digest(password, expected):
                     return {"error": "initialization_denied"}
             elif not who["sudo"]:
                 return {"error": "sudo_required"}
@@ -156,19 +168,20 @@ class Auth:
             return self.challenge("register", options, who["session_id"], initial)
         if op == "register_finish":
             pending = self.consume(request, "register")
-            if pending["initial"]:
-                if self.count() != 0 or self.initial_password is None:
-                    return {"error": "already_initialized"}
-            elif not who["sudo"] or who["session_id"] != pending["sid"]:
+            if not pending["initial"] and (not who["sudo"] or who["session_id"] != pending["sid"]):
                 return {"error": "sudo_required"}
             verified = verify_registration_response(credential=request["credential"],
                 expected_challenge=pending["value"], expected_rp_id=self.rp_id,
                 expected_origin=self.origin, require_user_verification=True)
             with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if pending["initial"] and (self.count() != 0 or self.initial_password is None):
+                    return {"error": "already_initialized"}
                 self.db.execute("INSERT INTO passkeys VALUES(?,?,?)",
                     (verified.credential_id, verified.credential_public_key, verified.sign_count))
+                if pending["initial"]:
+                    self.db.execute("DELETE FROM initialization")
             if pending["initial"]:
-                self.initial_password = None
                 return {"ok": {"session": self.issue_session()}}
             return {"ok": {"registered": True}}
         if op in ("login_begin", "sudo_begin"):

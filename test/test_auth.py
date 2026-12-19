@@ -42,6 +42,27 @@ class Passkey:
 
 
 class AuthenticationTest(unittest.TestCase):
+    def test_initialization_password_remains_valid_until_passkey_registration(self):
+        with tempfile.TemporaryDirectory() as path:
+            config = {"origin": ORIGIN, "rp_id": RP}
+            auth = Auth(Path(path), config)
+            password = auth.host({"op": "bootstrap"})["ok"]["password"]
+            auth.db.close()
+            auth = Auth(Path(path), config)
+            self.assertEqual(auth.host({"op": "bootstrap"})["ok"]["password"], password)
+            self.assertEqual(auth.host({"op": "register_begin", "password": "incorrect"})["error"], "initialization_denied")
+            registration = auth.host({"op": "register_begin", "password": password})["ok"]
+            key = Passkey(3)
+            reply = auth.host({"op": "register_finish", "id": registration["id"],
+                               "credential": key.credential(registration["options"]["challenge"], True)})
+            self.assertIn("session", reply["ok"])
+            self.assertEqual(auth.db.execute("SELECT count(*) FROM initialization").fetchone()[0], 0)
+            auth.db.close()
+            auth = Auth(Path(path), config)
+            self.assertEqual(auth.host({"op": "bootstrap"}), {"ok": {"password": None, "initialized": True}})
+            self.assertEqual(auth.host({"op": "register_begin", "password": password})["error"], "sudo_required")
+            auth.db.close()
+
     def test_registration_login_sudo_and_additional_passkey(self):
         with tempfile.TemporaryDirectory() as path:
             auth = Auth(Path(path), {"origin": ORIGIN, "rp_id": RP})

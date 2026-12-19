@@ -23,7 +23,8 @@ const errorLabels = {
     denied_or_not_task: "タスク履歴を参照する権限がないか、対象外である。",
     events_denied: "対話タスクに実行イベントの取得権限がない。",
     container_unavailable: "対象コンテナに接続できない。",
-    initialization_denied: "初期化パスワードが一致しない。",
+    initialization_denied: "初期化パスワードが一致しない。稼働中のauthサービスからCLIで再取得して入力する。",
+    rate_limited: "実行回数の上限に達した。しばらく待って再試行する。",
     authentication_failed: "パスキーの検証に失敗した。",
     go_client_registration_failed: "OpenCode ConsoleにCuratoriumを登録できなかった。",
     go_auth_start_failed: "OpenCode Goの認証を開始できなかった。",
@@ -405,7 +406,7 @@ for (const n of document.querySelectorAll("[data-view]"))
 action("retry", refreshSession);
 action("login-form", async () => {
     try {
-        await passkey(initialized ? "login" : "register", { password: value("initial-password") });
+        await passkey(initialized ? "login" : "register", { password: value("initial-password").trim() });
     }
     finally {
         el("initial-password").value = "";

@@ -1,0 +1,451 @@
+"use strict";
+const el = (id) => document.getElementById(id);
+const value = (id) => el(id).value;
+function node(tag, content = "", cls = "") {
+    const n = document.createElement(tag);
+    n.textContent = content;
+    if (cls)
+        n.className = cls;
+    return n;
+}
+function notice(text, error = false) {
+    const n = el("notice");
+    n.hidden = !text;
+    n.textContent = text;
+    n.classList.toggle("error", error);
+}
+const errorLabels = {
+    session_required: "パスキーでログインする必要がある。",
+    sudo_required: "パスキーで管理権限を有効化する必要がある。",
+    events_denied: "対話タスクに実行イベントの取得権限がない。",
+    container_unavailable: "対象コンテナに接続できない。",
+    initialization_denied: "初期化パスワードが一致しない。",
+    authentication_failed: "パスキーの検証に失敗した。",
+    credential_not_configured: "LLM接続画面でモデルを設定する必要がある。",
+    approval_requires_current_review_authorization_and_delay: "現在の構成に対するレビューと、所定の待機時間が必要である。"
+};
+function explain(err) {
+    const s = err instanceof Error ? err.message : String(err);
+    return errorLabels[s] ?? s;
+}
+async function request(path, body) {
+    const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await r.json();
+    if (!r.ok || result.error)
+        throw new Error(result.error ?? "request_failed");
+    return result.ok;
+}
+const auth = (op, fields = {}) => request("/api/auth", { op, ...fields });
+const admin = (op, fields = {}) => request("/api/admin", { op, ...fields });
+function action(id, fn, submit = false) {
+    el(id).addEventListener(submit ? "submit" : "click", async (e) => {
+        e.preventDefault();
+        const target = el(id), buttons = target instanceof HTMLButtonElement ? [target] : Array.from(target.querySelectorAll("button"));
+        if (buttons.some(b => b.disabled))
+            return;
+        buttons.forEach(b => b.disabled = true);
+        try {
+            notice("");
+            await fn();
+        }
+        catch (err) {
+            notice(explain(err), true);
+        }
+        finally {
+            buttons.forEach(b => b.disabled = false);
+        }
+    });
+}
+function decode(s) {
+    const binary = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+    const data = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++)
+        data[i] = binary.charCodeAt(i);
+    return data.buffer;
+}
+function encode(ab) {
+    return btoa(Array.from(new Uint8Array(ab), n => String.fromCharCode(n)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function passkey(purpose, fields = {}) {
+    if (!window.PublicKeyCredential || !navigator.credentials)
+        throw new Error("このブラウザまたは接続ではパスキーを利用できない。");
+    const { id, options } = await auth(purpose + "_begin", fields);
+    const publicKey = { ...options, challenge: decode(options.challenge) };
+    for (const key of ["allowCredentials", "excludeCredentials"]) {
+        if (options[key])
+            publicKey[key] = options[key].map((x) => ({ ...x, id: decode(x.id) }));
+    }
+    let credential;
+    let response;
+    if (purpose === "register") {
+        publicKey.user = { ...options.user, id: decode(options.user.id) };
+        credential = await navigator.credentials.create({ publicKey });
+        if (!credential)
+            throw new Error("パスキーの登録が中断された。");
+        const r = credential.response;
+        response = { clientDataJSON: encode(r.clientDataJSON), attestationObject: encode(r.attestationObject) };
+    }
+    else {
+        credential = await navigator.credentials.get({ publicKey });
+        if (!credential)
+            throw new Error("パスキー認証が中断された。");
+        const r = credential.response;
+        response = { clientDataJSON: encode(r.clientDataJSON), authenticatorData: encode(r.authenticatorData),
+            signature: encode(r.signature), userHandle: r.userHandle ? encode(r.userHandle) : null };
+    }
+    await auth(purpose + "_finish", { id, credential: { id: credential.id, rawId: encode(credential.rawId), type: credential.type, response, clientExtensionResults: credential.getClientExtensionResults() } });
+}
+let initialized = false, authenticated = false, sudo = false, view = "dialogue";
+let events = [], stream = null, activityGeneration = 0;
+let historyMessages = [];
+const titles = { dialogue: "対話", activity: "実行イベント", admin: "構成管理", providers: "LLM接続" };
+let pendingCallback = "";
+if (location.hash.startsWith("#oauth=")) {
+    try {
+        pendingCallback = decodeURIComponent(location.hash.slice(7).replace(/\+/g, "%20"));
+    }
+    catch { }
+    history.replaceState(null, "", location.pathname);
+}
+function setView(next) {
+    view = next;
+    el("login-view").hidden = authenticated;
+    for (const k of Object.keys(titles))
+        el(k + "-view").hidden = !authenticated || k !== next;
+    el("page-title").textContent = authenticated ? titles[next] : "接続";
+    for (const button of document.querySelectorAll("[data-view]"))
+        button.classList.toggle("selected", button.dataset.view === next);
+}
+async function refreshSession() {
+    const wasAuthenticated = authenticated;
+    try {
+        const s = await request("/api/session");
+        initialized = s.initialized;
+        authenticated = s.authenticated;
+        sudo = s.sudo;
+        el("login-title").textContent = initialized ? "パスキーでログイン" : "Curatoriumを初期化";
+        el("login-description").textContent = initialized ? "登録済みのパスキーで接続する。" : "CLIに表示された初期化パスワードで最初のパスキーを登録する。";
+        el("init-label").hidden = initialized;
+        el("login-button").disabled = false;
+        el("login-button").textContent = initialized ? "パスキーでログイン" : "パスキーを登録";
+        el("retry").hidden = true;
+    }
+    catch (err) {
+        authenticated = false;
+        sudo = false;
+        el("login-title").textContent = "authサービスに接続できない";
+        el("login-description").textContent = explain(err);
+        el("login-button").disabled = true;
+        el("retry").hidden = false;
+    }
+    el("navigation").hidden = el("account-actions").hidden = !authenticated;
+    const state = authenticated ? (sudo ? "管理権限 有効" : "認証済み") : "未認証";
+    el("session-status").textContent = state;
+    el("auth-indicator").replaceChildren(node("span", "", "dot"), node("span", state));
+    el("sudo").textContent = sudo ? "管理権限を更新" : "管理権限を有効化";
+    setView(view);
+    if (authenticated && !wasAuthenticated) {
+        void refreshEvents();
+        if (pendingCallback) {
+            setView("providers");
+            el("callback-url").value = pendingCallback;
+            if (sudo) {
+                try {
+                    await finishCallback();
+                }
+                catch (err) {
+                    notice(explain(err), true);
+                }
+            }
+            else
+                notice("管理権限を有効化してから認証を完了する。");
+        }
+    }
+    else if (!authenticated) {
+        stream?.close();
+        stream = null;
+        activityGeneration++;
+        events = [];
+        renderEvents();
+        historyMessages = [];
+        el("messages").replaceChildren();
+    }
+}
+const labels = { message_sent: "メッセージを送信", message_received: "メッセージを受信", service_connected: "サービスに接続", connected: "サービスに接続", change_proposed: "構成変更を提案", change_approved: "構成変更を承認", change_rejected: "構成変更を拒否", activity: "タスクの進行" };
+function renderEvents() {
+    const ids = new Set(events.map(e => e.id));
+    const children = new Map();
+    for (const event of events) {
+        const parent = event.parent !== null && ids.has(event.parent) && event.parent < event.id ? event.parent : null;
+        if (!children.has(parent))
+            children.set(parent, []);
+        children.get(parent).push(event);
+    }
+    function make(e) {
+        const descendants = children.get(e.id);
+        const item = node(descendants?.length ? "details" : "div", "", "event");
+        item.dataset.eventId = String(e.id);
+        if (item instanceof HTMLDetailsElement)
+            item.open = true;
+        const row = node(descendants?.length ? "summary" : "div", "", "event-row");
+        const symbol = node("span", e.state === "error" ? "!" : e.state === "start" ? "○" : "✓", "event-symbol");
+        const body = node("span", "", "event-body");
+        body.append(node("span", e.title ?? labels[e.kind] ?? e.kind, "event-title"), node("span", [e.actor, e.related, new Date(e.at * 1000).toLocaleTimeString()].filter(Boolean).join(" · "), "event-meta"));
+        row.append(symbol, body);
+        item.append(row);
+        if (descendants?.length) {
+            const branch = node("div", "", "event-children");
+            descendants.forEach(d => branch.append(make(d)));
+            item.append(branch);
+        }
+        return item;
+    }
+    for (const target of [el("event-tree"), el("full-event-tree")]) {
+        const closed = new Set(Array.from(target.querySelectorAll("details:not([open])")).map(x => x.dataset.eventId));
+        target.replaceChildren();
+        const roots = children.get(null) ?? [];
+        if (!roots.length)
+            target.append(node("p", "実行イベントはまだない。", "empty"));
+        else
+            roots.slice().reverse().forEach(e => target.append(make(e)));
+        target.querySelectorAll("details").forEach(d => { if (closed.has(d.dataset.eventId))
+            d.open = false; });
+    }
+}
+async function refreshEvents() {
+    const generation = ++activityGeneration;
+    stream?.close();
+    stream = null;
+    let cursor = events.at(-1)?.id ?? 0;
+    let read = false;
+    try {
+        const data = await request("/api/events");
+        if (generation !== activityGeneration || !authenticated)
+            return;
+        events = data;
+        cursor = events.at(-1)?.id ?? 0;
+        renderEvents();
+        read = true;
+    }
+    catch (err) {
+        if (generation === activityGeneration)
+            el("stream-status").textContent = explain(err);
+    }
+    if (generation !== activityGeneration || !authenticated)
+        return;
+    const s = new EventSource("/api/events/stream?after=" + cursor);
+    stream = s;
+    s.onopen = () => { el("stream-status").textContent = "リアルタイム更新中"; };
+    s.onmessage = ev => {
+        const item = JSON.parse(ev.data);
+        if (!events.some(e => e.id === item.id)) {
+            events.push(item);
+            events = events.slice(-500);
+            renderEvents();
+        }
+    };
+    s.addEventListener("denied", e => {
+        s.close();
+        const result = JSON.parse(e.data);
+        el("stream-status").textContent = explain(result.error);
+    });
+    s.onerror = () => { el("stream-status").textContent = read ? "ストリームの再接続待ち" : "イベント取得権限・接続を確認"; };
+}
+function pushMessage(role, content) {
+    el("messages").querySelector(".empty-chat")?.remove();
+    const row = node("div", "", "message " + role);
+    row.append(node("span", role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー", "message-role"), node("div", content, "bubble"));
+    const m = el("messages");
+    m.append(row);
+    m.scrollTop = m.scrollHeight;
+}
+function pretty(data) { return JSON.stringify(data, null, 2); }
+function localTime(value) { return new Date(value * 1000).toLocaleString(); }
+function button(label, fn, cls = "secondary") {
+    const b = node("button", label, cls);
+    b.type = "button";
+    b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+            notice("");
+            await fn();
+        }
+        catch (err) {
+            notice(explain(err), true);
+        }
+        finally {
+            b.disabled = false;
+        }
+    });
+    return b;
+}
+async function refreshAdmin() {
+    const [s, proposals] = await Promise.all([admin("status"), admin("proposals")]);
+    const c = el("containers");
+    c.replaceChildren();
+    for (const [name, d] of Object.entries(s.containers)) {
+        const row = node("div", "", "container-row");
+        const main = node("div");
+        main.append(node("strong", name), node("p", d.kind + " · " + (d.network ? "外部接続あり" : "隔離")));
+        row.append(main, node("span", typeof s.runtime[name] === "string" ? s.runtime[name] : pretty(s.runtime[name] ?? d.running ?? "不明"), "badge"));
+        c.append(row);
+        row.append(button("定義", async () => { const x = await admin("definition", { name }); const detail = el("proposal-detail"); detail.hidden = false; detail.replaceChildren(node("h3", name), node("pre", pretty(x))); }, "quiet"));
+    }
+    el("configuration").replaceChildren(node("pre", pretty({ epoch: s.epoch, privileges: s.privileges, access: s.access, messages: s.messages, scheduler: s.scheduler })));
+    const p = el("proposals-list");
+    p.replaceChildren();
+    if (!proposals.length)
+        p.append(node("p", "提案はまだない。", "empty"));
+    for (const item of proposals) {
+        const row = node("div", "", "proposal-row");
+        row.append(node("div", item.actor + " · " + localTime(item.created)), node("span", item.status, "badge"), button("詳細", () => showProposal(item.id)));
+        p.append(row);
+    }
+}
+async function showProposal(id) {
+    const p = await admin("proposal", { id });
+    if (!p)
+        throw new Error("提案が見つからない。");
+    const detail = el("proposal-detail");
+    detail.hidden = false;
+    detail.replaceChildren(node("h3", "提案 " + id), node("pre", pretty(p.change)), node("p", "状態: " + p.status));
+    if (p.review)
+        detail.append(node("h4", "AIアドバイザリ"), node("pre", p.review));
+    if (p.status === "pending") {
+        const row = node("div", "", "action-row");
+        row.append(button("レビューを生成", async () => { await admin("review", { id }); await showProposal(id); }));
+        if (p.review)
+            row.append(button("承認", async () => {
+                if (!confirm("表示されている変更とレビューを確認して承認するか。"))
+                    return;
+                const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.review))), b => b.toString(16).padStart(2, "0")).join("");
+                await admin("decide", { id, approve: true, review_digest: digest });
+                await refreshAdmin();
+                await showProposal(id);
+            }, "primary"));
+        row.append(button("拒否", async () => { if (confirm("提案を拒否するか。")) {
+            await admin("decide", { id, approve: false });
+            await refreshAdmin();
+            await showProposal(id);
+        } }));
+        detail.append(row);
+    }
+}
+async function refreshProviders() {
+    const [s, credential] = await Promise.all([admin("provider_status"), admin("credential_status")]);
+    el("chatgpt-state").textContent = s.chatgpt.connected ? "接続済み" : "未接続";
+    el("go-state").textContent = s["opencode-go"].connected ? "接続済み" : "未接続";
+    el("active-model").textContent = s.active ? s.active.provider + " / " + s.active.model : credential.configured ? "APIトークン / " + credential.model : "未選択";
+    if (s.active)
+        el("provider-select").value = s.active.provider;
+}
+async function switchView(next) {
+    setView(next);
+    if (next === "admin")
+        await refreshAdmin();
+    if (next === "providers")
+        await refreshProviders();
+}
+for (const n of document.querySelectorAll("[data-view]"))
+    n.addEventListener("click", () => { notice(""); void switchView(n.dataset.view).catch(e => notice(explain(e), true)); });
+action("retry", refreshSession);
+action("login-form", async () => {
+    try {
+        await passkey(initialized ? "login" : "register", { password: value("initial-password") });
+    }
+    finally {
+        el("initial-password").value = "";
+    }
+    await refreshSession();
+}, true);
+action("sudo", async () => { await passkey("sudo"); await refreshSession(); notice("管理権限は10分間有効である。"); });
+action("add-passkey", async () => { if (!sudo) {
+    await passkey("sudo");
+    await refreshSession();
+} await passkey("register"); notice("パスキーを追加した。"); });
+action("logout", async () => { await auth("logout"); pendingCallback = ""; el("callback-url").value = ""; await refreshSession(); });
+action("refresh-events", refreshEvents);
+action("refresh-all-events", refreshEvents);
+action("chat-form", async () => {
+    const input = el("chat-input"), content = input.value.trim();
+    if (!content)
+        return;
+    input.value = "";
+    pushMessage("user", content);
+    try {
+        let previous = historyMessages.slice(-20);
+        while (new TextEncoder().encode(previous.map(x => x.content).join("")).length > 64000)
+            previous.shift();
+        const answer = await request("/api/chat", { text: content, history: previous });
+        if (!authenticated)
+            return;
+        pushMessage("assistant", answer);
+        historyMessages.push({ role: "user", content }, { role: "assistant", content: answer });
+        historyMessages = historyMessages.slice(-20);
+    }
+    catch (err) {
+        pushMessage("error", explain(err));
+    }
+}, true);
+action("refresh-admin", refreshAdmin);
+action("proposal-form", async () => { const id = await admin("propose", { change: JSON.parse(value("proposal-json")) }); await refreshAdmin(); await showProposal(id); }, true);
+action("show-audit", async () => { const a = el("audit-log"); a.hidden = false; a.textContent = pretty(await admin("audit")); });
+action("refresh-providers", refreshProviders);
+action("oauth-start", async () => {
+    const { url } = await admin("oauth_begin");
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.hostname !== "auth.openai.com")
+        throw new Error("認証URLが不正である。");
+    const link = el("oauth-link");
+    link.href = url;
+    link.hidden = false;
+    notice("認証ページを開き、認証後に戻る。届かない場合はコールバックURLを貼り付ける。");
+});
+async function finishCallback() {
+    const input = el("callback-url");
+    const callback = input.value.trim();
+    await admin("oauth_finish", { callback });
+    input.value = "";
+    pendingCallback = "";
+    el("oauth-link").hidden = true;
+    await refreshProviders();
+    notice("ChatGPTの認証を登録した。");
+}
+action("callback-form", finishCallback, true);
+action("go-form", async () => { const key = el("go-key"); try {
+    await admin("go_connect", { key: key.value });
+}
+finally {
+    key.value = "";
+} await refreshProviders(); notice("OpenCode Goの接続を登録した。"); }, true);
+for (const b of document.querySelectorAll("[data-disconnect]"))
+    b.addEventListener("click", async () => {
+        if (!confirm("登録された認証情報を削除するか。"))
+            return;
+        b.disabled = true;
+        try {
+            await admin("provider_disconnect", { provider: b.dataset.disconnect });
+            await refreshProviders();
+            notice("接続を解除した。");
+        }
+        catch (err) {
+            notice(explain(err), true);
+        }
+        finally {
+            b.disabled = false;
+        }
+    });
+function clearModels() { el("model-select").replaceChildren(new Option("モデルを取得する", "")); }
+el("provider-select").addEventListener("change", clearModels);
+action("load-models", async () => { const models = await admin("provider_models", { provider: value("provider-select") }); clearModels(); for (const m of models)
+    el("model-select").append(new Option(m.name + " (" + m.id + ")", m.id)); });
+action("model-form", async () => { await admin("provider_select", { provider: value("provider-select"), model: value("model-select") }); await refreshProviders(); notice("利用モデルを設定した。"); }, true);
+action("api-form", async () => { const token = el("api-token"); try {
+    await admin("credential_set", { endpoint: value("api-endpoint"), model: value("api-model"), token: token.value });
+}
+finally {
+    token.value = "";
+} await refreshProviders(); notice("APIトークンを登録した。"); }, true);
+void refreshSession();
+setInterval(() => { if (authenticated)
+    void refreshSession(); }, 30000);

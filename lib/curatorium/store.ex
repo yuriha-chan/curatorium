@@ -21,10 +21,18 @@ defmodule Curatorium.Store do
       id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS message_target ON messages(target, id);
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
+      kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT
+    );
+    CREATE INDEX IF NOT EXISTS events_actor ON events(actor,id);
     CREATE TABLE IF NOT EXISTS shared_files (name TEXT PRIMARY KEY, contents TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK(id=1), last_at INTEGER NOT NULL, nonce TEXT, epoch INTEGER);
     INSERT OR IGNORE INTO schedule VALUES(1, 0, NULL, NULL);
     """)
+    unless Enum.any?(query(db, "PRAGMA table_info(messages)"), fn row -> Enum.at(row, 1) == "event_id" end) do
+      :ok = S.execute(db, "ALTER TABLE messages ADD COLUMN event_id INTEGER")
+    end
     db
   end
 
@@ -57,6 +65,26 @@ defmodule Curatorium.Store do
         :ok = S.execute(db, "ROLLBACK")
         reraise error, __STACKTRACE__
     end
+  end
+
+  def event(db, actor, kind, title, state, parent, related) do
+    query(db, "INSERT INTO events(at,actor,kind,title,state,parent,related) VALUES(?,?,?,?,?,?,?)",
+      [System.system_time(:second), actor, kind, title, state, parent, related])
+    [[id]] = query(db, "SELECT last_insert_rowid()")
+    query(db, "DELETE FROM events WHERE id <= ?", [id - 10_000])
+    id
+  end
+
+  def events(db, cursor) do
+    rows = if cursor == nil do
+      query(db, "SELECT id,at,actor,kind,title,state,parent,related FROM events ORDER BY id DESC LIMIT 200") |> Enum.reverse()
+    else
+      query(db, "SELECT id,at,actor,kind,title,state,parent,related FROM events WHERE id>? ORDER BY id LIMIT 200", [cursor])
+    end
+    Enum.map(rows, fn [id, at, actor, kind, title, state, parent, related] ->
+      %{"id" => id, "at" => at, "actor" => actor, "kind" => kind, "title" => title,
+        "state" => state, "parent" => parent, "related" => related}
+    end)
   end
 
   def audit(db, actor, event, detail) do

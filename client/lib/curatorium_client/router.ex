@@ -1,0 +1,170 @@
+defmodule CuratoriumClient.Router do
+  import Plug.Conn
+  alias CuratoriumClient.IPC
+
+  @session "__Host-curatorium-session"
+  @sudo "__Host-curatorium-sudo"
+  @auth %{
+    "status" => [], "logout" => [], "register_begin" => ["password"],
+    "register_finish" => ["id", "credential"], "login_begin" => [],
+    "login_finish" => ["id", "credential"], "sudo_begin" => [], "sudo_finish" => ["id", "credential"]
+  }
+  @admin %{
+    "status" => [], "proposals" => [], "audit" => [], "definition" => ["name"], "proposal" => ["id"],
+    "propose" => ["change"], "review" => ["id"], "decide" => ["id", "approve", "review_digest"],
+    "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
+    "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
+    "go_connect" => ["key"], "credential_set" => ["endpoint", "model", "token"],
+    "credential_status" => [], "credential_delete" => [], "credential_check" => []
+  }
+
+  def init(opts), do: opts
+
+  def call(conn, _opts) do
+    conn = conn
+      |> put_resp_header("cache-control", "no-store")
+      |> put_resp_header("referrer-policy", "no-referrer")
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("x-frame-options", "DENY")
+      |> put_resp_header("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+      |> fetch_cookies()
+    route(conn)
+  end
+
+  defp route(%{method: "GET", request_path: path} = conn) when path in ["/", "/app.js", "/style.css"] do
+    {file, type} = case path do
+      "/" -> {"index.html", "text/html; charset=utf-8"}
+      "/app.js" -> {"app.js", "text/javascript; charset=utf-8"}
+      "/style.css" -> {"style.css", "text/css; charset=utf-8"}
+    end
+    conn |> put_resp_content_type(type) |> send_file(200, Path.join(static_dir(), file))
+  end
+
+  defp route(%{method: "GET", request_path: "/api/session"} = conn) do
+    json(conn, IPC.request(:auth, auth_fields(conn, %{"op" => "status"})))
+  end
+
+  defp route(%{method: "GET", request_path: "/api/events"} = conn) do
+    json(conn, IPC.request(:dialogue, auth_fields(conn, %{"op" => "events_read"})))
+  end
+
+  defp route(%{method: "GET", request_path: "/api/events/stream"} = conn) do
+    conn = fetch_query_params(conn)
+    cursor = List.first(get_req_header(conn, "last-event-id")) || conn.query_params["after"] || "0"
+    case Integer.parse(cursor) do
+      {id, ""} when id >= 0 and id <= 9_223_372_036_854_775_807 ->
+        request = auth_fields(conn, %{"op" => "events_stream", "after" => id})
+        case IPC.request(:dialogue, request) do
+          %{"ok" => rows} when is_list(rows) ->
+            conn = conn |> put_resp_content_type("text/event-stream") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
+            stream(conn, request, rows, System.monotonic_time(:millisecond) + 30_000)
+          error -> json(conn, error)
+        end
+      _ -> json(conn, %{"error" => "invalid_cursor"})
+    end
+  end
+
+  defp route(%{method: "POST", request_path: path} = conn)
+       when path in ["/api/auth", "/api/admin", "/api/chat"] do
+    origin = Application.fetch_env!(:curatorium_client, :origin)
+    with [^origin] <- get_req_header(conn, "origin"),
+         [content_type] <- get_req_header(conn, "content-type"),
+         true <- content_type == "application/json" or String.starts_with?(content_type, "application/json;"),
+         {:ok, body, conn} <- read_body(conn, length: 1_048_576, read_length: 64_000, read_timeout: 10_000),
+         {:ok, payload} when is_map(payload) <- Jason.decode(body) do
+      post(conn, path, payload)
+    else
+      _ -> json(conn, %{"error" => "invalid_origin_or_request"})
+    end
+  end
+
+  defp route(conn), do: send_resp(conn, 404, "Not found")
+
+  defp post(conn, "/api/auth", %{"op" => op} = payload) do
+    case Map.fetch(@auth, op) do
+      {:ok, keys} ->
+        response = IPC.request(:auth, auth_fields(conn, Map.take(payload, ["op" | keys])))
+        auth_response(conn, op, response)
+      :error -> json(conn, %{"error" => "unknown_operation"})
+    end
+  end
+
+  defp post(conn, "/api/admin", %{"op" => op} = payload) do
+    case Map.fetch(@admin, op) do
+      {:ok, keys} -> json(conn, IPC.request(:root, auth_fields(conn, Map.take(payload, ["op" | keys]))))
+      :error -> json(conn, %{"error" => "unknown_operation"})
+    end
+  end
+
+  defp post(conn, "/api/chat", payload) do
+    request = auth_fields(conn, Map.take(payload, ["text", "history"]) |> Map.put("op", "chat"))
+    json(conn, IPC.request(:dialogue, request))
+  end
+
+  defp post(conn, _, _), do: json(conn, %{"error" => "invalid_request"})
+
+  defp auth_fields(conn, payload),
+    do: Map.merge(payload, %{"session" => conn.req_cookies[@session], "sudo" => conn.req_cookies[@sudo]})
+
+  defp auth_response(conn, "logout", %{"ok" => true}) do
+    conn |> clear_cookie(@session) |> clear_cookie(@sudo) |> json(%{"ok" => true})
+  end
+
+  defp auth_response(conn, _op, %{"ok" => %{"session" => session}}) when is_binary(session) do
+    conn |> cookie(@session, session, 43_200) |> clear_cookie(@sudo) |> json(%{"ok" => %{"authenticated" => true}})
+  end
+
+  defp auth_response(conn, _op, %{"ok" => %{"sudo_token" => token, "expires_in" => seconds}})
+       when is_binary(token) and is_integer(seconds) do
+    conn |> cookie(@sudo, token, seconds) |> json(%{"ok" => %{"sudo" => true, "expires_in" => seconds}})
+  end
+
+  defp auth_response(conn, _, response), do: json(conn, response)
+
+  defp cookie(conn, name, value, age),
+    do: put_resp_cookie(conn, name, value, secure: true, http_only: true, same_site: "Strict", path: "/", max_age: age)
+
+  defp clear_cookie(conn, name),
+    do: delete_resp_cookie(conn, name, secure: true, http_only: true, same_site: "Strict", path: "/")
+
+  defp stream(conn, request, rows, deadline) do
+    last = Enum.reduce_while(rows, {:ok, conn, request["after"]}, fn row, {:ok, c, _} ->
+      case chunk(c, ["id: ", Integer.to_string(row["id"]), "\ndata: ", Jason.encode!(row), "\n\n"]) do
+        {:ok, c} -> {:cont, {:ok, c, row["id"]}}
+        {:error, _} -> {:halt, {:closed, c}}
+      end
+    end)
+    case last do
+      {:closed, c} -> c
+      {:ok, c, cursor} ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          c
+        else
+          case chunk(c, ": keepalive\n\n") do
+            {:error, _} -> c
+            {:ok, c} ->
+              Process.sleep(1000)
+              next = Map.put(request, "after", cursor)
+              case IPC.request(:dialogue, next) do
+                %{"ok" => more} when is_list(more) -> stream(c, next, more, deadline)
+                error ->
+                  chunk(c, ["event: denied\ndata: ", Jason.encode!(error), "\n\n"])
+                  c
+              end
+          end
+        end
+    end
+  end
+
+  defp json(conn, response) do
+    status = cond do
+      response["error"] in ["session_required", "sudo_required", "events_denied"] -> 403
+      response["error"] == "container_unavailable" -> 503
+      Map.has_key?(response, "error") -> 400
+      true -> 200
+    end
+    conn |> put_resp_content_type("application/json") |> send_resp(status, Jason.encode!(response))
+  end
+
+  defp static_dir, do: Application.app_dir(:curatorium_client, "priv/static")
+end

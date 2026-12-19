@@ -75,9 +75,9 @@ defmodule Curatorium.Core do
   def handle_info(:reconcile, s), do: {:noreply, %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}}
   def handle_info({:DOWN, ref, :process, _pid, _reason}, s), do: {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
 
-  defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body}) do
+  defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body} = request) do
     if [name, target] in s.cfg["messages"] and Policy.active?(s.cfg, target) do
-      {enqueue(s, name, target, body), s}
+      {Store.transaction(s.db, fn -> enqueue(s, name, target, body, own_parent(s, name, request["parent"])) end), s}
     else
       {err("message_denied"), s}
     end
@@ -85,14 +85,34 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "receive"}) do
     result = Store.transaction(s.db, fn ->
-      case Store.query(s.db, "SELECT id,sender,body FROM messages WHERE target=? ORDER BY id LIMIT 1", [name]) do
+      case Store.query(s.db, "SELECT id,sender,body,event_id FROM messages WHERE target=? ORDER BY id LIMIT 1", [name]) do
         [] -> ok(nil)
-        [[id, sender, body]] ->
+        [[id, sender, body, event_id]] ->
           Store.query(s.db, "DELETE FROM messages WHERE id=?", [id])
-          ok(%{"id" => id, "from" => sender, "body" => Jason.decode!(body)})
+          received = Store.event(s.db, name, "message_received", nil, "done", event_id, sender)
+          ok(%{"id" => id, "from" => sender, "body" => Jason.decode!(body), "event_id" => received})
       end
     end)
     {result, s}
+  end
+
+  defp rpc(s, name, %{"op" => "activity", "title" => title, "state" => state} = request)
+      when is_binary(title) and byte_size(title) in 1..512 and state in ["start", "progress", "done", "error"] do
+    parent = own_parent(s, name, request["parent"])
+    [[count]] = Store.query(s.db, "SELECT count(*) FROM events WHERE actor=? AND at>=?", [name, now() - 60])
+    if count < 120 and (request["parent"] == nil or parent != nil) do
+      {ok(Store.event(s.db, name, "activity", title, state, parent, nil)), s}
+    else
+      {err("activity_limit_or_invalid_parent"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "events_read"}) do
+    if Policy.privileged?(s.cfg, name, "events:read"), do: {ok(Store.events(s.db, nil)), s}, else: {err("events_denied"), s}
+  end
+
+  defp rpc(s, name, %{"op" => "events_stream", "after" => cursor}) when is_integer(cursor) and cursor >= 0 and cursor <= 9_223_372_036_854_775_807 do
+    if Policy.privileged?(s.cfg, name, "events:stream"), do: {ok(Store.events(s.db, cursor)), s}, else: {err("events_denied"), s}
   end
 
   defp rpc(s, name, %{"op" => "shared_list"}) do
@@ -143,6 +163,7 @@ defmodule Curatorium.Core do
         Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created) VALUES(?,?,?,?,'pending',?)",
           [id, s.epoch, name, Jason.encode!(change), now()])
         Store.audit(s.db, name, "proposed", %{"id" => id, "action" => action})
+        Store.event(s.db, name, "change_proposed", nil, "done", nil, action)
       end)
       {ok(id), s}
     else
@@ -220,7 +241,7 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "schedule_decision", "nonce" => nonce, "delivery" => delivery}) when is_binary(nonce) do
+  defp rpc(s, name, %{"op" => "schedule_decision", "nonce" => nonce, "delivery" => delivery} = request) when is_binary(nonce) do
     settings = s.cfg["scheduler"]
     case Store.query(s.db, "SELECT nonce,epoch FROM schedule WHERE id=1") do
       [[^nonce, epoch]] when epoch == s.epoch ->
@@ -230,7 +251,7 @@ defmodule Curatorium.Core do
               nil -> ok()
               %{"to" => target, "body" => body} ->
                 if target in settings["targets"] and Policy.active?(s.cfg, target),
-                  do: enqueue(s, "$scheduler", target, body), else: err("scheduler_target_denied")
+                  do: enqueue(s, "$scheduler", target, body, own_parent(s, name, request["parent"])), else: err("scheduler_target_denied")
               _ -> err("invalid_delivery")
             end
             Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
@@ -263,6 +284,7 @@ defmodule Curatorium.Core do
     Store.transaction(s.db, fn ->
       Store.query(s.db, "UPDATE proposals SET status='rejected',decided=? WHERE id=?", [now(), p["id"]])
       Store.audit(s.db, name, "rejected", %{"id" => p["id"]})
+      Store.event(s.db, name, "change_rejected", nil, "done", nil, p["change"]["action"])
     end)
     {ok(), s}
   end
@@ -290,6 +312,7 @@ defmodule Curatorium.Core do
           _ -> :ok
         end
         Store.audit(s.db, name, "approved", %{"id" => p["id"], "epoch" => epoch})
+        Store.event(s.db, name, "change_approved", nil, "done", nil, p["change"]["action"])
       end)
       s = close_streams(s)
       send(self(), :reconcile)
@@ -299,11 +322,20 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp enqueue(s, sender, target, body) do
+  defp own_parent(s, name, id) when is_integer(id) and id > 0 and id <= 9_223_372_036_854_775_807 do
+    case Store.query(s.db, "SELECT id FROM events WHERE id=? AND actor=?", [id, name]) do
+      [[^id]] -> id
+      _ -> nil
+    end
+  end
+  defp own_parent(_, _, _), do: nil
+
+  defp enqueue(s, sender, target, body, parent \\ nil) do
     encoded = Jason.encode!(body)
     [[count]] = Store.query(s.db, "SELECT count(*) FROM messages WHERE target=?", [target])
     if byte_size(encoded) <= 32_768 and count < 128 do
-      Store.query(s.db, "INSERT INTO messages(sender,target,body) VALUES(?,?,?)", [sender, target, encoded])
+      event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
+      Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id) VALUES(?,?,?,?)", [sender, target, encoded, event_id])
       ok()
     else
       err("message_limit")
@@ -335,7 +367,7 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp stream(s, name, %{"op" => "connect", "to" => target}, sock) do
+  defp stream(s, name, %{"op" => "connect", "to" => target} = request, sock) do
     cond do
       not ([name, target] in s.cfg["access"]) or not Policy.active?(s.cfg, target) ->
         reject_socket(s, sock, "service_denied")
@@ -347,7 +379,11 @@ defmodule Curatorium.Core do
           [{peer, _} | rest] ->
             s = %{s | offers: Map.put(s.offers, target, rest)}
             case Relay.start(sock, peer, name) do
-              {:ok, pid} -> %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
+              {:ok, pid} ->
+                if Map.get(s.cfg["containers"][target]["manifest"], "trace_connections", true) do
+                  Store.event(s.db, name, "service_connected", nil, "done", own_parent(s, name, request["parent"]), target)
+                end
+                %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
               _ -> s
             end
         end

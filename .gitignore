@@ -5,3 +5,7 @@
 *.ez
 __pycache__/
 *.pyc
+
+/client/_build/
+/client/deps/
+/client/frontend/node_modules/

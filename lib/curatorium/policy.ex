@@ -1,6 +1,6 @@
 defmodule Curatorium.Policy do
   @actions ~w(define state privilege access message_access scheduler)
-  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect)
+  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect events:read events:stream)
   def privileges, do: @privileges
   def actions, do: @actions
   def name?(name), do: is_binary(name) and Regex.match?(~r/\A[a-z][a-z0-9-]{0,23}\z/, name)
@@ -11,7 +11,7 @@ defmodule Curatorium.Policy do
   def privileged?(cfg, name, privilege), do: privilege in Map.get(cfg["privileges"], name, [])
 
   def manifest?(m) when is_map(m) do
-    Map.keys(m) |> Enum.sort() ==
+    Map.keys(Map.delete(m, "trace_connections")) |> Enum.sort() ==
       Enum.sort(~w(name kind image command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
@@ -22,9 +22,10 @@ defmodule Curatorium.Policy do
         filename?(k) and is_binary(v)
       end) and is_binary(m["security"]) and byte_size(m["security"]) in 1..24000 and
       is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
-      is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user"] and
+      is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
-      (m["endpoint"] != "user" or m["name"] == "dialogue") and
+      (m["endpoint"] != "user" or (m["name"] == "dialogue" and m["kind"] == "task")) and
+      (m["endpoint"] != "auth" or (m["name"] == "auth" and m["kind"] == "service" and not m["shared"] and not m["network"])) and
       byte_size(Jason.encode!(m)) <= 100_000
   end
   def manifest?(_), do: false
@@ -54,7 +55,7 @@ defmodule Curatorium.Policy do
   end
   def apply_change(cfg, %{"action" => "privilege", "name" => n, "privileges" => p} = c) when map_size(c) == 3 do
     if cfg["containers"][n] && is_list(p) && Enum.all?(p, &(&1 in @privileges)) &&
-       (n == "root" or Enum.all?(p, &String.starts_with?(&1, "propose:"))) do
+       (n == "root" or Enum.all?(p, &(String.starts_with?(&1, "propose:") or &1 in ["events:read", "events:stream"]))) do
       {:ok, put_in(cfg, ["privileges", n], Enum.uniq(p))}
     else
       {:error, "invalid_privileges"}

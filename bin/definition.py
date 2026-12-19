@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--security", required=True, type=Path)
     parser.add_argument("--network", action="store_true")
     parser.add_argument("--shared", action="store_true")
-    parser.add_argument("--endpoint", choices=("admin", "user"))
+    parser.add_argument("--endpoint", choices=("admin", "user", "auth"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("command", nargs="+")
     args = parser.parse_args()

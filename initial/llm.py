@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from sdk import serve
 from network import public_http
 from quota import consume
+import providers
 
 CREDENTIAL = Path("/data/credential.json")
 
@@ -19,6 +20,34 @@ def read_credential():
 
 def handle(source, request):
     op = request.get("op")
+    if op in ("provider_status", "provider_models", "provider_select", "provider_disconnect", "go_connect", "oauth_begin", "oauth_finish"):
+        if source != "root":
+            return {"error": "denied"}
+        if op == "provider_status":
+            return {"ok": providers.status()}
+        if op == "provider_models":
+            return {"ok": providers.models(request.get("provider"))}
+        if op == "provider_select":
+            providers.select(request.get("provider"), request.get("model"))
+            return {"ok": True}
+        if op == "oauth_begin":
+            return {"ok": providers.start_chatgpt(request.get("owner"))}
+        if op == "oauth_finish":
+            return {"ok": providers.finish_chatgpt(request.get("owner"), request.get("callback"))}
+        if op == "go_connect":
+            return {"ok": providers.go_connect(request.get("key"))}
+        provider = request.get("provider")
+        if provider == "chatgpt":
+            value = providers.disconnect_chatgpt()
+        elif provider == "opencode-go":
+            (Path("/data") / "opencode-go.json").unlink(missing_ok=True)
+            value = {"disconnected": True}
+        else:
+            return {"error": "unknown_provider"}
+        active = providers.read_file("active-provider.json")
+        if active and active["provider"] == provider:
+            (Path("/data") / "active-provider.json").unlink(missing_ok=True)
+        return {"ok": value}
     if op in ("credential_set", "credential_delete", "credential_status", "credential_check"):
         if source != "root":
             return {"error": "denied"}
@@ -48,11 +77,13 @@ def handle(source, request):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, CREDENTIAL)
+        (providers.DATA / "active-provider.json").unlink(missing_ok=True)
         return {"ok": True}
     if op != "complete":
         return {"error": "unknown_operation"}
+    active = providers.read_file("active-provider.json")
     credential = read_credential()
-    if not credential:
+    if not credential and not active:
         return {"error": "credential_not_configured"}
     messages = request.get("messages")
     if not isinstance(messages, list) or not messages or len(messages) > 32:
@@ -60,11 +91,17 @@ def handle(source, request):
     for message in messages:
         if not isinstance(message, dict) or set(message) != {"role", "content"} or message["role"] not in ("system", "user", "assistant") or not isinstance(message["content"], str):
             return {"error": "invalid_messages"}
-    body = json.dumps({"model": credential["model"], "messages": messages, "max_tokens": 2048}).encode()
+    body = json.dumps({"messages": messages}).encode()
     if len(body) > 500_000:
         return {"error": "input_limit"}
     if not consume("source:" + source, [("llm-credential", 6)]):
         return {"error": "rate_limited"}
+    if active:
+        text = providers.infer(active["provider"], active["model"], source, messages)
+        if not isinstance(text, str) or len(text.encode()) > 24_000:
+            return {"error": "invalid_completion"}
+        return {"ok": text}
+    body = json.dumps({"model": credential["model"], "messages": messages, "max_tokens": 2048}).encode()
     status, _, raw = public_http("POST", credential["endpoint"], body,
                                 {"Authorization": "Bearer " + credential["token"], "Content-Type": "application/json"})
     if not 200 <= status < 300:

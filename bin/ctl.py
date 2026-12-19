@@ -39,15 +39,21 @@ def main():
     args = parser.parse_args()
     admin = args.run / "admin/admin.sock"
     op = args.command
+    session = getpass.getpass("Session token: ")
+    sudo = getpass.getpass("Sudo JWT (for administration): ") if op != "chat" else None
+
+    def authorized(path, data):
+        return call(path, {**data, "session": session, "sudo": sudo})
+
     if op == "chat":
-        response = call(args.run / "user/user.sock", {"text": args.text})
+        response = authorized(args.run / "user/user.sock", {"op": "chat", "text": args.text})
     elif op == "credential-set":
         token = getpass.getpass("Provider token: ")
-        response = call(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
+        response = authorized(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
     elif op == "propose":
-        response = call(admin, {"op": "propose", "change": json.loads(args.file.read_text())})
+        response = authorized(admin, {"op": "propose", "change": json.loads(args.file.read_text())})
     elif op in ("approve", "reject"):
-        proposal = result(call(admin, {"op": "proposal", "id": args.id}))
+        proposal = result(authorized(admin, {"op": "proposal", "id": args.id}))
         if not proposal or proposal["status"] != "pending":
             raise SystemExit("proposal is not pending")
         print(json.dumps(proposal, ensure_ascii=False, indent=2))
@@ -55,14 +61,14 @@ def main():
             raise SystemExit("cancelled")
         review = proposal["review"]
         digest = hashlib.sha256(review.encode()).hexdigest() if isinstance(review, str) else None
-        response = call(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest})
+        response = authorized(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest})
     else:
         request = {"op": op.replace("-", "_")}
         if hasattr(args, "id"):
             request["id"] = args.id
         if hasattr(args, "name"):
             request["name"] = args.name
-        response = call(admin, request)
+        response = authorized(admin, request)
     print(json.dumps(response, ensure_ascii=False, indent=2))
     return 1 if "error" in response else 0
 

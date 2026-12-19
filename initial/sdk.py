@@ -2,6 +2,7 @@ import json
 import os
 import socket
 import time
+import threading
 from contextlib import contextmanager
 
 SOCKET = os.environ.get("CURATORIUM_SOCKET", "/curatorium/ipc/s")
@@ -49,10 +50,10 @@ def result(response):
     return response["ok"]
 
 
-def service(target, request):
+def service(target, request, parent=None):
     for _ in range(5):
         with socket_to() as (sock, reader):
-            write(sock, {"op": "connect", "to": target})
+            write(sock, {"op": "connect", "to": target, "parent": parent})
             reply = read(reader)
             if reply.get("error") == "service_unavailable":
                 time.sleep(0.5)
@@ -80,26 +81,43 @@ def serve(handler):
             time.sleep(0.5)
 
 
+def authenticate(request, sudo=False):
+    identity = result(service("auth", {"op": "verify", "session": request.get("session"), "sudo": request.get("sudo")}))
+    if not identity.get("authenticated") or (sudo and not identity.get("sudo")):
+        raise RuntimeError("sudo_required" if sudo else "session_required")
+    return identity
+
+
 def endpoint(name, handler):
     path = "/curatorium/endpoint/" + name
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    slots = threading.BoundedSemaphore(8)
+
+    def process(client):
+        try:
+            with client:
+                client.settimeout(150)
+                try:
+                    with client.makefile("rb") as reader:
+                        write(client, handler(read(reader)))
+                except Exception:
+                    try:
+                        write(client, {"error": "request_failed"})
+                    except OSError:
+                        pass
+        finally:
+            slots.release()
+
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(path)
         os.chmod(path, 0o600)
         listener.listen(8)
         while True:
             client, _ = listener.accept()
-            with client:
-                client.settimeout(150)
-                try:
-                    with client.makefile("rb") as reader:
-                        request = read(reader)
-                        write(client, handler(request))
-                except (OSError, ValueError, RuntimeError):
-                    try:
-                        write(client, {"error": "request_failed"})
-                    except OSError:
-                        pass
+            if not slots.acquire(blocking=False):
+                client.close()
+                continue
+            threading.Thread(target=process, args=(client,), daemon=True).start()

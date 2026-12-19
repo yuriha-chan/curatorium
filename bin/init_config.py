@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -11,8 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True, help="locally installed, administrator-reviewed Python runtime image")
+    parser.add_argument("--origin", default="https://localhost:8443", help="exact external HTTPS application origin")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    origin = urlsplit(args.origin)
+    if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
+        raise SystemExit("origin must be an exact HTTPS origin without a path")
     image = subprocess.check_output(["podman", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
     if not image.startswith("sha256:"):
         image = "sha256:" + image
@@ -24,7 +29,8 @@ def main():
         ("dialogue", "task", "dialogue.py", ["sdk.py"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py", "quota.py"], True, None),
-        ("llm", "service", "llm.py", ["sdk.py", "network.py", "quota.py"], True, None),
+        ("llm", "service", "llm.py", ["sdk.py", "network.py", "quota.py", "providers.py"], True, None),
+        ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
     ]:
         manifests.append({
             "name": name, "kind": kind, "image": image, "command": ["python3", "/curatorium/code/" + script],
@@ -32,8 +38,13 @@ def main():
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
             "network": network, "shared": False, "endpoint": endpoint
         })
+    for manifest in manifests:
+        if manifest["name"] == "auth":
+            manifest["trace_connections"] = False
+            manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
-               for source, target in [("root", "llm"), ("dialogue", "llm")]]
+               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth")]]
+    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream"]})
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as file:

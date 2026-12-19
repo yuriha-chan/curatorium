@@ -12,51 +12,50 @@
 
 ```sh
 systemctl --user start podman.socket
-podman pull docker.io/library/python:3-slim
+podman build -t curatorium-runtime -f initial/Containerfile initial
 mix local.hex --force
 mix local.rebar --force
 mix deps.get
 mix compile
 umask 077
 mkdir -p data
-python3 bin/init_config.py --image docker.io/library/python:3-slim --output data/bootstrap.json
+python3 bin/init_config.py --image curatorium-runtime --origin https://localhost:8443 --output data/bootstrap.json
 bin/curatorium
 ```
 
 タグは初期設定作成時に完全なローカルイメージIDへ解決される。イメージの内容と依存関係が監査済みであることは管理者の責務である。フレームワークはコンテナの作成前にローカルIDを検査する。既存のSQLite構成が存在する場合、bootstrap.jsonは構成を上書きしない。
 
-別端末、同一ホストアカウントで管理する。
+初回起動時にはauthサービスが初期化パスワードを生成し、起動CLIに表示する。別端末で固定フレームワークから独立したWebクライアントを起動する。ブラウザが信頼するTLS証明書（指定ホスト名に対する証明書と秘密鍵）を用意する。開発時はローカルCAで発行し、利用端末の信頼ストアに登録してもよい。
 
 ```sh
-python3 bin/ctl.py status
-python3 bin/ctl.py credential-set --endpoint https://api.openai.com/v1/chat/completions --model YOUR_MODEL
-python3 bin/ctl.py credential-status
-python3 bin/ctl.py credential-check
-python3 bin/ctl.py chat 'こんにちは'
+cd client
+mix deps.get
+mix compile
+CURATORIUM_ORIGIN=https://localhost:8443 \
+CURATORIUM_TLS_CERT=/absolute/path/cert.pem \
+CURATORIUM_TLS_KEY=/absolute/path/key.pem \
+mix run --no-halt
 ```
 
-tokenは非表示入力で渡し、コマンドライン引数や固定フレームワークのSQLiteには置かない。providerはOpenAI互換のchat completions APIを対象とする。credential-checkは実際のcompletionを呼び出すため外部通信・利用料が発生しうる。対話のLLM呼出しも同様である。
+ブラウザで https://localhost:8443 を開き、初期化パスワードを入力してWebAuthnパスキーを登録する。セッションは12時間、パスキー再認証で発行されるsudo JWTは10分間有効であり、有効期間中は複数の管理操作に使える。パスキー追加もsudoが必要。パスキーの全喪失に対するリカバリーは実装しない。管理者は単一の論理IDである。TLSのoriginはbootstrapとクライアントで一致させる。別端末からアクセスする場合は証明書・DNS・originを適切に設定し、`CURATORIUM_WEB_BIND` を待ち受けIPに指定する（既定は127.0.0.1）。ホスト側auth/admin/userの各Unix socketはTCP公開しない。
+
+LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPT認証のコールバックは127.0.0.1:1455へ戻る。ブラウザ端末からサーバーのループバックに届かない場合は、ブラウザに表示された完全なコールバックURLを画面に貼り付ける。GoはOpenCode Consoleでログインし、Go契約対象のAPIキーを発行して登録する。独立アプリ向けの公開推論APIはキー方式である。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
+
+TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
+
+既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth定義、root/dialogue定義、ACLとイベント権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
 ## 構成管理
 
-管理者CLIと対話CLIは別々のUnix socketを利用する。rootがホストアカウントのsocketアクセスを管理者認証として扱う。対話のテキストはLLMへの入力であり、特権操作には変換されない。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話のテキストはLLMへの入力であり、特権操作には変換されない。構成管理画面で変更JSONを登録し、提案、関連定義、レビューを確認して承認又は拒否する。例えばdialogueからHTTPサービスへの許可を要求する場合は次の変更を提案する。
 
-例としてdialogueからHTTPサービスへの許可を要求する。
-
-```sh
-printf '%s\n' '{"action":"access","from":"dialogue","to":"http","allow":true}' > data/request.json
-python3 bin/ctl.py propose data/request.json
-python3 bin/ctl.py proposals
-python3 bin/ctl.py review PROPOSAL_ID
-python3 bin/ctl.py proposal PROPOSAL_ID
-python3 bin/ctl.py approve PROPOSAL_ID
-python3 bin/ctl.py status
-python3 bin/ctl.py audit
+```json
+{"action":"access","from":"dialogue","to":"http","allow":true}
 ```
 
-承認は提案から30秒経過し、当該構成に対するAIアドバイザリが記録され、提出者と承認者が権限を持つ場合にだけ適用される。承認CLIはレビューと変更を表示し、明示的なID入力を求める。拒否は `reject PROPOSAL_ID`。構成変更が承認されると同一epochに対する未決の提案はstaleとなる。
+承認は提案から30秒経過し、当該構成に対するAIアドバイザリが記録され、提出者と承認者が権限を持つ場合にだけ適用される。承認画面は変更とレビューを表示し、明示的な確認を求める。構成変更が承認されると同一epochに対する未決の提案はstaleとなる。
 
 ### 操作形式
 
@@ -69,13 +68,13 @@ python3 bin/ctl.py audit
 | message_access | from, to, allow: メッセージ送信付与・剥奪 |
 | scheduler | settings: decider、targets、minutes、またはnull |
 
-定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。
+定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。
 
 ```sh
 python3 bin/definition.py --name example --kind task --image python:3-slim \
   --code ./my_code --security ./security.md --output data/define-example.json \
   python3 /curatorium/code/main.py
-python3 bin/ctl.py propose data/define-example.json
+cat data/define-example.json # 管理画面の提案フォームに貼り付ける
 ```
 
 定義承認後、必要なサービス接続権限、メッセージ権限、起動を個別に提案する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
@@ -92,15 +91,19 @@ python3 bin/ctl.py propose data/define-example.json
 - `{"op":"propose","change":...}` : action固有のpropose privilegeが必要。
 - `{"op":"schedule_decision","nonce":"...","delivery":{"to":"task","body":...}}` : 登録済み決定タスクが受け取ったnonceを使用する。deliveryはnullでもよい。
 
+実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずにイベント化する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。WebクライアントはこれをSSEに変換し、親子関係を表示する。
+
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 
 ## 検証
 
 ```sh
 mix test --no-start
-python3 -m unittest discover -s test -p 'test_*.py' -v
+python3 -m pip install -r initial/requirements.txt
+PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
+(cd client && mix test --no-start)
 ```
 
-実機では起動後にstatusで全初期コンテナがrunningであること、credential-checkに成功すること、chatが応答すること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
+実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
 
 設計判断と信頼境界はdocs/architecture.md、検証結果と残作業はdocs/report.mdに記載している。

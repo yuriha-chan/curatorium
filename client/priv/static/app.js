@@ -36,13 +36,12 @@ const errorLabels = {
     invalid_tools: "ツール定義が不正である。",
     invalid_tool_results: "ツール実行結果と呼び出しIDが一致しない。",
     tool_limit: "この応答で実行できるツールの回数に達した。",
-    tool_turn_limit: "同時に処理できる対話の上限に達した。",
-    tool_turn_expired: "ツール実行の継続情報が失効した。対話を続けるには再度指示する。",
+    tool_turn_unavailable: "ツール実行の継続情報が存在しない。",
+    conversation_unavailable: "LLMサービスに会話状態が存在しない。",
     incomplete_completion: "モデル応答が完了する前に終了した。",
     invalid_provider_response: "モデルAPIの応答形式が不正である。",
     provider_request_failed: "モデルAPIが要求を拒否した。",
     provider_unreachable: "モデルAPIに接続できないか、応答を取得できなかった。",
-    input_limit: "モデルに送信できるコンテキストの上限に達した。",
     chatgpt_invalid_callback: "認証後のコールバックURL全体を貼り付ける必要がある。",
     chatgpt_invalid_state: "開始した認証とコールバックが一致しない。認証を開始し直す。",
     chatgpt_authorization_expired: "認証の期限が切れたか、認証を開始したセッションと一致しない。開始し直す。",
@@ -548,10 +547,16 @@ action("chat-form", async () => {
     input.value = "";
     pushMessage("user", content);
     try {
-        let previous = historyMessages.slice(-20);
-        while (new TextEncoder().encode(previous.map(x => x.content).join("")).length > 64000)
-            previous.shift();
-        const answer = await request("/api/chat", { text: content, history: previous, conversation });
+        let answer;
+        try {
+            answer = await request("/api/chat", { text: content, history: conversation ? [] : historyMessages, conversation });
+        }
+        catch (err) {
+            if (!(err instanceof Error) || err.message !== "conversation_unavailable" || !conversation)
+                throw err;
+            conversation = null;
+            answer = await request("/api/chat", { text: content, history: historyMessages });
+        }
         if (!authenticated)
             return;
         conversation = typeof answer === "object" && typeof answer.conversation === "string" ? answer.conversation : null;
@@ -564,10 +569,8 @@ action("chat-form", async () => {
             row?.append(button("提案を確認", async () => { await switchView("admin"); await showProposal(proposalId); }));
         }
         historyMessages.push({ role: "user", content }, { role: "assistant", content: recorded });
-        historyMessages = historyMessages.slice(-20);
     }
     catch (err) {
-        conversation = null;
         pushMessage("error", explain(err));
     }
 }, true);

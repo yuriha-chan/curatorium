@@ -2,7 +2,6 @@ import json
 import os
 import re
 import secrets
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,10 +11,6 @@ import providers
 
 CREDENTIAL = Path("/data/credential.json")
 TURNS = {}
-TURN_LIFETIME = 180
-CONVERSATION_LIFETIME = 1800
-MAX_USER_TURNS = 10
-TURN_LIMIT = 16
 MAX_STEPS = 3
 
 
@@ -50,7 +45,7 @@ def handle(source, request):
 
 
 def valid_messages(messages):
-    return (isinstance(messages, list) and 1 <= len(messages) <= 32 and
+    return (isinstance(messages, list) and bool(messages) and
             all(isinstance(m, dict) and set(m) == {"role", "content"} and
                 m["role"] in ("system", "user", "assistant") and isinstance(m["content"], str)
                 for m in messages))
@@ -83,33 +78,10 @@ def selected_route():
 
 
 def request_inference(source, route, messages, tools=None, allow_tools=True):
-    if context_size(messages, tools) > 500_000:
-        raise providers.InferenceError("input_limit")
     if not consume("source:" + source, [("llm-credential", 6)]):
         raise providers.InferenceError("rate_limited")
     return providers.infer(route["provider"], route["model"], source, messages, tools,
                            allow_tools, credential=route.get("credential"))
-
-
-def prune_turns():
-    stamp = time.monotonic()
-    for turn, state in list(TURNS.items()):
-        if state["expiry"] <= stamp:
-            del TURNS[turn]
-
-
-def reserve_turn_slot():
-    if len(TURNS) < TURN_LIMIT:
-        return True
-    idle = [(state["expiry"], key) for key, state in TURNS.items() if not state["calls"]]
-    if not idle:
-        return False
-    del TURNS[min(idle)[1]]
-    return True
-
-
-def context_size(history, tools):
-    return len(json.dumps({"history": history, "tools": tools}, ensure_ascii=False).encode())
 
 
 def fresh_history(messages):
@@ -125,43 +97,32 @@ def fresh_history(messages):
 
 def begin_turn(source, scope, conversation, route, messages, tools):
     system = [m for m in messages if m["role"] == "system"]
-    history, user_turns = fresh_history(messages), 1
-    previous = TURNS.get(conversation) if isinstance(conversation, str) else None
-    if (previous and not previous["calls"] and previous["expiry"] > time.monotonic() and
-        previous["source"] == source and previous["scope"] == scope):
-        del TURNS[conversation]
-        if (previous["route"] == route and previous["tools"] == tools and previous["system"] == system and
-            previous["user_turns"] < MAX_USER_TURNS):
-            candidate = previous["history"] + [messages[-1]]
-            if context_size(candidate, tools) <= 450_000:
-                history, user_turns = candidate, previous["user_turns"] + 1
-    return {"source": source, "scope": scope, "route": route, "history": history, "tools": tools,
-            "system": system, "user_turns": user_turns, "steps": 1,
-            "expiry": time.monotonic() + TURN_LIFETIME}
+    previous = TURNS.get(conversation)
+    if not (previous and not previous["calls"] and
+            previous["source"] == source and previous["scope"] == scope):
+        previous = None
+    if previous and previous["route"] == route and previous["tools"] == tools and previous["system"] == system:
+        history = previous["history"] + [messages[-1]]
+    else:
+        if conversation is not None and not any(m["role"] == "assistant" for m in messages):
+            raise providers.InferenceError("conversation_unavailable")
+        history = fresh_history(messages)
+    return {"source": source, "scope": scope, "route": route, "history": history,
+            "tools": tools, "system": system, "steps": 1}, conversation if previous else None
 
 
-def publish_turn(state, outcome):
+def publish_turn(state, outcome, previous=None):
+    if previous is not None:
+        del TURNS[previous]
     state["history"] += outcome["history"]
     state["calls"], state["fallback"] = outcome["calls"], outcome["fallback"]
-    if not state["calls"]:
-        reply = {"text": outcome["text"]}
-        if context_size(state["history"], state["tools"]) <= 450_000 and reserve_turn_slot():
-            state["expiry"] = time.monotonic() + CONVERSATION_LIFETIME
-            conversation = secrets.token_urlsafe(24)
-            TURNS[conversation] = state
-            reply["conversation"] = conversation
-        return {"ok": reply}
-    if context_size(state["history"], state["tools"]) > 500_000:
-        return {"error": "input_limit"}
-    if state["expiry"] <= time.monotonic():
-        return {"error": "tool_turn_expired"}
-    if state["steps"] >= MAX_STEPS:
+    if state["calls"] and state["steps"] >= MAX_STEPS:
         return {"error": "tool_limit"}
-    if not reserve_turn_slot():
-        return {"error": "tool_turn_limit"}
-    turn = secrets.token_urlsafe(24)
-    TURNS[turn] = state
-    return {"ok": {"turn": turn, "calls": state["calls"]}}
+    handle = secrets.token_urlsafe(24)
+    TURNS[handle] = state
+    if state["calls"]:
+        return {"ok": {"turn": handle, "calls": state["calls"]}}
+    return {"ok": {"text": outcome["text"], "conversation": handle}}
 
 
 def valid_results(calls, results):
@@ -191,16 +152,14 @@ def tool_operation(source, request):
         route = selected_route()
         if not route:
             return {"error": "credential_not_configured"}
-        state = begin_turn(source, scope, conversation, route, request["messages"], request["tools"])
-        if not reserve_turn_slot():
-            return {"error": "tool_turn_limit"}
+        state, previous = begin_turn(source, scope, conversation, route, request["messages"], request["tools"])
         outcome = request_inference(source, route, state["history"], state["tools"])
-        return publish_turn(state, outcome)
+        return publish_turn(state, outcome, previous)
 
     turn = request.get("turn")
     state = TURNS.get(turn) if isinstance(turn, str) else None
     if not state or not state["calls"] or state["source"] != source:
-        return {"error": "tool_turn_expired"}
+        return {"error": "tool_turn_unavailable"}
     if op == "cancel_tools":
         del TURNS[turn]
         return {"ok": True}
@@ -211,7 +170,7 @@ def tool_operation(source, request):
     route = selected_route()
     if not route or route != state["route"]:
         del TURNS[turn]
-        return {"error": "tool_turn_expired"}
+        return {"error": "tool_turn_unavailable"}
     # Consume this continuation before issuing another provider request.
     del TURNS[turn]
     state["history"] += providers.tool_outputs(route["provider"], state["calls"], request["results"], state["fallback"])
@@ -223,7 +182,6 @@ def tool_operation(source, request):
 
 def operation(source, request):
     op = request.get("op")
-    prune_turns()
     if op in ("complete_tools", "tool_results", "cancel_tools"):
         return tool_operation(source, request)
     if op in ("provider_status", "provider_models", "provider_select", "provider_disconnect", "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish"):

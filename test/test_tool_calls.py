@@ -114,15 +114,15 @@ class NativeToolsTest(unittest.TestCase):
         self.assertEqual((outcome["text"], outcome["calls"]), (plain, []))
 
     def test_source_and_scope_bound_context_survives_user_turns(self):
-        state = llm.begin_turn("dialogue", "scope-a", None, ROUTE, MESSAGES, TOOLS)
+        state, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, MESSAGES, TOOLS)
         first = providers.chat_completion(chat_response({"content": None, "reasoning_content": "r1",
             "tool_calls": [{"type": "function", "id": "call_a",
                            "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}]}, "tool_calls"), TOOLS)
-        pending = llm.publish_turn(state, first)["ok"]
+        pending = llm.publish_turn(state, first, previous)["ok"]
         turn = pending["turn"]
         self.assertEqual(set(pending), {"turn", "calls"})
         self.assertNotIn("r1", json.dumps(pending))
-        self.assertEqual(llm.handle("other", {"op": "cancel_tools", "turn": turn}), {"error": "tool_turn_expired"})
+        self.assertEqual(llm.handle("other", {"op": "cancel_tools", "turn": turn}), {"error": "tool_turn_unavailable"})
         self.assertEqual(llm.handle("dialogue", {"op": "tool_results", "turn": turn, "results": [], "allow_tools": True}),
                          {"error": "invalid_tool_results"})
         # Exercise the production transcript assembly and publication using actual API-shaped responses.
@@ -135,21 +135,45 @@ class NativeToolsTest(unittest.TestCase):
         self.assertEqual(set(final), {"text", "conversation"})
         conversation = final["conversation"]
         latest = MESSAGES + [{"role": "assistant", "content": "Done"}, {"role": "user", "content": "Next"}]
-        other = llm.begin_turn("dialogue", "scope-b", conversation, ROUTE, latest, TOOLS)
+        other, previous = llm.begin_turn("dialogue", "scope-b", conversation, ROUTE, latest, TOOLS)
+        self.assertIsNone(previous)
         self.assertNotIn("r1", json.dumps(other["history"]))
         self.assertIn(conversation, llm.TURNS)
-        resumed = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, latest, TOOLS)
-        self.assertNotIn(conversation, llm.TURNS)
-        self.assertEqual(resumed["user_turns"], 2)
+        resumed, previous = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, latest, TOOLS)
+        self.assertEqual(previous, conversation)
+        self.assertIn(conversation, llm.TURNS)
         self.assertEqual(resumed["history"][2]["reasoning_content"], "r1")
         self.assertEqual(resumed["history"][3]["tool_call_id"], "call_a")
         self.assertEqual(resumed["history"][4]["reasoning_content"], "r2")
         self.assertEqual(resumed["history"][-1], latest[-1])
-        # After restart/expiration the visible transcript is context, not fake API assistant turns.
-        recovered = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, latest, TOOLS)
-        self.assertEqual(recovered["user_turns"], 1)
+        llm.publish_turn(resumed, providers.chat_completion(
+            chat_response({"content": "Next answer", "reasoning_content": "r3"}), TOOLS), previous)
+        self.assertNotIn(conversation, llm.TURNS)
+        with self.assertRaisesRegex(providers.InferenceError, "conversation_unavailable"):
+            llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, MESSAGES, TOOLS)
+        # Without native history the visible transcript is context rather than synthetic assistant items.
+        recovered, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, latest, TOOLS)
+        self.assertIsNone(previous)
         self.assertFalse(any(m.get("role") == "assistant" for m in recovered["history"]))
         self.assertIn("Done", recovered["history"][-1]["content"])
+
+    def test_conversations_retain_full_native_history(self):
+        outcome = providers.chat_completion(
+            chat_response({"content": "Done", "reasoning_content": "r" * 50_000}), TOOLS)
+        state, previous = llm.begin_turn("dialogue", "scope-a", None, ROUTE, MESSAGES, TOOLS)
+        conversation = llm.publish_turn(state, outcome, previous)["ok"]["conversation"]
+        for index in range(20):
+            state, previous = llm.begin_turn("dialogue", f"scope-{index}", None, ROUTE, MESSAGES, TOOLS)
+            llm.publish_turn(state, outcome, previous)
+        for index in range(12):
+            state, previous = llm.begin_turn("dialogue", "scope-a", conversation, ROUTE, MESSAGES, TOOLS)
+            self.assertEqual(previous, conversation)
+            conversation = llm.publish_turn(state, outcome, previous)["ok"]["conversation"]
+        history = llm.TURNS[conversation]["history"]
+        self.assertEqual(len(llm.TURNS), 21)
+        self.assertEqual(sum(m.get("role") == "assistant" for m in history), 13)
+        self.assertEqual(history[2]["reasoning_content"], "r" * 50_000)
+        self.assertGreater(len(json.dumps(history)), 500_000)
 
     def test_reject_incomplete_or_disabled_native_calls(self):
         call = {"id": "call_a", "type": "function", "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}

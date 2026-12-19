@@ -749,8 +749,6 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, UnicodeError):
         raise InferenceError("invalid_messages") from None
-    if len(body) > 500_000:
-        raise InferenceError("input_limit")
     try:
         status, _, raw = public_http("POST", url, body, headers)
     except (OSError, ValueError, http.client.HTTPException):

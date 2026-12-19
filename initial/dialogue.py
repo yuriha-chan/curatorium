@@ -39,11 +39,9 @@ def handle(request):
         return {"error": "invalid_history"}
     if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16_384:
         return {"error": "invalid_text"}
-    if not isinstance(history, list) or len(history) > 20 or any(
+    if not isinstance(history, list) or any(
         not isinstance(m, dict) or set(m) != {"role", "content"} or
         m["role"] not in ("user", "assistant") or not isinstance(m["content"], str) for m in history):
-        return {"error": "invalid_history"}
-    if sum(len(m["content"].encode()) for m in history) > 64_000:
         return {"error": "invalid_history"}
     started = rpc("activity", title="対話への応答を作成", state="start").get("ok")
     try:

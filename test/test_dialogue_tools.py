@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
-from dialogue_tools import TOOLS, call_tool
+from dialogue_tools import TOOLS, call_tool, dialogue_turn
 from llm import valid_tools
 from shell import DEFAULT_TIMEOUT_SECONDS, execute, handle
 
@@ -57,6 +57,41 @@ class DialogueToolsTest(unittest.TestCase):
         with patch("dialogue_tools.service", return_value={"ok": True}) as service:
             self.assertEqual(call_tool("shell", {"command": "pwd", "timeout_seconds": 150}, {}, 4), {"ok": True})
             service.assert_called_once_with("shell", {**request, "timeout_seconds": 150}, parent=4)
+
+    def test_shell_title_is_used_in_activity_not_service_request(self):
+        title = "データを集計する"
+        timed_title = "集計結果を検証する"
+        calls = [
+            {"id": "first", "name": "shell", "arguments": {"command": "printf hello", "title": title}},
+            {"id": "second", "name": "shell", "arguments": {"command": "sleep 1", "title": timed_title, "timeout_seconds": 0.2}},
+        ]
+        responses = [
+            {"ok": {"calls": calls, "history": [], "fallback": False}},
+            {"ok": {"exit_code": 0, "stopped": None, "stdout": "hello", "stderr": ""}},
+            {"ok": {"exit_code": -9, "stopped": "timeout", "stdout": "", "stderr": ""}},
+            {"ok": {"calls": [], "history": [], "text": "done"}},
+        ]
+        with patch("dialogue_tools.service", side_effect=responses) as service, \
+             patch("dialogue_tools.rpc", side_effect=[{"ok": 2}, {"ok": 3}, {"ok": 4}, {"ok": 5}]) as rpc:
+            answer = dialogue_turn([], {}, {}, 1, "conversation")
+        self.assertEqual(answer["ok"]["text"], "done")
+        self.assertEqual(service.call_args_list[1].args, ("shell", {"op": "run", "command": "printf hello"}))
+        self.assertEqual(service.call_args_list[1].kwargs, {"parent": 2})
+        self.assertEqual(service.call_args_list[2].args, ("shell", {"op": "run", "command": "sleep 1", "timeout_seconds": 0.2}))
+        self.assertEqual(service.call_args_list[2].kwargs, {"parent": 4})
+        self.assertEqual([x.kwargs for x in rpc.call_args_list], [
+            {"title": title, "state": "start", "parent": 1},
+            {"title": title, "state": "done", "parent": 2},
+            {"title": timed_title, "state": "start", "parent": 1},
+            {"title": timed_title + "（タイムアウト）", "state": "error", "parent": 4},
+        ])
+
+    def test_shell_title_validation_and_untitled_calls(self):
+        with patch("dialogue_tools.service", return_value={"ok": True}) as service:
+            self.assertEqual(call_tool("shell", {"command": "pwd", "title": ""}, {}, 1), {"error": "invalid_tool_arguments"})
+            service.assert_not_called()
+            self.assertEqual(call_tool("shell", {"command": "pwd"}, {}, 1), {"ok": True})
+            service.assert_called_once_with("shell", {"op": "run", "command": "pwd"}, parent=1)
 
     def test_generic_service_cannot_reach_dedicated_auth(self):
         context = {"containers": {"auth": {"protocol": "test", "running": True}},

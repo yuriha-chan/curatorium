@@ -47,3 +47,7 @@ ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://develo
 ## 構成管理画面
 
 構成管理の全6操作をフォームに対応付け、定義・権限・許可・スケジューラー・提案・復元履歴・監査記録は構造化表示とした。実際のChromiumとPlaywrightで、API応答のfixtureを使用して11件の管理要求（定義作成・更新、起動状態、権限、接続とメッセージ、スケジューラー、レビュー後の承認、タスク復元、詳細JSON経由の提案）を確認した。ファイル選択、ソースの追加・置換・削除、既存イメージ選択、レビューdigest、復元epoch、390px幅での横方向のはみ出しがないことを検証した。再現手順は、TypeScriptビルド後、PlaywrightとChromiumを導入した環境で `python client/frontend/test_config_ui.py` を実行する（任意のCHROMIUM_PATHとCHROMIUM_ARGSでブラウザを指定可能）。WebクライアントのコンパイルとrouterのExUnit3件、固定部分の構成ポリシー・承認・復元のExUnit6件も成功した。実Podman上でのブラウザからrootまでの統合動作は検証していない。
+
+## Shellツールの実行タイトル
+
+shellツールのtitle引数を開始・終了のactivityに使用し、タイムアウトの場合もタイトルとエラー状態を維持する。titleは対話側の表示メタデータであり、shellサービスのrun要求には含めない。イベント表示には既存のactivityのtitleフィールドを使用する。Python unittest 43件成功、Unix socketの1件skip。指定タイトル、タイムアウト表示、親子関係、titleを含まないshellサービス要求と省略時の互換性を検証した。イベント履歴・cursorのExUnit 3件も成功した。実Podman環境での統合動作は未検証である。

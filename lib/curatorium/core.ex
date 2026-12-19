@@ -8,6 +8,7 @@ defmodule Curatorium.Core do
     runtime = Runtime.init()
     db = Store.open(Path.join(runtime.data, "curatorium.sqlite3"))
     {epoch, cfg} = load_config(db)
+    Store.transaction(db, fn -> Store.record_task_revisions(db, epoch, cfg) end)
     state = %{db: db, epoch: epoch, cfg: cfg, runtime: runtime, offers: %{}, relays: %{}}
     send(self(), :tick)
     {:ok, state}
@@ -33,7 +34,8 @@ defmodule Curatorium.Core do
         end)
         Store.transaction(db, fn ->
           Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
-          Store.audit(db, "$host", "bootstrap", %{"instance" => cfg["instance"]})
+          Store.record_task_revisions(db, 0, cfg)
+        Store.audit(db, "$host", "bootstrap", %{"instance" => cfg["instance"]})
         end)
         {0, cfg}
     end
@@ -215,6 +217,49 @@ defmodule Curatorium.Core do
     if root_privilege?(s, name, "inspect"), do: {ok(s.cfg["containers"][target]), s}, else: {err("denied"), s}
   end
 
+  defp rpc(s, name, %{"op" => "task_history", "name" => target}) when is_binary(target) do
+    if root_privilege?(s, name, "inspect") and Policy.task_snapshot(s.cfg, target) != nil do
+      rows = Store.query(s.db, "SELECT epoch,at FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 100", [target])
+      {ok(%{"epoch" => s.epoch, "revisions" => Enum.map(rows, fn [epoch, at] -> %{"epoch" => epoch, "at" => at} end)}), s}
+    else
+      {err("denied_or_not_task"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "task_revision", "name" => target, "revision" => revision})
+      when is_binary(target) and is_integer(revision) and revision >= 0 and revision <= 9_223_372_036_854_775_807 do
+    if root_privilege?(s, name, "inspect") and Policy.task_snapshot(s.cfg, target) != nil do
+      case Store.task_revision(s.db, target, revision) do
+        nil -> {err("revision_not_found"), s}
+        item -> {ok(Map.merge(item, %{"current_epoch" => s.epoch, "current" => Policy.task_snapshot(s.cfg, target)})), s}
+      end
+    else
+      {err("denied_or_not_task"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "rollback_task", "name" => target, "revision" => revision, "expected_epoch" => expected})
+      when is_binary(target) and is_integer(revision) and revision >= 0 and revision <= 9_223_372_036_854_775_807 and is_integer(expected) do
+    authorized = root_privilege?(s, name, "inspect") and
+      Enum.all?(~w(define state privilege access message_access), &root_privilege?(s, name, "approve:" <> &1))
+    if authorized do
+      if expected == s.epoch do
+        case Store.task_revision(s.db, target, revision) do
+          nil -> {err("revision_not_found"), s}
+          %{"snapshot" => snapshot} ->
+            case Policy.restore_task(s.cfg, target, snapshot) do
+              {:ok, cfg} -> rollback_task(s, name, target, revision, cfg)
+              {:error, reason} -> {err(reason), s}
+            end
+        end
+      else
+        {err("stale_rollback_preview"), s}
+      end
+    else
+      {err("denied"), s}
+    end
+  end
+
   defp rpc(s, name, %{"op" => "proposals"}) do
     if root_privilege?(s, name, "inspect") do
       rows = Store.query(s.db, "SELECT id,epoch,actor,status,created,decided FROM proposals ORDER BY created DESC LIMIT 100")
@@ -324,6 +369,7 @@ defmodule Curatorium.Core do
       epoch = s.epoch + 1
       Store.transaction(s.db, fn ->
         Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
+        Store.record_task_revisions(s.db, epoch, cfg)
         Store.query(s.db, "UPDATE proposals SET status='approved',decided=? WHERE id=?", [now(), p["id"]])
         Store.query(s.db, "UPDATE proposals SET status='stale',decided=? WHERE status='pending'", [now()])
         Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
@@ -346,6 +392,22 @@ defmodule Curatorium.Core do
     else
       _ -> {err("approval_requires_current_review_authorization_and_delay"), s}
     end
+  end
+
+  defp rollback_task(s, actor, target, revision, cfg) do
+    epoch = s.epoch + 1
+    Store.transaction(s.db, fn ->
+      Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
+      Store.record_task_revisions(s.db, epoch, cfg)
+      Store.query(s.db, "UPDATE proposals SET status='stale',decided=? WHERE status='pending'", [now()])
+      Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
+      Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler' OR sender=? OR target=?", [target, target])
+      Store.audit(s.db, actor, "task_rolled_back", %{"name" => target, "revision" => revision, "epoch" => epoch})
+      Store.event(s.db, actor, "task_rolled_back", nil, "done", nil, target)
+    end)
+    s = close_streams(s)
+    send(self(), :reconcile)
+    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), %{s | cfg: cfg, epoch: epoch}}
   end
 
   defp own_parent(s, name, id) when is_integer(id) and id > 0 and id <= 9_223_372_036_854_775_807 do

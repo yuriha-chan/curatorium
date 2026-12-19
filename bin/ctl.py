@@ -27,8 +27,13 @@ def main():
     for op in ["proposal", "review", "approve", "reject"]:
         p = sub.add_parser(op)
         p.add_argument("id")
-    p = sub.add_parser("definition")
-    p.add_argument("name")
+    for op in ("definition", "task-history"):
+        p = sub.add_parser(op)
+        p.add_argument("name")
+    for op in ("task-revision", "rollback-task"):
+        p = sub.add_parser(op)
+        p.add_argument("name")
+        p.add_argument("revision", type=int)
     p = sub.add_parser("propose")
     p.add_argument("file", type=Path)
     p = sub.add_parser("credential-set")
@@ -52,6 +57,13 @@ def main():
         response = authorized(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
     elif op == "propose":
         response = authorized(admin, {"op": "propose", "change": json.loads(args.file.read_text())})
+    elif op == "rollback-task":
+        preview = result(authorized(admin, {"op": "task_revision", "name": args.name, "revision": args.revision}))
+        print(json.dumps(preview, ensure_ascii=False, indent=2))
+        if input("Type the task name and revision to confirm (name epoch): ").strip() != f"{args.name} {args.revision}":
+            raise SystemExit("cancelled")
+        response = authorized(admin, {"op": "rollback_task", "name": args.name, "revision": args.revision,
+                                      "expected_epoch": preview["current_epoch"]})
     elif op in ("approve", "reject"):
         proposal = result(authorized(admin, {"op": "proposal", "id": args.id}))
         if not proposal or proposal["status"] != "pending":
@@ -68,6 +80,8 @@ def main():
             request["id"] = args.id
         if hasattr(args, "name"):
             request["name"] = args.name
+        if hasattr(args, "revision"):
+            request["revision"] = args.revision
         response = authorized(admin, request)
     print(json.dumps(response, ensure_ascii=False, indent=2))
     return 1 if "error" in response else 0

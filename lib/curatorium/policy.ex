@@ -31,6 +31,45 @@ defmodule Curatorium.Policy do
   end
   def manifest?(_), do: false
 
+  def task_snapshot(cfg, name) do
+    case cfg["containers"][name] do
+      %{"manifest" => %{"kind" => "task"} = manifest, "running" => running} when name != "root" ->
+        %{"manifest" => manifest, "running" => running,
+          "privileges" => Enum.sort(Map.get(cfg["privileges"], name, [])),
+          "access" => Enum.filter(cfg["access"], fn [from, _] -> from == name end) |> Enum.sort(),
+          "messages" => Enum.filter(cfg["messages"], fn [from, to] -> from == name or to == name end) |> Enum.sort()}
+      _ -> nil
+    end
+  end
+
+  def restore_task(cfg, name, %{"manifest" => %{"name" => name, "kind" => "task"} = manifest,
+        "running" => running, "privileges" => privileges, "access" => access, "messages" => messages}) do
+    if task_snapshot(cfg, name) != nil and
+       Enum.all?(access, fn [from, _] -> from == name end) and
+       Enum.all?(messages, fn [from, to] -> from == name or to == name end) do
+      cfg = %{cfg | "access" => Enum.reject(cfg["access"], fn [from, _] -> from == name end),
+        "messages" => Enum.reject(cfg["messages"], fn [from, to] -> from == name or to == name end)}
+      changes = [
+        %{"action" => "define", "manifest" => manifest},
+        %{"action" => "state", "name" => name, "running" => running},
+        %{"action" => "privilege", "name" => name, "privileges" => privileges}
+      ] ++ Enum.map(access, fn [from, to] ->
+        %{"action" => "access", "from" => from, "to" => to, "allow" => true}
+      end) ++ Enum.map(messages, fn [from, to] ->
+        %{"action" => "message_access", "from" => from, "to" => to, "allow" => true}
+      end)
+      Enum.reduce_while(changes, {:ok, cfg}, fn change, {:ok, acc} ->
+        case apply_change(acc, change) do
+          {:ok, next} -> {:cont, {:ok, next}}
+          error -> {:halt, error}
+        end
+      end)
+    else
+      {:error, "invalid_task_revision"}
+    end
+  end
+  def restore_task(_, _, _), do: {:error, "invalid_task_revision"}
+
   def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
     if manifest?(m) and (map_size(cfg["containers"]) < 32 or cfg["containers"][m["name"]] != nil) and
        not Enum.any?(cfg["containers"], fn {n, d} ->

@@ -8,6 +8,10 @@ defmodule Curatorium.Store do
     PRAGMA synchronous=FULL;
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL, document TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS task_revisions (
+      name TEXT NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL, document TEXT NOT NULL,
+      PRIMARY KEY(name,epoch)
+    );
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, actor TEXT NOT NULL,
       change TEXT NOT NULL, review TEXT, status TEXT NOT NULL,
@@ -64,6 +68,28 @@ defmodule Curatorium.Store do
       error ->
         :ok = S.execute(db, "ROLLBACK")
         reraise error, __STACKTRACE__
+    end
+  end
+
+  def record_task_revisions(db, epoch, cfg) do
+    for name <- Map.keys(cfg["containers"]),
+        snapshot = Curatorium.Policy.task_snapshot(cfg, name), snapshot != nil do
+      previous = case query(db, "SELECT document FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 1", [name]) do
+        [[doc]] -> Jason.decode!(doc)
+        [] -> nil
+      end
+      if previous != snapshot do
+        query(db, "INSERT INTO task_revisions(name,epoch,at,document) VALUES(?,?,?,?)",
+          [name, epoch, System.system_time(:second), Jason.encode!(snapshot)])
+      end
+    end
+    :ok
+  end
+
+  def task_revision(db, name, epoch) do
+    case query(db, "SELECT at,document FROM task_revisions WHERE name=? AND epoch=?", [name, epoch]) do
+      [[at, doc]] -> %{"epoch" => epoch, "at" => at, "snapshot" => Jason.decode!(doc)}
+      [] -> nil
     end
   end
 

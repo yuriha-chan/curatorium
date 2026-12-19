@@ -11,6 +11,7 @@ defmodule CuratoriumClient.Router do
   }
   @admin %{
     "status" => [], "proposals" => [], "audit" => [], "definition" => ["name"], "proposal" => ["id"],
+    "task_history" => ["name"], "task_revision" => ["name", "revision"], "rollback_task" => ["name", "revision", "expected_epoch"],
     "propose" => ["change"], "review" => ["id"], "decide" => ["id", "approve", "review_digest"],
     "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],

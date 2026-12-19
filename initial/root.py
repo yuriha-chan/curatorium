@@ -61,8 +61,8 @@ def review(proposal_id):
 
 
 
-READ = {"status", "proposals", "audit", "definition", "proposal", "provider_status", "credential_status"}
-ADMIN = {"propose", "review", "decide", "provider_models", "provider_select", "provider_disconnect",
+READ = {"status", "proposals", "audit", "definition", "proposal", "provider_status", "credential_status", "task_history", "task_revision"}
+ADMIN = {"propose", "review", "decide", "rollback_task", "provider_models", "provider_select", "provider_disconnect",
          "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish", "credential_set", "credential_delete", "credential_check"}
 
 
@@ -79,6 +79,13 @@ def handle(request):
     if op in ("definition", "proposal"):
         key = "name" if op == "definition" else "id"
         return rpc(op, **{key: request.get(key)})
+    if op == "task_history":
+        return rpc(op, name=request.get("name"))
+    if op == "task_revision":
+        return rpc(op, name=request.get("name"), revision=request.get("revision"))
+    if op == "rollback_task":
+        return rpc(op, name=request.get("name"), revision=request.get("revision"),
+                   expected_epoch=request.get("expected_epoch"))
     if op == "propose":
         return rpc(op, change=request.get("change"))
     if op == "review":

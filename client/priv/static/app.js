@@ -17,6 +17,10 @@ function notice(text, error = false) {
 const errorLabels = {
     session_required: "パスキーでログインする必要がある。",
     sudo_required: "パスキーで管理権限を有効化する必要がある。",
+    stale_rollback_preview: "構成が変更されたため、履歴を開き直して復元内容を確認する必要がある。",
+    revision_not_found: "指定されたタスクの履歴が見つからない。",
+    invalid_task_revision: "このタスクは復元対象にできない。",
+    denied_or_not_task: "タスク履歴を参照する権限がないか、対象外である。",
     events_denied: "対話タスクに実行イベントの取得権限がない。",
     container_unavailable: "対象コンテナに接続できない。",
     initialization_denied: "初期化パスワードが一致しない。",
@@ -190,7 +194,7 @@ async function refreshSession() {
         el("messages").replaceChildren();
     }
 }
-const labels = { message_sent: "メッセージを送信", message_received: "メッセージを受信", service_connected: "サービスに接続", connected: "サービスに接続", change_proposed: "構成変更を提案", change_approved: "構成変更を承認", change_rejected: "構成変更を拒否", activity: "タスクの進行" };
+const labels = { message_sent: "メッセージを送信", message_received: "メッセージを受信", service_connected: "サービスに接続", connected: "サービスに接続", change_proposed: "構成変更を提案", change_approved: "構成変更を承認", change_rejected: "構成変更を拒否", task_rolled_back: "タスク構成を復元", activity: "タスクの進行" };
 function renderEvents() {
     const ids = new Set(events.map(e => e.id));
     const children = new Map();
@@ -309,6 +313,8 @@ async function refreshAdmin() {
         row.append(main, node("span", typeof s.runtime[name] === "string" ? s.runtime[name] : pretty(s.runtime[name] ?? d.running ?? "不明"), "badge"));
         c.append(row);
         row.append(button("定義", async () => { const x = await admin("definition", { name }); const detail = el("proposal-detail"); detail.hidden = false; detail.replaceChildren(node("h3", name), node("pre", pretty(x))); }, "quiet"));
+        if (d.kind === "task" && name !== "root")
+            row.append(button("復元履歴", () => showTaskHistory(name), "quiet"));
     }
     el("configuration").replaceChildren(node("pre", pretty({ epoch: s.epoch, privileges: s.privileges, access: s.access, messages: s.messages, scheduler: s.scheduler })));
     const p = el("proposals-list");
@@ -320,6 +326,33 @@ async function refreshAdmin() {
         row.append(node("div", item.actor + " · " + localTime(item.created)), node("span", item.status, "badge"), button("詳細", () => showProposal(item.id)));
         p.append(row);
     }
+}
+async function showTaskHistory(name) {
+    const result = await admin("task_history", { name });
+    const detail = el("proposal-detail");
+    detail.hidden = false;
+    detail.replaceChildren(node("h3", name + " · 構成履歴"), node("p", "復元対象は承認済みのタスク構成であり、私有データは保持される。"));
+    if (!result.revisions.length)
+        detail.append(node("p", "復元可能な履歴がない。", "empty"));
+    for (const revision of result.revisions) {
+        const row = node("div", "", "proposal-row");
+        row.append(node("span", "epoch " + revision.epoch + " · " + localTime(revision.at)), button("確認", () => showTaskRevision(name, revision.epoch)));
+        detail.append(row);
+    }
+}
+async function showTaskRevision(name, revision) {
+    const result = await admin("task_revision", { name, revision });
+    const detail = el("proposal-detail");
+    detail.hidden = false;
+    detail.replaceChildren(node("h3", name + " · epoch " + revision + " の復元"), button("履歴に戻る", () => showTaskHistory(name), "quiet"), node("p", "タスクの定義・起動状態・権限・通信許可を復元する。私有データや他のコンテナの定義は変更しない。"), node("h4", "現在のタスク構成"), node("pre", pretty(result.current)), node("h4", "復元するタスク構成"), node("pre", pretty(result.snapshot)));
+    detail.append(button("この構成に復元", async () => {
+        if (!confirm(name + " を epoch " + revision + " の構成に復元するか。"))
+            return;
+        await admin("rollback_task", { name, revision, expected_epoch: result.current_epoch });
+        await refreshAdmin();
+        await showTaskHistory(name);
+        notice("タスク構成を復元した。コンテナの再照合を開始した。");
+    }, "primary"));
 }
 async function showProposal(id) {
     const p = await admin("proposal", { id });

@@ -39,6 +39,34 @@ mix run --no-halt
 
 ブラウザで https://localhost:8443 を開き、初期化パスワードを入力してWebAuthnパスキーを登録する。セッションは12時間、パスキー再認証で発行されるsudo JWTは10分間有効であり、有効期間中は複数の管理操作に使える。パスキー追加もsudoが必要。パスキーの全喪失に対するリカバリーは実装しない。管理者は単一の論理IDである。TLSのoriginはbootstrapとクライアントで一致させる。別端末からアクセスする場合は証明書・DNS・originを適切に設定し、`CURATORIUM_WEB_BIND` を待ち受けIPに指定する（既定は127.0.0.1）。ホスト側auth/admin/userの各Unix socketはTCP公開しない。
 
+### リバースプロキシによるTLS終端
+
+同一ホスト上のNginx等でTLSを終端する場合、公開HTTPS origin（例: `https://curatorium.example.com`）をbootstrapの `--origin` とクライアントの `CURATORIUM_ORIGIN` に指定する。クライアントには証明書を渡さず、次の設定で起動する。
+
+```sh
+cd client
+CURATORIUM_ORIGIN=https://curatorium.example.com \
+CURATORIUM_WEB_MODE=proxy \
+CURATORIUM_WEB_PORT=8080 \
+mix run --no-halt
+```
+
+このモードは127.0.0.1にのみHTTPで待ち受ける。公開HTTPSを構成済みのNginxのserver設定に以下を追加する。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_buffering off;
+    proxy_read_timeout 180s;
+}
+```
+
+プロキシがOrigin・Cookie・Set-Cookieを維持し、公開HTTPS経由だけでアクセスさせること。バックエンドは転送ヘッダーを認証根拠にせず、固定のHTTPS originを検証する。OAuthコールバックの1455ポートを公開しない。既に保存されたauth定義のorigin及びRP IDはbootstrapの再生成では変更されないため、登録済みの公開originを維持する。
+
+### LLM接続
+
 LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPT認証のコールバックは127.0.0.1:1455へ戻る。ブラウザ端末からサーバーのループバックに届かない場合は、ブラウザに表示された完全なコールバックURLを画面に貼り付ける。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。

@@ -10,12 +10,25 @@ defmodule CuratoriumClient.Application do
     run = System.get_env("CURATORIUM_RUN") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "curatorium")
     Application.put_env(:curatorium_client, :origin, origin)
     Application.put_env(:curatorium_client, :run, run)
-    {:ok, bind} = :inet.parse_address(String.to_charlist(System.get_env("CURATORIUM_WEB_BIND", "127.0.0.1")))
-    cert = System.fetch_env!("CURATORIUM_TLS_CERT")
-    key = System.fetch_env!("CURATORIUM_TLS_KEY")
-    children = [
-      {Plug.Cowboy, scheme: :https, plug: CuratoriumClient.Router,
-        options: [ip: bind, port: uri.port || 443, certfile: cert, keyfile: key]},
+    router = case System.get_env("CURATORIUM_WEB_MODE", "tls") do
+      "tls" ->
+        {:ok, bind} = :inet.parse_address(String.to_charlist(System.get_env("CURATORIUM_WEB_BIND", "127.0.0.1")))
+        cert = System.fetch_env!("CURATORIUM_TLS_CERT")
+        key = System.fetch_env!("CURATORIUM_TLS_KEY")
+        {Plug.Cowboy, scheme: :https, plug: CuratoriumClient.Router,
+          options: [ip: bind, port: uri.port || 443, certfile: cert, keyfile: key]}
+      "proxy" ->
+        if System.get_env("CURATORIUM_WEB_BIND", "127.0.0.1") != "127.0.0.1",
+          do: raise("proxy mode requires a loopback-only CURATORIUM_WEB_BIND")
+        port = case Integer.parse(System.get_env("CURATORIUM_WEB_PORT", "8080")) do
+          {port, ""} when port in 1..65_535 and port != 1455 -> port
+          _ -> raise("CURATORIUM_WEB_PORT must be a valid port other than 1455")
+        end
+        {Plug.Cowboy, scheme: :http, plug: CuratoriumClient.Router,
+          options: [ip: {127,0,0,1}, port: port]}
+      _ -> raise("CURATORIUM_WEB_MODE must be tls or proxy")
+    end
+    children = [router,
       {Plug.Cowboy, scheme: :http, plug: CuratoriumClient.Callback,
         options: [ip: {127,0,0,1}, port: 1455]}
     ]

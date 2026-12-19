@@ -4,11 +4,15 @@
 
 ## 実施した検証
 
-Pythonの全ソースをcompileallで検査し、unittest四件（JSON framing、認証情報APIの拒否、HTTP method拒否、非公開宛先拒否）が成功した。bash -nで起動スクリプトの構文を検査した。ExUnitには定義・起動・ACLの分離、タスクのIP通信・承認権限拒否、SQLite永続化の機能契約を記述した。実装の境界はdocs/architecture.md及び各initial/*.mdで明示した。
+Debianの署名付きパッケージからElixir、Erlang/OTP、Podman及び補助プログラムを作業領域内に導入した。Hexの署名検証を行って依存関係を解決し、mix.lockを保存した。Exqliteのネイティブ拡張は取得したソースからコンパイルした。固定フレームワークのmix compileは成功した。
 
-## 未検証事項
+Pythonの全ソースをcompileallで検査し、unittest四件（JSON framing、認証情報APIの拒否、HTTP method拒否、非公開宛先拒否）が成功した。bash -nで起動スクリプトの構文を検査した。ExUnitの定義・起動・ACLの分離、タスクのIP通信・承認権限拒否、SQLiteのコミットと再オープンによる永続化、実際のループバックstream socket上の双方向raw relayが成功した。結果は四件成功、一件除外（mix test --no-start --exclude requires_unix_socket）である。
 
-作業環境にElixir、Erlang、Mix、Podman、sqlite3 CLIがなく、OTPのコンパイル、ExUnit、Podman REST APIの実機互換性、namespace/mount/cgroup/SELinux/AppArmor設定の有効性、コンテナの起動・復元、Unix streamの統合、実際のLLMへの通信とAI監査は未検証である。配布ソースを安全性の確認済み環境として扱わないこと。依存解決ができていないためmix.lockは含めていない。
+## 実行環境による未検証事項
+
+Podmanの実行ファイルは利用可能だが、info及びsystem serviceの初期化はnewuidmapによるuid_mapへの書き込みがOperation not permittedとなり、失敗した。作業環境には/sys/fs/cgroupも公開されていない。さらに、Python及びErlangからのAF_UNIX socket生成自体がOperation not permittedとなった。Unix socketのrelay統合テストは実行を試み、環境のEPERMで失敗したため、上記の集計では明示的に除外した。対応するテストは通常のLinux環境で実行できるよう残した。コンテナ隔離や資源制限を弱める変更は行わなかった。
+
+このため、Podman REST APIの実機互換性、namespace/mount/cgroup/SELinux/AppArmor設定の有効性、コンテナの起動・復元、filesystem Unix socket上の認証・中継、実際のLLM通信とAI監査は未検証である。配布ソースを安全性の確認済み環境として扱わないこと。システムの実行には、rootless Podman及びUnix domain socketの利用が可能で、cgroup v2の資源制限を適用できるLinuxホストが必要である。
 
 ## 残作業と設計上の選択
 

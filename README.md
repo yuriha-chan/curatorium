@@ -39,7 +39,7 @@ mix run --no-halt
 
 ブラウザで https://localhost:8443 を開き、初期化パスワードを入力してWebAuthnパスキーを登録する。セッションは12時間、パスキー再認証で発行されるsudo JWTは10分間有効であり、有効期間中は複数の管理操作に使える。パスキー追加もsudoが必要。パスキーの全喪失に対するリカバリーは実装しない。管理者は単一の論理IDである。TLSのoriginはbootstrapとクライアントで一致させる。別端末からアクセスする場合は証明書・DNS・originを適切に設定し、`CURATORIUM_WEB_BIND` を待ち受けIPに指定する（既定は127.0.0.1）。ホスト側auth/admin/userの各Unix socketはTCP公開しない。
 
-LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPT認証のコールバックは127.0.0.1:1455へ戻る。ブラウザ端末からサーバーのループバックに届かない場合は、ブラウザに表示された完全なコールバックURLを画面に貼り付ける。GoはOpenCode Consoleでログインし、Go契約対象のAPIキーを発行して登録する。独立アプリ向けの公開推論APIはキー方式である。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
+LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in with ChatGPT）またはOpenCode Goを登録し、利用モデルを選ぶ。ChatGPT認証のコールバックは127.0.0.1:1455へ戻る。ブラウザ端末からサーバーのループバックに届かない場合は、ブラウザに表示された完全なコールバックURLを画面に貼り付ける。Goは「OpenCode Goでログイン」からOAuthデバイス認証を開始し、認証ページを開き、表示された確認コードを照合してGo契約のワークスペースを選択する。LLMサービスが認証結果をpollするため、ブラウザからのコールバック接続は不要である。認証完了後、利用モデルを取得して選択する。APIキーの手動登録は代替手段として残す。GoのOAuthによる接続解除はCuratoriumの保存済み認証情報を削除する。必要に応じてConsole側でも認証許可を取り消す。Codex、OpenCodeのCLIは実行しない。直接のOpenAI互換APIトークンも登録可能であり、トークンはサービス内の専用データに格納する。対話とレビューの推論は外部通信・利用料を伴いうる。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 

@@ -19,8 +19,15 @@ def read_credential():
 
 
 def handle(source, request):
+    try:
+        return operation(source, request)
+    except providers.GoAuthError as error:
+        return {"error": str(error)}
+
+
+def operation(source, request):
     op = request.get("op")
-    if op in ("provider_status", "provider_models", "provider_select", "provider_disconnect", "go_connect", "oauth_begin", "oauth_finish"):
+    if op in ("provider_status", "provider_models", "provider_select", "provider_disconnect", "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish"):
         if source != "root":
             return {"error": "denied"}
         if op == "provider_status":
@@ -34,14 +41,19 @@ def handle(source, request):
             return {"ok": providers.start_chatgpt(request.get("owner"))}
         if op == "oauth_finish":
             return {"ok": providers.finish_chatgpt(request.get("owner"), request.get("callback"))}
+        if op == "go_oauth_begin":
+            return {"ok": providers.go_begin(request.get("owner"))}
+        if op == "go_oauth_poll":
+            return {"ok": providers.go_poll(request.get("owner"), request.get("id"))}
+        if op == "go_oauth_cancel":
+            return {"ok": providers.go_cancel(request.get("owner"), request.get("id"))}
         if op == "go_connect":
             return {"ok": providers.go_connect(request.get("key"))}
         provider = request.get("provider")
         if provider == "chatgpt":
             value = providers.disconnect_chatgpt()
         elif provider == "opencode-go":
-            (Path("/data") / "opencode-go.json").unlink(missing_ok=True)
-            value = {"disconnected": True}
+            value = providers.disconnect_go()
         else:
             return {"error": "unknown_provider"}
         active = providers.read_file("active-provider.json")

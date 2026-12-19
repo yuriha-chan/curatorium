@@ -6,13 +6,13 @@
 
 署名付きDebianパッケージからElixir、Erlang/OTP、Podman及び補助プログラムを作業領域内に導入した。Hexとnpmの依存関係を解決し、lockfileを保存した。固定フレームワークとWebクライアントの `mix compile --warnings-as-errors`、TypeScriptの `npm run build` に成功した。
 
-固定フレームワークのExUnitは6件成功、1件除外（Unix domain socketによるrelay）。SQLiteのイベント親子関係とcursor取得、読取・stream権限の分離も検証した。WebクライアントのExUnitは3件成功（静的配信、origin検証、公開操作の制限、callback転送）。Python unittestは5件成功した。WebAuthnは実際のEC秘密鍵で署名したcredentialを生成して、初回登録・追加登録・ログイン・sudo JWT・セッションへの束縛・ログアウトによる失効・データ再オープンを確認した。実際にCowboyのHTTPSリスナーを起動し、curlで証明書検証付き静的ファイル取得、異なるOriginのPOST拒否、ループバックcallbackの303転送を確認した。
+固定フレームワークのExUnitは6件成功、1件除外（Unix domain socketによるrelay）。SQLiteのイベント親子関係とcursor取得、読取・stream権限の分離も検証した。WebクライアントのExUnitは3件成功（静的配信、origin検証、公開操作の制限、callback転送）。Python unittestは8件成功した。Goのデバイス認証状態とセッション束縛、資格情報の非公開、workspaceを維持したトークン回転、キー互換性、dialogueから認証操作が拒否されることを検証した。WebAuthnは実際のEC秘密鍵で署名したcredentialを生成して、初回登録・追加登録・ログイン・sudo JWT・セッションへの束縛・ログアウトによる失効・データ再オープンを確認した。実際にCowboyのHTTPSリスナーを起動し、curlで証明書検証付き静的ファイル取得、異なるOriginのPOST拒否、ループバックcallbackの303転送を確認した。GoのOAuth用画面とJavaScriptの配信、Go認証開始APIへの異なるOriginからのPOST拒否も実際のHTTPSリスナーで確認した。
 
 ## 統合検証と残作業
 
 Podmanの実行ファイルは導入できたが、作業環境ではnewuidmapのuid_map書き込みがOperation not permittedとなり、/sys/fs/cgroupも公開されず、AF_UNIX socket生成がEPERMで拒否された。したがって、コンテナの起動・復元・ipc、ブラウザの実機パスキー、Webから実コンテナまでの一貫した認証および実プロバイダーアカウントでのOAuth・推論・AI監査は未検証である。通常のLinuxホストにおけるPodman inspectとE2E検証が必要である。制約を回避するために隔離設定を緩和していない。
 
-ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://developers.openai.com/siwc/token-sharing-open-source/sign-in）と公開Responses APIを使用する。OpenCode Goは公開されたGo推論API（https://opencode.ai/docs/console/go/）の契約対象APIキー方式とし、Consoleでキーを発行する。独立クライアントへの推論資格付与に利用できる公開OAuth仕様は確認できていない。どちらもCodex/OpenCodeの実行環境を呼び出さない。Cookie発行とIPCは検証可能なコードを用意したが、実機での確認に代えるものではない。
+ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://developers.openai.com/siwc/token-sharing-open-source/sign-in）と公開Responses APIを使用する。OpenCode GoはOpenCode公式の外部クライアント向けブラウザ認証説明（https://opencode.ai/docs/console/harnesses/openclaw/）に従い、公開されているConsoleデバイス認証のクライアント実装を参考にOAuth方式を実装した。Curatorium名義の公開クライアント登録とdevice grantの組み合わせは外部の公開実装（https://pkg.go.dev/github.com/whyiyhw/seek/internal/opencodeauth）で報告されているAPI契約を用いる。Consoleで選択したorg_id、Goモデルカタログ、refresh token回転を扱う。認証完了後のGo推論は固定Go専用endpointへの直接接続である。APIキーは明示切替の代替手段として残す。実アカウントでのクライアント登録・device grant・モデルカタログ取得・トークン更新および推論を確認できていない。どちらもCodex/OpenCodeの実行環境を呼び出さない。Cookie発行とIPCは検証可能なコードを用意したが、実機での確認に代えるものではない。
 
 実行イベントは1秒間隔のcursor取得をSSEに変換して提供する。モデル応答本文は応答完了後に返す。タスクの明示的な報告は独立に検証された事実とは区別し、stdout/stderrとstream本文を保存しない。単一管理者とし、全パスキー喪失時の回復、複数ユーザー、既存構成の自動移行、プロバイダー複数アカウント、対話履歴の永続化は対象外である。
 

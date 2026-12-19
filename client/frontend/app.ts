@@ -19,6 +19,22 @@ const errorLabels: Record<string, string> = {
   container_unavailable: "対象コンテナに接続できない。",
   initialization_denied: "初期化パスワードが一致しない。",
   authentication_failed: "パスキーの検証に失敗した。",
+  go_client_registration_failed: "OpenCode ConsoleにCuratoriumを登録できなかった。",
+  go_auth_start_failed: "OpenCode Goの認証を開始できなかった。",
+  go_authorization_in_progress: "別のセッションでGoの認証が進行中である。",
+  go_authorization_expired: "OpenCode Goの確認コードが期限切れである。ログインを開始し直す。",
+  go_authorization_denied: "OpenCode Goの認証が拒否された。",
+  go_authorization_failed: "OpenCode Goの認証を完了できなかった。",
+  go_invalid_authorization: "OpenCode Consoleの認証応答が不正である。",
+  go_workspace_required: "Go契約があるワークスペースを認証時に選択する必要がある。",
+  go_workspace_changed: "認証されたワークスペースが変更された。再ログインが必要である。",
+  go_subscription_required: "選択したワークスペースのGoモデルを利用できない。",
+  go_catalog_failed: "Goの利用可能モデルを確認できなかった。",
+  go_invalid_token: "OpenCode Goの認証情報を検証できなかった。",
+  go_not_connected: "OpenCode Goにログインする必要がある。",
+  go_reauthentication_required: "OpenCode Goの再ログインが必要である。",
+  go_refresh_failed: "OpenCode Goの認証情報を更新できなかった。",
+  go_invalid_key: "Go APIキーが不正である。",
   credential_not_configured: "LLM接続画面でモデルを設定する必要がある。",
   approval_requires_current_review_authorization_and_delay: "現在の構成に対するレビューと、所定の待機時間が必要である。"
 };
@@ -83,6 +99,8 @@ let events: ExecutionEvent[] = [], stream: EventSource|null = null, activityGene
 let historyMessages: Message[] = [];
 const titles: Record<string, string> = {dialogue: "対話", activity: "実行イベント", admin: "構成管理", providers: "LLM接続"};
 let pendingCallback = "";
+let goAttempt: string|null = null;
+let goTimer: number|undefined;
 if (location.hash.startsWith("#oauth=")) {
   try { pendingCallback = decodeURIComponent(location.hash.slice(7).replace(/\+/g, "%20")); } catch {}
   history.replaceState(null, "", location.pathname);
@@ -128,7 +146,7 @@ async function refreshSession() {
       } else notice("管理権限を有効化してから認証を完了する。");
     }
   } else if (!authenticated) {
-    stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyMessages = []; el("messages").replaceChildren();
+    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyMessages = []; el("messages").replaceChildren();
   }
 }
 const labels: Record<string,string> = {message_sent:"メッセージを送信", message_received:"メッセージを受信", service_connected:"サービスに接続", connected:"サービスに接続", change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", activity:"タスクの進行"};
@@ -242,7 +260,9 @@ async function showProposal(id: string) {
 async function refreshProviders() {
   const [s, credential] = await Promise.all([admin("provider_status"), admin("credential_status")]);
   el("chatgpt-state").textContent = s.chatgpt.connected ? "接続済み" : "未接続";
-  el("go-state").textContent = s["opencode-go"].connected ? "接続済み" : "未接続";
+  const go = s["opencode-go"];
+  el("go-state").textContent = go.reauth_required ? "再ログインが必要" : go.connected ? (go.method === "oauth" ? "OAuth 接続済み" : "APIキー 接続済み") : "未接続";
+  el("go-state").title = go.workspace ? "ワークスペース: " + go.workspace : "";
   el("active-model").textContent = s.active ? s.active.provider + " / " + s.active.model : credential.configured ? "APIトークン / " + credential.model : "未選択";
   if (s.active) el<HTMLSelectElement>("provider-select").value = s.active.provider;
 }
@@ -291,11 +311,82 @@ async function finishCallback() {
   await admin("oauth_finish", {callback}); input.value = ""; pendingCallback = ""; el("oauth-link").hidden = true; await refreshProviders(); notice("ChatGPTの認証を登録した。");
 }
 action("callback-form", finishCallback, true);
-action("go-form", async () => {const key = el<HTMLInputElement>("go-key"); try {await admin("go_connect", {key:key.value});} finally {key.value = "";} await refreshProviders(); notice("OpenCode Goの接続を登録した。");}, true);
+function closeGoPanel() {
+  window.clearTimeout(goTimer);
+  goAttempt = null;
+  el("go-auth-panel").hidden = true;
+  el<HTMLInputElement>("go-code").value = "";
+  el<HTMLAnchorElement>("go-oauth-link").removeAttribute("href");
+}
+function scheduleGoPoll(id: string, seconds: number) {
+  window.clearTimeout(goTimer);
+  goTimer = window.setTimeout(() => void pollGo(id), Math.max(1, seconds) * 1000);
+}
+async function pollGo(id: string) {
+  if (!authenticated || goAttempt !== id) return;
+  try {
+    const result = await admin("go_oauth_poll", {id});
+    if (goAttempt !== id) return;
+    if (result.state === "pending") {
+      el("go-auth-status").textContent = "ブラウザでの承認とワークスペース選択を待機中";
+      scheduleGoPoll(id, result.retry_after);
+    } else if (result.state === "connected") {
+      closeGoPanel();
+      clearModels();
+      notice("OpenCode GoのOAuth認証を登録した。利用するモデルを選択できる。");
+      await refreshProviders().catch(err => notice(explain(err), true));
+    } else {
+      throw new Error("go_authorization_failed");
+    }
+  } catch (err) {
+    if (goAttempt !== id) return;
+    const code = err instanceof Error ? err.message : "";
+    if (code === "sudo_required") {
+      el("go-auth-status").textContent = "管理権限を再認証した後、もう一度ログインを開始する。";
+      return;
+    }
+    closeGoPanel();
+    notice(explain(err), true);
+  }
+}
+action("go-oauth-start", async () => {
+  window.clearTimeout(goTimer);
+  const a = await admin("go_oauth_begin");
+  const url = new URL(a.url);
+  if (url.origin !== "https://opencode.ai" || url.pathname.replace(/\/$/, "") !== "/console/device") throw new Error("go_invalid_authorization");
+  goAttempt = a.id;
+  el<HTMLInputElement>("go-code").value = a.user_code;
+  el<HTMLAnchorElement>("go-oauth-link").href = url.href;
+  el("go-auth-panel").hidden = false;
+  el("go-auth-status").textContent = "確認コードをブラウザで照合し、Go契約のワークスペースを選択する。";
+  scheduleGoPoll(a.id, a.retry_after);
+});
+action("go-oauth-cancel", async () => {
+  const id = goAttempt;
+  if (!id) return;
+  window.clearTimeout(goTimer);
+  const result = await admin("go_oauth_cancel", {id});
+  closeGoPanel();
+  await refreshProviders();
+  notice(result.cancelled ? "認証を中止した。" : "認証処理は終了している。");
+});
+action("go-form", async () => {
+  const key = el<HTMLInputElement>("go-key");
+  try {await admin("go_connect", {key:key.value});} finally {key.value = "";}
+  closeGoPanel();
+  clearModels();
+  await refreshProviders();
+  notice("OpenCode GoのAPIキーを登録した。");
+}, true);
 for (const b of document.querySelectorAll<HTMLButtonElement>("[data-disconnect]")) b.addEventListener("click", async () => {
   if (!confirm("登録された認証情報を削除するか。")) return;
   b.disabled = true;
-  try {await admin("provider_disconnect", {provider:b.dataset.disconnect}); await refreshProviders(); notice("接続を解除した。");} catch (err) {notice(explain(err),true);} finally {b.disabled = false;}
+  try {
+    const result = await admin("provider_disconnect", {provider:b.dataset.disconnect});
+    if (b.dataset.disconnect === "opencode-go") {closeGoPanel(); clearModels();}
+    await refreshProviders();
+    notice(b.dataset.disconnect === "opencode-go" && !result.remote_revoked ? "Curatorium側の接続を解除した。必要ならConsoleでも認証を取り消す。" : "接続を解除した。");
+  } catch (err) {notice(explain(err),true);} finally {b.disabled = false;}
 });
 function clearModels() {el("model-select").replaceChildren(new Option("モデルを取得する", ""));}
 el("provider-select").addEventListener("change", clearModels);

@@ -14,7 +14,7 @@ defmodule CuratoriumClient.Router do
     "propose" => ["change"], "review" => ["id"], "decide" => ["id", "approve", "review_digest"],
     "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
-    "go_connect" => ["key"], "credential_set" => ["endpoint", "model", "token"],
+    "go_connect" => ["key"], "go_oauth_begin" => [], "go_oauth_poll" => ["id"], "go_oauth_cancel" => ["id"], "credential_set" => ["endpoint", "model", "token"],
     "credential_status" => [], "credential_delete" => [], "credential_check" => []
   }
 

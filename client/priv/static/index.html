@@ -66,7 +66,18 @@
             <div class="content form"><p>公式のChatGPT OAuthで認証し、LLMサービスにモデル利用権限を登録する。</p><button id="oauth-start" class="primary" data-oai-siwc-button>Continue with ChatGPT</button><a id="oauth-link" href="#" target="_blank" rel="noopener noreferrer" hidden>認証ページを開く ↗</a><form id="callback-form" class="form"><label>コールバックURL（手動入力）<input id="callback-url" type="text" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…"></label><button class="secondary" type="submit">認証を完了</button></form><button class="quiet danger" data-disconnect="chatgpt">接続を解除</button></div>
           </div>
           <div class="panel provider"><div class="panel-heading"><div><h2>OpenCode Go</h2><p>サブスクリプションの推論API</p></div><span id="go-state" class="badge">未接続</span></div>
-            <div class="content form"><p>OpenCode Consoleで認証し、Goの利用対象となるAPIキーを登録する。</p><a href="https://opencode.ai/console" target="_blank" rel="noopener noreferrer">OpenCode Consoleを開く ↗</a><form id="go-form" class="form"><label>Go APIキー<input id="go-key" type="password" autocomplete="off" required></label><button class="primary" type="submit">接続を確認して登録</button></form><button class="quiet danger" data-disconnect="opencode-go">接続を解除</button></div>
+            <div class="content form">
+              <p>ブラウザで認証し、Goの契約があるワークスペースを選択する。</p>
+              <button id="go-oauth-start" type="button" class="primary">OpenCode Goでログイン</button>
+              <div id="go-auth-panel" class="detail form" hidden>
+                <label for="go-code">確認コード</label><input id="go-code" readonly autocomplete="off">
+                <a id="go-oauth-link" target="_blank" rel="noopener noreferrer">認証ページを開く ↗</a>
+                <p id="go-auth-status" role="status" aria-live="polite"></p>
+                <button id="go-oauth-cancel" type="button" class="secondary">認証を中止</button>
+              </div>
+              <details><summary>APIキーで接続（代替）</summary><form id="go-form" class="form"><label>Go APIキー<input id="go-key" type="password" autocomplete="off" required></label><button class="secondary" type="submit">接続を確認して登録</button></form></details>
+              <button class="quiet danger" data-disconnect="opencode-go">接続を解除</button>
+            </div>
           </div>
           <div class="panel wide"><div class="panel-heading"><div><h2>利用モデル</h2><p id="active-model">未選択</p></div><button id="refresh-providers" class="secondary">更新</button></div><form id="model-form" class="content model-form"><label>プロバイダー<select id="provider-select"><option value="chatgpt">ChatGPT / Codex</option><option value="opencode-go">OpenCode Go</option></select></label><button id="load-models" type="button" class="secondary">モデルを取得</button><label>モデル<select id="model-select" required><option value="">モデルを取得する</option></select></label><button class="primary" type="submit">使用するモデルを設定</button></form></div>
           <div class="panel wide"><div class="panel-heading"><div><h2>APIトークン</h2><p>OpenAI互換エンドポイント</p></div></div><form id="api-form" class="content form"><label>エンドポイント<input id="api-endpoint" type="url" required placeholder="https://api.example.com/v1/chat/completions"></label><label>モデル<input id="api-model" required></label><label>トークン<input id="api-token" type="password" required autocomplete="off"></label><button class="secondary" type="submit">トークンを登録</button></form></div>

@@ -1,12 +1,14 @@
 import base64
 import hashlib
 import json
+import math
+import re
 import os
 import secrets
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit, parse_qs
+from urllib.parse import urlencode, urlsplit, parse_qs, urljoin
 
 import jwt
 from network import public_http
@@ -20,7 +22,10 @@ RESOURCE = "https://api.openai.com/v1"
 CALLBACK = "http://127.0.0.1:1455/auth/callback"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 GO = "https://opencode.ai/inference/go"
+GO_CONSOLE = "https://opencode.ai/console"
+GO_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 pending = None
+go_pending = None
 
 
 def read_file(name):
@@ -199,12 +204,235 @@ def disconnect_chatgpt():
     return {"remote_revoked": confirmed}
 
 
+class GoAuthError(ValueError):
+    pass
+
+
+def go_text(value, maximum=8192):
+    return isinstance(value, str) and 0 < len(value) <= maximum and all(33 <= ord(c) <= 126 for c in value)
+
+
+def go_client():
+    saved = read_file("opencode-go-client.json")
+    if saved:
+        if not go_text(saved.get("client_id"), 512):
+            raise GoAuthError("go_client_registration_failed")
+        return saved["client_id"]
+    # Console registration accepts code/refresh metadata; the issued public client also uses the device grant.
+    payload = {"client_name": "Curatorium", "redirect_uris": ["http://127.0.0.1:1455/opencode/callback"],
+               "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+               "token_endpoint_auth_method": "none"}
+    try:
+        result = request_json("POST", GO_CONSOLE + "/auth/oauth/register", json.dumps(payload).encode(),
+                              {"Content-Type": "application/json", "User-Agent": "Curatorium"})
+        client = result.get("client_id")
+        if not go_text(client, 512) or result.get("token_endpoint_auth_method", "none") != "none" or result.get("client_secret"):
+            raise ValueError("invalid public client")
+    except (OSError, ValueError):
+        raise GoAuthError("go_client_registration_failed") from None
+    save_file("opencode-go-client.json", {"client_id": client})
+    return client
+
+
+def go_device_attempt(response, owner, client):
+    code, user_code, raw_uri = (response.get(k) for k in ("device_code", "user_code", "verification_uri_complete"))
+    lifetime, interval = response.get("expires_in"), response.get("interval", 5)
+    if (not go_text(code) or not go_text(user_code, 64) or not isinstance(raw_uri, str)
+        or not 0 < len(raw_uri) <= 4096 or type(lifetime) is not int or lifetime <= 0
+        or type(interval) is not int or not 0 <= interval <= 600):
+        raise GoAuthError("go_invalid_authorization")
+    uri = urljoin(GO_CONSOLE + "/", raw_uri)
+    parts = urlsplit(uri)
+    if (parts.scheme, parts.netloc, parts.path.rstrip("/")) != ("https", "opencode.ai", "/console/device") or parts.fragment:
+        raise GoAuthError("go_invalid_authorization")
+    stamp = time.monotonic()
+    interval = max(5, interval)
+    return {"owner": owner, "id": secrets.token_urlsafe(24), "client_id": client,
+            "device_code": code, "user_code": user_code, "url": uri, "interval": interval,
+            "expires": stamp + min(lifetime, 600), "next": stamp + interval}
+
+
+def go_attempt_view(attempt):
+    stamp = time.monotonic()
+    return {"id": attempt["id"], "url": attempt["url"], "user_code": attempt["user_code"],
+            "expires_in": max(0, math.ceil(attempt["expires"] - stamp)),
+            "retry_after": max(1, math.ceil(attempt["next"] - stamp))}
+
+
+def go_begin(owner):
+    global go_pending
+    if not isinstance(owner, str) or not owner:
+        raise GoAuthError("go_invalid_authorization")
+    if go_pending and go_pending["expires"] > time.monotonic():
+        if go_pending["owner"] != owner:
+            raise GoAuthError("go_authorization_in_progress")
+        return go_attempt_view(go_pending)
+    go_pending = None
+    client = go_client()
+    try:
+        response = request_json("POST", GO_CONSOLE + "/auth/device/code",
+                                json.dumps({"client_id": client, "supports_org_scope": True}).encode(),
+                                {"Content-Type": "application/json", "User-Agent": "Curatorium"})
+        go_pending = go_device_attempt(response, owner, client)
+    except (OSError, ValueError):
+        raise GoAuthError("go_auth_start_failed") from None
+    return go_attempt_view(go_pending)
+
+
+def go_token_response(fields):
+    return public_http("POST", GO_CONSOLE + "/auth/device/token", json.dumps(fields).encode(),
+                       {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Curatorium"})
+
+
+def go_token_record(response, client, previous=None):
+    access, refresh = response.get("access_token"), response.get("refresh_token")
+    lifetime = response.get("expires_in")
+    org = response.get("org_id")
+    if previous is not None and org is None:
+        org = previous["org_id"]
+    if not isinstance(org, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", org):
+        raise GoAuthError("go_workspace_required")
+    if previous is not None and org != previous["org_id"]:
+        raise GoAuthError("go_workspace_changed")
+    if (not go_text(access, 65536) or not go_text(refresh, 65536) or
+        type(lifetime) is not int or lifetime <= 0 or str(response.get("token_type", "Bearer")).lower() != "bearer"):
+        raise GoAuthError("go_invalid_token")
+    return {"method": "oauth", "client_id": client, "access_token": access,
+            "refresh_token": refresh, "expires_at": int(time.time()) + lifetime, "org_id": org,
+            "sessions": previous["sessions"] if previous else {}}
+
+
+def go_headers(record):
+    if record.get("method") == "oauth":
+        return {**bearer(record["access_token"]), "x-org-id": record["org_id"]}
+    return bearer(record["key"])
+
+
+def go_catalog(record):
+    if record.get("method") == "oauth":
+        # The account-scoped catalog contains opencode-go only for a Go workspace.
+        document = request_json("GET", GO_CONSOLE + "/api/v1/models", headers={**go_headers(record), "User-Agent": "Curatorium"})
+        provider = document.get("opencode-go")
+        if not isinstance(provider, dict) or not isinstance(provider.get("models"), dict):
+            raise GoAuthError("go_subscription_required")
+        entries = list(provider["models"].values())
+    else:
+        document = request_json("GET", GO + "/v1/models", headers=go_headers(record))
+        entries = document.get("data", [])
+    if not isinstance(entries, list):
+        raise GoAuthError("go_invalid_catalog")
+    return [{"id": m["id"], "name": m.get("name", m["id"])}
+            for m in entries if isinstance(m, dict) and m.get("type") == "chat" and isinstance(m.get("id"), str)][:100]
+
+
+def go_poll(owner, attempt_id):
+    global go_pending
+    attempt = go_pending
+    if not attempt or attempt["owner"] != owner or attempt["id"] != attempt_id:
+        raise GoAuthError("go_authorization_expired")
+    stamp = time.monotonic()
+    if attempt["expires"] <= stamp:
+        go_pending = None
+        raise GoAuthError("go_authorization_expired")
+    if attempt["next"] > stamp:
+        return {"state": "pending", "retry_after": math.ceil(attempt["next"] - stamp)}
+    attempt["next"] = stamp + attempt["interval"]
+    try:
+        status, _, raw = go_token_response({"grant_type": GO_DEVICE_GRANT, "device_code": attempt["device_code"],
+                                            "client_id": attempt["client_id"]})
+    except OSError:
+        attempt["interval"] += 5
+        attempt["next"] = time.monotonic() + attempt["interval"]
+        return {"state": "pending", "retry_after": attempt["interval"]}
+    if status == 429 or status >= 500:
+        attempt["interval"] += 5
+        attempt["next"] = time.monotonic() + attempt["interval"]
+        return {"state": "pending", "retry_after": attempt["interval"]}
+    try:
+        response = json.loads(raw)
+        if not isinstance(response, dict):
+            raise ValueError("invalid response")
+    except ValueError:
+        go_pending = None
+        raise GoAuthError("go_invalid_authorization") from None
+    if response.get("error") in ("authorization_pending", "slow_down"):
+        if response["error"] == "slow_down":
+            attempt["interval"] += 5
+        attempt["next"] = time.monotonic() + attempt["interval"]
+        return {"state": "pending", "retry_after": attempt["interval"]}
+    go_pending = None
+    if response.get("error") == "access_denied":
+        raise GoAuthError("go_authorization_denied")
+    if response.get("error") == "expired_token":
+        raise GoAuthError("go_authorization_expired")
+    if not 200 <= status < 300 or response.get("error"):
+        raise GoAuthError("go_authorization_failed")
+    credential = go_token_record(response, attempt["client_id"])
+    try:
+        if not go_catalog(credential):
+            raise GoAuthError("go_subscription_required")
+    except GoAuthError:
+        raise
+    except (OSError, ValueError):
+        raise GoAuthError("go_catalog_failed") from None
+    save_file("opencode-go.json", credential)
+    return {"state": "connected", "workspace": credential["org_id"]}
+
+
+def go_cancel(owner, attempt_id):
+    global go_pending
+    if go_pending and go_pending["owner"] == owner and go_pending["id"] == attempt_id:
+        go_pending = None
+        return {"cancelled": True}
+    return {"cancelled": False}
+
+
+def go_access():
+    record = read_file("opencode-go.json")
+    if not record:
+        raise GoAuthError("go_not_connected")
+    if record.get("method") != "oauth":
+        return record
+    if record.get("reauth_required"):
+        raise GoAuthError("go_reauthentication_required")
+    if record["expires_at"] <= int(time.time()) + 60:
+        status, _, raw = go_token_response({"grant_type": "refresh_token", "client_id": record["client_id"],
+                                            "refresh_token": record["refresh_token"]})
+        response = json.loads(raw)
+        if not isinstance(response, dict):
+            raise GoAuthError("go_invalid_token")
+        if response.get("error") in ("invalid_grant", "invalid_token", "access_denied"):
+            record["reauth_required"] = True
+            save_file("opencode-go.json", record)
+            raise GoAuthError("go_reauthentication_required")
+        if not 200 <= status < 300 or response.get("error"):
+            raise GoAuthError("go_refresh_failed")
+        try:
+            record = go_token_record(response, record["client_id"], record)
+        except GoAuthError:
+            record["reauth_required"] = True
+            save_file("opencode-go.json", record)
+            raise
+        save_file("opencode-go.json", record)
+    return record
+
+
 def go_connect(key):
-    if not isinstance(key, str) or not key or len(key) > 8192 or "\r" in key or "\n" in key:
-        raise ValueError("invalid_key")
+    global go_pending
+    if not go_text(key):
+        raise GoAuthError("go_invalid_key")
     request_json("GET", GO + "/v1/usage", headers=bearer(key))
-    save_file("opencode-go.json", {"key": key, "sessions": {}})
+    go_pending = None
+    save_file("opencode-go.json", {"method": "key", "key": key, "sessions": {}})
     return {"connected": True}
+
+
+def disconnect_go():
+    global go_pending
+    go_pending = None
+    record = read_file("opencode-go.json")
+    (DATA / "opencode-go.json").unlink(missing_ok=True)
+    return {"disconnected": True, "remote_revoked": False, "method": record.get("method", "key") if record else None}
 
 
 def models(provider):
@@ -213,13 +441,7 @@ def models(provider):
         return [{"id": m["slug"], "name": m.get("display_name", m["slug"])}
                 for m in doc["models"] if m.get("visibility") == "list" and isinstance(m.get("slug"), str)][:100]
     if provider == "opencode-go":
-        record = read_file("opencode-go.json")
-        if not record:
-            raise ValueError("go_not_connected")
-        document = request_json("GET", GO + "/v1/models", headers=bearer(record["key"]))
-        entries = document.get("data", document.get("models", []))
-        return [{"id": m["id"], "name": m.get("name", m["id"])}
-                for m in entries if isinstance(m, dict) and m.get("type") == "chat" and isinstance(m.get("id"), str)][:100]
+        return go_catalog(go_access())
     raise ValueError("unknown_provider")
 
 
@@ -255,21 +477,27 @@ def infer(provider, model, source, messages):
             raise ValueError("incomplete_stream")
         return "".join(chunks)
     if provider == "opencode-go":
-        record = read_file("opencode-go.json")
-        if not record:
-            raise ValueError("go_not_connected")
+        record = go_access()
         if source not in record["sessions"]:
             record["sessions"][source] = "ses_" + uuid.uuid4().hex
             save_file("opencode-go.json", record)
-        headers = {"Authorization": "Bearer " + record["key"], "Content-Type": "application/json",
-                   "x-opencode-session": record["sessions"][source]}
-        result = request_json("POST", GO + "/openai/v1/chat/completions",
+        headers = {**go_headers(record), "Content-Type": "application/json", "User-Agent": "Curatorium", "x-opencode-session": record["sessions"][source]}
+        status, _, raw = public_http("POST", GO + "/openai/v1/chat/completions",
             json.dumps({"model": model, "messages": messages, "max_tokens": 2048}).encode(), headers)
-        return result["choices"][0]["message"]["content"]
+        if status == 401 and record.get("method") == "oauth":
+            record["reauth_required"] = True
+            save_file("opencode-go.json", record)
+            raise GoAuthError("go_reauthentication_required")
+        if not 200 <= status < 300:
+            raise ValueError("provider_request_failed")
+        return json.loads(raw)["choices"][0]["message"]["content"]
     raise ValueError("unknown_provider")
 
 
 def status():
     chatgpt, go, active = read_file("chatgpt.json"), read_file("opencode-go.json"), read_file("active-provider.json")
     return {"chatgpt": {"connected": bool(chatgpt), "email": chatgpt.get("email") if chatgpt else None},
-            "opencode-go": {"connected": bool(go)}, "active": active}
+            "opencode-go": {"connected": bool(go) and not go.get("reauth_required"),
+                            "method": go.get("method", "key") if go else None,
+                            "workspace": go.get("org_id") if go else None,
+                            "reauth_required": bool(go and go.get("reauth_required"))}, "active": active}

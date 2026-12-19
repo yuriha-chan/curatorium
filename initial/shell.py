@@ -1,16 +1,21 @@
+import math
 import os
 import selectors
 import signal
 import subprocess
+import time
 
 from sdk import serve
 
+DEFAULT_TIMEOUT_SECONDS = 60
 
-def execute(command, cwd, client=None):
+
+def execute(command, cwd, client=None, *, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(cwd), "LANG": "C.UTF-8", "TMPDIR": "/tmp"}
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         if key in os.environ:
             env[key] = os.environ[key]
+    deadline = time.monotonic() + timeout_seconds
     process = subprocess.Popen(
         ["/bin/sh", "-c", command], cwd=cwd,
         env=env,
@@ -25,7 +30,11 @@ def execute(command, cwd, client=None):
             if client is not None:
                 selector.register(client, selectors.EVENT_READ, "client")
             while process.poll() is None or any(key.data != "client" for key in selector.get_map().values()):
-                for key, _ in selector.select(0.1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    reason = "timeout"
+                    break
+                for key, _ in selector.select(min(0.1, remaining)):
                     if key.data == "client":
                         reason = "disconnected"
                         break
@@ -52,9 +61,16 @@ def handle(source, request, client=None):
     if source != "dialogue":
         return {"error": "denied"}
     command = request.get("command")
-    if set(request) != {"op", "command"} or request["op"] != "run" or not isinstance(command, str) or not command or "\x00" in command:
+    if set(request) not in ({"op", "command"}, {"op", "command", "timeout_seconds"}) or request["op"] != "run" or not isinstance(command, str) or not command or "\x00" in command:
         return {"error": "invalid_command"}
-    return {"ok": execute(command, "/data", client)}
+    timeout = request.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
+    try:
+        valid_timeout = type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
+    except OverflowError:
+        valid_timeout = False
+    if not valid_timeout:
+        return {"error": "invalid_timeout"}
+    return {"ok": execute(command, "/data", client, timeout_seconds=timeout)}
 
 
 if __name__ == "__main__":

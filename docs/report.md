@@ -38,3 +38,7 @@ ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://develo
 設計上の資源制限の方針と個々の実装上限の関係はdocs/design.mdとdocs/rules.mdに記述し、撤廃項目と維持する認証・形式上の制約はdocs/limits.mdに整理した。資源ポリシーを新たに実装せず、主体・ACL・credentialの責任境界を維持した。
 
 固定フレームワークのコンパイル、ExUnit 16件（Unix socketの1件除外）、Webクライアントのコンパイル、ExUnit 3件（Unix socketの1件除外）、TypeScriptのビルド、Python unittest 38件（Unix socketを必要とする1件skip）を確認した。40件を超えるコンテナ定義、32件を超えるスケジューラー対象、130件の共有ファイル・配送キュー、2MBのJSONとシェル出力、接続先のacceptを待つ認可済みrelay、34件のパスキー登録を検証した。実行環境はfilesystem Unix socketのbindを許可しないため、その経路及び実機Podmanの移行は確認していない。JSONフレームとrelayの検証には実際のTCP socket pairを使用した。認可された接続にサービス側の応答がない場合、独自の期限を持たず、接続終了または構成変更を待つ。
+
+## ツール結果とshellタイムアウト
+
+明示された16,000文字の文脈保護とshellの既定60秒・呼出しごとの期限指定を実装した。Python unittest 41件成功、Unix socketを必要とする1件skip。複数推論・複数ツール呼出し、Unicodeテキストの通知込み16,000文字、ネイティブとDSMLの結果受け渡し、モデル切替用履歴への短縮済み結果保存、期限超過時の部分出力、期限の上書き、既定の60秒指定を確認した。Shellとdialogue以外の実行コードは変更していない。

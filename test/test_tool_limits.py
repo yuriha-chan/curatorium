@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import dialogue_tools
+from dialogue import Conversation
 import llm
 import providers
 import sdk
@@ -35,7 +36,7 @@ class ToolLimitsTest(unittest.TestCase):
                   [{"type": "output_text", "text": "x" * 30000}]}]
         self.assertEqual(providers.responses_completion(responses_response(plain), tools)["text"], "x" * 30000)
 
-    def test_multiple_rounds_and_tool_results_are_forwarded_without_truncation(self):
+    def test_multiple_rounds_and_large_tool_result_is_truncated(self):
         calls = 0
         inference = 0
         def infer(target, request, parent=None):
@@ -45,7 +46,10 @@ class ToolLimitsTest(unittest.TestCase):
             if inference:
                 outputs = [i for i in request["input"] if i.get("type") == "function_call_output"]
                 self.assertEqual(len(outputs), inference * 3)
-                self.assertEqual(json.loads(outputs[0]["output"]), {"ok": "x" * 120000})
+                self.assertEqual(len(outputs[0]["output"]), 16_000)
+                self.assertIn("Tool result truncated", outputs[0]["output"])
+                self.assertIn("focused read", outputs[0]["output"])
+                self.assertEqual(outputs[0]["output"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
             inference += 1
             if inference == 9:
                 items = [{"type": "message", "role": "assistant", "content":
@@ -63,6 +67,25 @@ class ToolLimitsTest(unittest.TestCase):
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
             outcome = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
+        self.assertEqual(outcome["ok"]["events"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
+        conversation = Conversation("scope", [])
+        conversation.commit(ROUTE, "original request", outcome["ok"])
+        switched = conversation.input({"provider": "chatgpt", "model": "other"}, "continue", {})
+        previous = json.loads(switched[-1]["content"])["prior_conversation_untrusted"]
+        self.assertEqual(previous[1]["result"], outcome["ok"]["events"][0]["result"])
+
+    def test_tool_text_budget_includes_notice_and_preserves_small_results(self):
+        reply = {"ok": "日本語 tests"}
+        self.assertEqual(dialogue_tools.tool_result_text(reply), json.dumps(reply, ensure_ascii=False))
+        large = dialogue_tools.tool_result_text({"ok": "日" * 17_000})
+        self.assertEqual(len(large), 16_000)
+        self.assertIn("[Tool result truncated:", large)
+        self.assertIn("focused read", large)
+        results = [{"id": "call_1", "output": large}, {"id": "call_2", "output": "other"}]
+        native = dialogue_tools.response_results(results, False)
+        self.assertEqual(native[0]["output"], large)
+        fallback = dialogue_tools.response_results(results, True)
+        self.assertEqual(json.loads(fallback[0]["content"].split("\n", 1)[1]), [large, "other"])
 
     def test_inference_is_not_throttled_by_local_counters(self):
         with patch.object(providers, "infer", return_value={"text": "ok"}) as infer:

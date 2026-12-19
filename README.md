@@ -188,3 +188,7 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 llmとhttpのmanifestにquota.pyが含まれている場合はfilesから削除できる。llmをdialogueより先に更新する。シェル・HTTP・authの変更は対応するsdk.pyと同じ定義変更に含める。authの設定ファイル、既存の認証情報、私有データを初期化しない。固定部分の再起動時はgatewayのパス・Podmanの実行設定を適用するため、既存の管理対象コンテナを構成と私有データを保持して再作成する。
 
 認証の有効期間を管理者が指定する場合は、auth定義内の `auth_config.json` に正の秒数 `session_seconds`、`sudo_seconds`、`challenge_seconds` を明示する。短時間のsudo JWT、署名検証、セッションへの束縛、使い切りchallengeは維持される。指定がなければ既存の認証契約との互換性を保つ。
+
+対話がLLMへ返す各ツール結果は16,000 Unicode文字以内であり、この範囲に切り詰め通知を含める。超過した場合は部分結果であることと、focused read（対象ファイルの特定行を読む、検索範囲を絞る等）を促すメッセージを返す。会話のツール実行件数やコンテナ間RPCには同じ上限を適用しない。shellの既定実行期限は60秒で、ツール引数 `timeout_seconds` に正の有限秒数を指定すれば呼出しごとに変更できる。例えば `{"command":"python3 script.py","timeout_seconds":180}` で180秒を指定する。期限超過時は停止理由 `timeout` と、その時点までの標準出力・標準エラーが返る。
+
+この二つの機能だけを既存構成に反映する場合は、shell定義の `initial/shell.py` と `initial/shell.md`、続いてdialogue定義の `initial/dialogue_tools.py` と `initial/dialogue.md` を更新する（固定フレームワーク、Web、共通SDKの再ビルド・更新は不要）。

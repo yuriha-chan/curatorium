@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import llm
 import providers
 from dialogue_tools import TOOLS, response_results
-from dialogue import Conversation, CONVERSATIONS, open_conversation
+from dialogue import Conversation
 
 
 MESSAGES = [{"role": "system", "content": "Use tools."}, {"role": "user", "content": "Inspect."}]
@@ -26,11 +26,9 @@ def responses_response(items):
 class NativeToolsTest(unittest.TestCase):
     def setUp(self):
         llm.MODEL_ROUTES.clear()
-        CONVERSATIONS.clear()
 
     def tearDown(self):
         llm.MODEL_ROUTES.clear()
-        CONVERSATIONS.clear()
 
     def test_native_chat_call_and_reasoning_roundtrip(self):
         request = providers.chat_payload("deepseek-flash", MESSAGES, TOOLS)
@@ -117,7 +115,7 @@ class NativeToolsTest(unittest.TestCase):
     def test_context_continues_across_models_without_foreign_reasoning(self):
         route = llm.route_reference({"provider": "opencode-go", "model": "model-a"})
         other = llm.route_reference({"provider": "chatgpt", "model": "model-b"})
-        handle, state = open_conversation("scope-a", None, [])
+        state = Conversation()
         inputs = state.input(route, "Inspect.", {"running": True})
         reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "private-reasoning"}
         call = {"type": "function_call", "id": "fc_1", "call_id": "call_a",
@@ -127,14 +125,6 @@ class NativeToolsTest(unittest.TestCase):
         events = [{"tool": "shell", "arguments": {"command": "pwd"}, "result": output["output"]},
                   {"role": "assistant", "content": "Done"}]
         state.commit(route, "Inspect.", {"history": inputs + [reasoning, call, output, assistant], "events": events})
-        CONVERSATIONS[handle] = state
-        state.lock.release()
-        with self.assertRaisesRegex(ValueError, "conversation_unavailable"):
-            open_conversation("scope-b", handle, [])
-        returned, state = open_conversation("scope-a", handle, [])
-        self.assertEqual(returned, handle)
-        with self.assertRaisesRegex(ValueError, "conversation_busy"):
-            open_conversation("scope-a", handle, [])
         same = state.input(route, "Continue.", {})
         self.assertIn(reasoning, same)
         self.assertIn(output, same)
@@ -145,7 +135,6 @@ class NativeToolsTest(unittest.TestCase):
         self.assertEqual(previous, [{"role": "user", "content": "Inspect."}, *events])
         state.commit(other, "Continue with another model.", {"history": switched + [assistant],
             "events": [{"role": "assistant", "content": "Done again"}]})
-        state.lock.release()
         self.assertEqual(len(state.history), 5)
         self.assertIn("Done again", json.dumps(state.input(route, "Switch back.", {})))
         self.assertNotIn("private-reasoning", json.dumps(state.input(route, "Switch back.", {})))
@@ -160,7 +149,7 @@ class NativeToolsTest(unittest.TestCase):
             llm.pinned_route(route)
         replacement = llm.route_reference({"provider": "opencode-go", "model": "a"})
         self.assertNotEqual(route["context"], replacement["context"])
-        state = Conversation("scope-a", [])
+        state = Conversation()
         for n in range(13):
             inputs = state.input(route, f"Request {n}", {})
             assistant = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}

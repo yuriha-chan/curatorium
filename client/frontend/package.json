@@ -1,6 +1,16 @@
 {
   "name": "curatorium-client",
   "private": true,
-  "scripts": {"build": "tsc --project tsconfig.json"},
-  "devDependencies": {"typescript": "^5.9.3"}
+  "scripts": {
+    "build": "tsc --project tsconfig.json --noEmit && esbuild app.ts --bundle --format=esm --minify --outfile=../priv/static/app.js"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "markdown-it": "^15.1.1"
+  }
 }

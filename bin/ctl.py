@@ -73,7 +73,7 @@ def main():
             raise SystemExit("cancelled")
         review = proposal["review"]
         digest = hashlib.sha256(review.encode()).hexdigest() if isinstance(review, str) else None
-        response = authorized(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest})
+        response = authorized(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest, "expected_epoch": proposal["epoch"]})
     else:
         request = {"op": op.replace("-", "_")}
         if hasattr(args, "id"):

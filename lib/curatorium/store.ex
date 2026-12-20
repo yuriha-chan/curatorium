@@ -1,7 +1,7 @@
 defmodule Curatorium.Store do
   alias Exqlite.Sqlite3, as: S
 
-  @execution_kinds "'activity','change_proposed','change_approved','change_rejected','task_rolled_back'"
+  @execution_kinds "'activity','change_proposed','change_approved','change_rejected','task_rolled_back','change_applied'"
 
   def open(path) do
     {:ok, db} = S.open(path)
@@ -38,6 +38,12 @@ defmodule Curatorium.Store do
     """)
     unless Enum.any?(query(db, "PRAGMA table_info(messages)"), fn row -> Enum.at(row, 1) == "event_id" end) do
       :ok = S.execute(db, "ALTER TABLE messages ADD COLUMN event_id INTEGER")
+    end
+    unless Enum.any?(query(db, "PRAGMA table_info(proposals)"), fn row -> Enum.at(row, 1) == "title" end) do
+      :ok = S.execute(db, "ALTER TABLE proposals ADD COLUMN title TEXT")
+    end
+    unless Enum.any?(query(db, "PRAGMA table_info(proposals)"), fn row -> Enum.at(row, 1) == "submitted_epoch" end) do
+      :ok = S.execute(db, "ALTER TABLE proposals ADD COLUMN submitted_epoch INTEGER; UPDATE proposals SET submitted_epoch=epoch")
     end
     db
   end

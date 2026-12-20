@@ -94,3 +94,20 @@ html,body{height:100%;overflow:hidden}
   .config-container .action-row{width:100%}
   .config-editor input,.config-editor textarea,.config-editor select{font-size:16px}
 }
+
+.chat-model-row{flex-wrap:wrap}
+.chat-model-row #chat-model{flex:1 1 140px;min-width:90px}
+.chat-model-row #chat-effort{flex:0 1 auto;max-width:140px}
+.chat-activity{padding:7px 16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px;flex:none;border-top:1px solid var(--line)}
+.message.assistant .bubble{white-space:normal}
+.message.assistant .bubble p,.message.assistant .bubble ul,.message.assistant .bubble ol,.message.assistant .bubble blockquote{margin:.6em 0}
+.message.assistant .bubble>:first-child,.markdown>:first-child{margin-top:0}
+.message.assistant .bubble>:last-child,.markdown>:last-child{margin-bottom:0}
+.message.assistant .bubble h1,.message.assistant .bubble h2,.message.assistant .bubble h3,.message.assistant .bubble h4,.message.assistant .bubble h5,.message.assistant .bubble h6,.markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6{font-size:1.2em;line-height:1.4;margin:1em 0 .5em}
+.message.assistant .bubble pre,.markdown pre{max-height:none;white-space:pre;overflow:auto;overflow-wrap:normal}
+.message.assistant .bubble code,.markdown code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.9em}
+.message.assistant .bubble table,.markdown table{border-collapse:collapse;max-width:100%;display:block;overflow:auto}
+.message.assistant .bubble th,.message.assistant .bubble td,.markdown th,.markdown td{padding:7px;border:1px solid var(--line)}
+.message.assistant .bubble img,.markdown img{max-width:100%}
+.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-section{color:#8733a3}.hljs-string,.hljs-attr,.hljs-regexp{color:#2c7853}.hljs-number,.hljs-symbol,.hljs-built_in{color:#a96016}.hljs-comment,.hljs-quote{color:#76827a}.hljs-title,.hljs-function,.hljs-selector-class{color:#195b9c}
+@media(max-width:780px){.sidebar .nav-button{font-size:clamp(10px,2.65vw,12px);min-width:0}.chat-model-row{padding:4px 8px;gap:4px}.chat-model-row button{padding:5px 4px;font-size:11px}.chat-model-row #chat-effort{max-width:98px}.chat-model-row #chat-model{flex-basis:96px}.chat-activity{padding:5px 10px}}

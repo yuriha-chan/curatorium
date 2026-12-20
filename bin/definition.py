@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--network", action="store_true")
     parser.add_argument("--protocol", type=Path, help="service request/response contract")
     parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--workspace", action="store_true", help="shared /shared workspace for dialogue or shell")
     parser.add_argument("--endpoint", choices=("admin", "user", "auth"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("command", nargs="+")
@@ -32,6 +33,10 @@ def main():
     manifest = {"name": args.name, "kind": args.kind, "image": image, "command": args.command,
                 "files": files, "security": args.security.read_text(), "network": args.network,
                 "shared": args.shared, "endpoint": args.endpoint}
+    if args.workspace:
+        if args.name not in ("dialogue", "shell"):
+            parser.error("--workspace requires dialogue or shell")
+        manifest["workspace"] = True
     if args.protocol:
         if args.kind != "service":
             parser.error("--protocol requires --kind service")

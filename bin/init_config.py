@@ -26,7 +26,7 @@ def main():
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
-        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py"], False, "user"),
+        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
@@ -37,7 +37,7 @@ def main():
             "name": name, "kind": kind, "image": image, "command": ["python3", "/curatorium/code/" + script],
             "files": {f: (ROOT / "initial" / f).read_text() for f in [script, *files]},
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
-            "network": network, "shared": False, "endpoint": endpoint
+            "network": network, "shared": False, "endpoint": endpoint, **({"workspace": True} if name in ("shell", "dialogue") else {})
         })
     for manifest in manifests:
         if manifest["name"] == "http":

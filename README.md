@@ -73,21 +73,21 @@ LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in wi
 
 LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]}`、Responses推論 `{"op":"responses","input":[...],"tools":[...],"allow_tools":true}`、Chat Completions推論 `{"op":"chat_completions","messages":[...],"tools":[...],"allow_tools":true}` を提供する。toolsは任意で、各関数のname、description、parameters（JSON Schema）の配列である。明示的な推論APIの返値 `{"ok":{"text":"...","calls":[...],"history":[...],"fallback":false}}` は一回の推論に対応し、呼出し元がhistoryのモデル出力とツール結果を次回のinput/messagesへ追加する。Responsesの結果はfunction_call_outputのcall_id、Chat Completionsの結果はrole:toolのtool_call_idを使用する。ChatGPTプラン接続はResponsesのみ対応する。指定がなければ既定モデルを使用し、dialogueとrootはresolve_modelで確認したモデル参照を各呼出しのrouteに指定できる。LLMサービスは会話履歴を保持しない。
 
-対話コンテナは認証済みセッションに束縛した会話識別子と、プロバイダーに依存しないユーザー入力・応答・ツール結果を私有メモリに保持する。同じモデルと認証接続ではResponsesの出力項目を再送し、切替時には過去の会話とツール結果をデータとして渡す。別モデルには以前の暗号化推論やプロバイダー固有IDを送信しない。会話の時間・回数・状態数による打切りは行わない。LLMサービスの再起動・モデル変更では会話を失わない。対話コンテナ再起動時にはブラウザの表示履歴から再開する（非表示のツール履歴は失われる）。
+対話コンテナは単一の会話識別子とモデル非依存のユーザー入力・応答・ツール結果を専用 /data/conversation.json に記録する。同じモデル・認証接続では現在のResponses出力項目を再送し、モデル切替・コンテナ再起動時には永続化された意味履歴から再構成する。別モデルに以前の暗号化推論やプロバイダー固有IDを送信しない。時間・回数・履歴量による自動破棄は行わない。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
 既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、http、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
-構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。たとえば対話ツールを更新するには `initial/dialogue.py`、`initial/dialogue_tools.py` と `initial/dialogue.md`、ChatGPT認証・モデル一覧取得・プロバイダー応答処理を更新するには、llm定義で `initial/providers.py`、`initial/llm.py`、`initial/network.py`、`initial/llm.md` を選択する。モデル一覧を通常のログイン権限で参照できるようにするには、root定義の `initial/root.py` と `initial/root.md` も更新する。変更案を確認して提案を登録し、通常のレビュー・sudo承認を一件ずつ実行する。既存の認証情報や私有データは維持される。Webクライアント自体は配信ファイルとソースの置換・再コンパイル・再起動で更新する。ツール呼出し契約を移行するときはWebクライアント、llm定義、dialogue定義の順に更新する。
+構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。固定部分・初期コンテナ・Webの更新手順は下記の「既存環境の更新」を参照。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。双方がauthサービスに認証を照会する。対話コンテナはLLMサービスのresponsesに構成情報と関数のJSON Schemaを渡し、各プロバイダーのネイティブな構造化要求に基づいて隔離シェル、定義参照、サービス呼出し、構成変更の提案を実行する。シェルは専用コンテナの私有 /data で実行し、ホストや他のコンテナのファイルには接続しない。通常の会話本文をJSON命令として実行しない。対話コンテナがツール結果を実際の呼出しIDに対応させ、モデル接続が同じ場合に限りプロバイダーのResponses出力項目を引き継ぐ。提案結果は対話画面から構成管理画面に移動して確認できる。対話は承認権限を持たない。構成管理画面では「コンテナを追加」または各コンテナの「定義」「起動／停止を提案」「権限を編集」を使用する。接続・メッセージ・スケジューラーの各欄から、接続元と接続先を選んだ許可／撤回や定期実行設定を提案できる。例えばdialogueからHTTPサービスへの接続を許可する場合、「サービス接続」の「許可を追加」を開き、送信元dialogue、接続先http、許可を選択して登録する。提案詳細、監査記録、復元内容も構造化して表示し、通常操作でJSONを読み書きする必要はない。JSONによる直接の提案は「詳細操作（JSONによる提案）」に残す。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。対話履歴はdialogueの専用 /data/conversation.json に自動保存し、ログインや再起動後に復元される。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
 
-承認は当該構成に対するAIアドバイザリが記録され、提出者と承認者が権限を持つ場合にだけ適用される。承認に固定待機時間は設けない。承認画面は変更とレビューを表示し、明示的な確認を求める。構成変更が承認されると同一epochに対する未決の提案はstaleとなる。
+構成管理では定義、起動・停止、privilege、サービス接続、メッセージ許可、スケジューラーを同じ変更セットに順番に追加できる。タイトルを指定し、一件の提案として提出するか、sudoを経て直接適用する。起動・停止だけの提案はレビュー不要で、それ以外は全体を一度レビューし、言語と分量を指定できる。別の保留提案は変更後の構成で再検証し、有効ならレビューを解除して再レビュー可能にし、無効ならstaleとする。承認に待機時間はない。詳細APIのJSONは最終手段である。rootによる直接適用も構成・権限検証を経る。
 
 ### HTTP(S)プロキシ
 
@@ -121,7 +121,7 @@ https_proxy=http://127.0.0.1:3128
 | message_access | from, to, allow: メッセージ送信付与・剥奪 |
 | scheduler | settings: decider、targets、minutes、またはnull |
 
-定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。サービスはオプションのprotocol（JSON要求・応答の説明）を定義できる。対話はprotocolを公開した起動中のサービスへの許可済み接続をツールとして利用できる。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。
+定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。サービスはオプションのprotocol（JSON要求・応答の説明）を定義できる。対話はprotocolを公開した起動中のサービスへの許可済み接続をツールとして利用できる。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。 workspaceはshellとdialogueに限り指定可能な追加の真偽値で、/shared を提供する。
 
 ```sh
 python3 bin/definition.py --name example --kind task --image python:3-slim \
@@ -130,7 +130,7 @@ python3 bin/definition.py --name example --kind task --image python:3-slim \
 cat data/define-example.json # 管理画面の提案フォームに貼り付ける
 ```
 
-対話でサービスやタスクの設計を指示すると、現行のローカルイメージ、Python SDK、構成を参照して定義を提出できる。定義承認後、必要なサービス接続権限、メッセージ権限、起動を個別に提案する。各提案を承認後、対話で次の変更を指示する。例えば記憶サービスと整理タスクには、サービスとタスクの定義、起動、対話と整理タスクからサービスへの接続、必要ならLLM接続、スケジューラーへの整理タスクの追加が必要となる。指定された複数タスクはtickごとに順番に選択する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
+対話でサービスやタスクの設計を指示すると、現行のローカルイメージ、Python SDK、構成を参照して定義を提出できる。必要な定義・権限・接続・起動を同じ順序付き提案に含められる。例えば記憶サービスと整理タスクには、サービスとタスクの定義、起動、対話と整理タスクからサービスへの接続、必要ならLLM接続、スケジューラーへの整理タスクの追加が必要となる。指定された複数タスクはtickごとに順番に選択する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
 
 ## コンテナAPI
 
@@ -184,3 +184,19 @@ llmとhttpのmanifestにquota.pyが含まれている場合はfilesから削除�
 ツール結果とshellの実行期限を既存構成に反映する場合は、shell定義の `initial/shell.py` と `initial/shell.md`、続いてdialogue定義の `initial/dialogue_tools.py` と `initial/dialogue.md` を更新する（固定フレームワーク、Web、共通SDKの再ビルド・更新は不要）。
 
 実行イベントのshellタイトルだけを既存構成に反映する場合は、構成管理のdialogue定義で `initial/dialogue_tools.py` と `initial/dialogue.md` を置換し、提案・レビュー・承認を行う。shell定義、固定フレームワーク、Webの更新は不要である。
+
+## 共有ファイルと複数変更
+
+初期構成ではshellとdialogueにだけ共通の /shared（ホストの data/workspace）をマウントする。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からアップロード・ダウンロードできる。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
+
+## 既存環境の更新
+
+既存のSQLite、専用データ、パスキーやLLM認証を保持するため data/ は上書きせず、既存システムを停止した上でバックアップを取る。新しいソースを展開し、次の手順で更新する。bootstrap.json の再生成だけでは既存構成は更新されない。
+
+1. 固定フレームワークを `mix deps.get && mix compile` で更新し、再起動する。Webも `cd client && mix deps.get && mix compile` で更新して再起動する。ビルド済み静的ファイルは同梱している。TypeScriptから再生成する場合は `cd client/frontend && npm ci && npm run build` を実行する。
+2. 構成管理で最初にrootの定義を開き、`initial/root.py`、`initial/root.md`、`initial/sdk.py` を選択して置換し、単一の変更セットとして提案・レビュー・承認する。旧rootが動いている間は直接適用せず、他の構成を途中で変更しない。旧rootのレビュー・承認に必要な単一変更互換経路がある。旧rootでレビューを行うにはLLM接続が有効である必要がある。
+3. rootの再起動完了後、次の定義更新を一つの変更セットに追加し、sudo認証後に直接適用できる（既存のその他の定義項目は維持する）。
+   - llm: `initial/llm.py`、`initial/providers.py`、`initial/network.py`、`initial/sdk.py`、`initial/llm.md`
+   - dialogue: `initial/dialogue.py`、`initial/dialogue_tools.py`、`initial/workspace.py`、`initial/sdk.py`、`initial/dialogue.md`。共有作業領域を有効にする。
+   - shell: `initial/shell.md`。共有作業領域を有効にする。
+4. 全コンテナがrunningになった後、ページを再読み込みし、認証済み対話、モデル・effort選択、履歴、共有ファイルの往復、構成管理を確認する。旧版でメモリだけに保持していた対話履歴は自動移行しない。

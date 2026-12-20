@@ -19,6 +19,47 @@ defmodule CuratoriumClient.IPC do
     end
   end
 
+  def stream(target, payload, acc, emit) do
+    path = Path.join(Application.fetch_env!(:curatorium_client, :run), Map.fetch!(@paths, target))
+    case :gen_tcp.connect({:local, path}, 0, [:binary, {:active, false}, {:packet, :raw}]) do
+      {:ok, socket} ->
+        try do
+          case :gen_tcp.send(socket, Jason.encode!(payload) <> "\n") do
+            :ok -> stream_frames(socket, "", acc, emit)
+            {:error, _} -> {:error, "container_send_failed", acc}
+          end
+        after
+          :gen_tcp.close(socket)
+        end
+      {:error, _} -> {:error, "container_unavailable", acc}
+    end
+  end
+
+  defp stream_frames(socket, buffer, acc, emit) do
+    case :binary.match(buffer, "\n") do
+      :nomatch ->
+        case :gen_tcp.recv(socket, 0) do
+          {:ok, bytes} -> stream_frames(socket, buffer <> bytes, acc, emit)
+          {:error, _} -> {:error, "container_response_closed", acc}
+        end
+      {offset, 1} ->
+        <<line::binary-size(offset), "\n", rest::binary>> = buffer
+        case Jason.decode(line) do
+          {:ok, %{"event" => _} = frame} ->
+            case emit.(acc, frame) do
+              {:ok, next} -> stream_frames(socket, rest, next, emit)
+              _ -> {:error, "client_disconnected", acc}
+            end
+          {:ok, frame} when is_map(frame) ->
+            case emit.(acc, %{"event" => "result", "response" => frame}) do
+              {:ok, next} -> {:ok, next}
+              _ -> {:error, "client_disconnected", acc}
+            end
+          _ -> {:error, "container_response_invalid", acc}
+        end
+    end
+  end
+
   defp receive_response(socket, target, op) do
     case read_frame(socket) do
       {:ok, line} ->

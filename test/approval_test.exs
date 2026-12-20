@@ -21,34 +21,63 @@ defmodule Curatorium.ApprovalTest do
     Core.handle_call({:rpc, actor, request}, self(), state)
   end
 
-  test "a current reviewed proposal can be approved immediately by root" do
+  test "state-only approval, atomic mixed proposals, direct root changes and review rebasing" do
     db = Store.open(":memory:")
     cfg = Policy.empty()
       |> task("root", "admin")
       |> task("dialogue", "user")
+      |> task("worker", nil)
       |> change(%{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
-      |> change(%{"action" => "privilege", "name" => "dialogue", "privileges" => ["propose:state"]})
+      |> change(%{"action" => "privilege", "name" => "dialogue", "privileges" => ["propose:state", "propose:privilege"]})
     Store.transaction(db, fn ->
       Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
       Store.record_task_revisions(db, 0, cfg)
     end)
     state = %{db: db, epoch: 0, cfg: cfg, offers: %{}, relays: %{}, runtime: %{status: %{}}}
-    assert {:reply, %{"ok" => id}, ^state} = rpc(state, "dialogue", %{"op" => "propose",
-      "change" => %{"action" => "state", "name" => "dialogue", "running" => false}})
-    request = %{"op" => "decide", "id" => id, "approve" => true, "review_digest" => ""}
-    assert {:reply, %{"error" => "decision_denied"}, ^state} = rpc(state, "root", request)
-    review = "The proposed stop leaves the root task running."
+    stop = %{"action" => "state", "name" => "worker", "running" => false}
+    privileges = %{"action" => "privilege", "name" => "worker", "privileges" => ["events:read"]}
+    assert {:reply, %{"ok" => id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [stop, privileges], "title" => "Update worker"})
+    assert {:reply, %{"ok" => state_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [stop], "title" => "Stop worker"})
+    assert {:reply, %{"error" => "decision_denied"}, ^state} =
+      rpc(state, "root", %{"op" => "decide", "id" => id, "approve" => true, "expected_epoch" => 0})
+    review = "Review of combined changes"
+    assert {:reply, %{"ok" => legacy_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "change" => privileges})
     assert {:reply, %{"ok" => true}, ^state} =
+      rpc(state, "root", %{"op" => "record_review", "id" => legacy_id, "review" => review})
+    assert {:reply, %{"error" => "denied"}, ^state} =
       rpc(state, "root", %{"op" => "record_review", "id" => id, "review" => review})
+    assert {:reply, %{"ok" => true}, ^state} =
+      rpc(state, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 0})
+    assert {:reply, %{"ok" => %{"epoch" => 1}}, updated} =
+      rpc(state, "root", %{"op" => "decide", "id" => state_id, "approve" => true, "expected_epoch" => 0})
+    assert {:reply, %{"error" => "denied"}, ^updated} =
+      rpc(updated, "root", %{"op" => "record_review", "id" => legacy_id, "review" => review})
+    assert not updated.cfg["containers"]["worker"]["running"]
+    assert_receive :reconcile
+    assert {:reply, %{"ok" => %{"review" => nil, "epoch" => 1, "status" => "pending"}}, ^updated} =
+      rpc(updated, "dialogue", %{"op" => "proposal_review", "id" => id})
+    assert {:reply, %{"error" => "denied"}, ^updated} =
+      rpc(updated, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 0})
+    assert {:reply, %{"ok" => true}, ^updated} =
+      rpc(updated, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 1})
     digest = Base.encode16(:crypto.hash(:sha256, review), case: :lower)
-    assert {:reply, %{"error" => "decision_denied"}, ^state} = rpc(state, "root", request)
-    request = %{request | "review_digest" => digest}
-    assert {:reply, %{"error" => "decision_denied"}, ^state} = rpc(state, "dialogue", request)
-    [[created]] = Store.query(db, "SELECT created FROM proposals WHERE id=?", [id])
-    assert System.system_time(:second) - created < 30
-    assert {:reply, %{"ok" => %{"epoch" => 1}}, updated} = rpc(state, "root", request)
-    assert updated.cfg["containers"]["dialogue"]["running"] == false
-    assert [["approved"]] == Store.query(db, "SELECT status FROM proposals WHERE id=?", [id])
+    approval = %{"op" => "decide", "id" => id, "approve" => true, "expected_epoch" => 1, "review_digest" => digest}
+    assert {:reply, %{"error" => "decision_denied"}, ^updated} = rpc(updated, "dialogue", approval)
+    assert {:reply, %{"ok" => %{"epoch" => 2}}, applied} = rpc(updated, "root", approval)
+    assert applied.cfg["privileges"]["worker"] == ["events:read"]
+    assert_receive :reconcile
+    direct = %{"op" => "apply_changes", "changes" => [%{stop | "running" => true}, %{privileges | "privileges" => []}], "expected_epoch" => 2}
+    assert {:reply, %{"error" => "direct_change_denied_or_stale"}, ^applied} = rpc(applied, "dialogue", direct)
+    assert {:reply, %{"ok" => %{"epoch" => 3}}, final} = rpc(applied, "root", direct)
+    assert final.cfg["containers"]["worker"]["running"]
+    assert final.cfg["privileges"]["worker"] == []
+    assert {:reply, %{"ok" => new_legacy_id}, ^final} = rpc(final, "root", %{"op" => "propose", "change" => privileges})
+    assert {:reply, %{"ok" => true}, ^final} =
+      rpc(final, "root", %{"op" => "record_review", "id" => new_legacy_id, "review" => review})
+    assert_receive :reconcile
+    assert [["applied_directly"]] == Store.query(db, "SELECT event FROM audit WHERE event='applied_directly'")
+    legacy_approval = %{"op" => "decide", "id" => new_legacy_id, "approve" => true, "review_digest" => digest}
+    assert {:reply, %{"ok" => %{"epoch" => 4}}, _} = rpc(final, "root", legacy_approval)
     assert_receive :reconcile
     :ok = Exqlite.Sqlite3.close(db)
   end

@@ -51,3 +51,9 @@ ChatGPTの認証はOpenAI公式のOSS向けSign in with ChatGPT（https://develo
 ## Shellツールの実行タイトル
 
 shellツールのtitle引数を開始・終了のactivityに使用し、タイムアウトの場合もタイトルとエラー状態を維持する。titleは対話側の表示メタデータであり、shellサービスのrun要求には含めない。イベント表示には既存のactivityのtitleフィールドを使用する。Python unittest 43件成功、Unix socketの1件skip。指定タイトル、タイムアウト表示、親子関係、titleを含まないshellサービス要求と省略時の互換性を検証した。イベント履歴・cursorのExUnit 3件も成功した。実Podman環境での統合動作は未検証である。
+
+## 永続対話と変更セット
+
+通常対話のNDJSON逐次表示、単一の永続会話、effort、協調的中断、API応答エラーの要求単位処理を追加した。会話データとプロバイダー固有の出力項目は分離した。shell/dialogueの専用共同領域を追加し、定義内容のスナップショット、相対パス・通常ファイルのみのWebファイルAPIを実装した。複数の構成変更を一括検証・適用し、別の保留提案の再検証、レビューのepoch束縛、起動・停止のみのレビュー省略、sudoを経たrootの直接適用を実装した。旧rootの単一変更経路は未再評価の提出時epochに限り維持する。レビューでは固定部分の隔離保証を前提として与え、言語と長さを指定できる。
+
+検証は固定部分ExUnit 16件成功（Unix socket依存1件除外）、Web ExUnit 3件成功（同1件除外）、Python unittest 48件成功（1件skip）、TypeScript型検査と配信ファイル生成、Chromiumでの構成管理・対話・共有ファイルのデスクトップ／モバイル操作テストである。PythonではNDJSON/SSEテキスト差分、effort、非JSON応答、協調的なsocket中断、履歴の永続化と消去、共有ファイルのスナップショットとsymlink拒否、レビュー用文脈を検証した。ブラウザの通信先はテスト用fixtureであり、実プロバイダーのOAuth・推論、rootless Podmanでの実コンテナ再作成及びマウントの統合確認は未実施である。中断で完了済みの操作を巻き戻すことはない。

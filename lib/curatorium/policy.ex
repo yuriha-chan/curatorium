@@ -11,7 +11,7 @@ defmodule Curatorium.Policy do
   def privileged?(cfg, name, privilege), do: privilege in Map.get(cfg["privileges"], name, [])
 
   def manifest?(m) when is_map(m) do
-    Map.keys(Map.drop(m, ["trace_connections", "protocol"])) |> Enum.sort() ==
+    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace"])) |> Enum.sort() ==
       Enum.sort(~w(name kind image command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
@@ -22,7 +22,8 @@ defmodule Curatorium.Policy do
         filename?(k) and byte_size(k) <= 255 and is_binary(v)
       end) and is_binary(m["security"]) and String.trim(m["security"]) != "" and
       is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
-      is_boolean(m["shared"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
+      is_boolean(m["shared"]) and is_boolean(Map.get(m, "workspace", false)) and
+      (not Map.get(m, "workspace", false) or m["name"] in ["shell", "dialogue"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
       (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
       (m["endpoint"] != "user" or (m["name"] == "dialogue" and m["kind"] == "task")) and
@@ -68,6 +69,22 @@ defmodule Curatorium.Policy do
     end
   end
   def restore_task(_, _, _), do: {:error, "invalid_task_revision"}
+
+  def changes(change) when is_map(change), do: [change]
+  def changes(changes) when is_list(changes), do: changes
+  def changes(_), do: []
+
+  def apply_changes(cfg, changes) when is_list(changes) and changes != [] do
+    Enum.reduce_while(changes, {:ok, cfg}, fn change, {:ok, acc} ->
+      case apply_change(acc, change) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+  def apply_changes(_, _), do: {:error, "invalid_change"}
+
+  def review_required?(changes), do: Enum.any?(changes, &(&1["action"] != "state"))
 
   def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
     if manifest?(m) and

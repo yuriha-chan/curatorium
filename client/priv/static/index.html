@@ -14,6 +14,7 @@
         <button class="nav-button selected" data-view="dialogue"><span class="nav-icon">◈</span>対話</button>
         <button class="nav-button" data-view="activity"><span class="nav-icon">≡</span>実行イベント</button>
         <button class="nav-button" data-view="admin"><span class="nav-icon">▣</span>構成管理</button>
+        <button class="nav-button" data-view="workspace"><span class="nav-icon">▤</span>共有</button>
         <button class="nav-button" data-view="providers"><span class="nav-icon">↗</span>LLM接続</button>
       </nav>
       <details class="account-menu" id="account-menu" hidden>
@@ -43,20 +44,31 @@
       </section>
       <section id="dialogue-view" class="workspace-view" hidden>
         <div class="chat-card panel">
-          <div class="chat-model-row"><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><button id="load-chat-models" class="quiet" type="button">モデルを取得</button></div>
+          <div class="chat-model-row"><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><select id="chat-effort" aria-label="推論effort"><option value="">effort: 既定</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select><button id="load-chat-models" class="quiet" type="button">更新</button><button id="clear-history" class="quiet" type="button">履歴消去</button></div>
           <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><p>メッセージを入力して対話を開始する。</p></div></div>
-          <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="send-chat" class="primary" type="submit">送信</button></form>
+          <div id="chat-activity" class="chat-activity" role="status" hidden></div>
+          <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="stop-chat" class="secondary" type="button" hidden>中断</button><button id="send-chat" class="primary" type="submit">送信</button></form>
         </div>
       </section>
       <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div></div></section>
       <section id="admin-view" class="workspace-view" hidden>
         <div class="admin-grid">
           <div class="panel wide"><div class="panel-heading"><h2>コンテナ</h2><div class="action-row"><button class="secondary" id="refresh-admin">更新</button><button class="primary" id="define-container">コンテナを追加</button></div></div><div id="containers" class="content"></div></div>
+          <div class="panel wide" id="draft-panel" hidden><div class="panel-heading"><h2>変更セット</h2><button class="quiet" id="clear-draft">クリア</button></div>
+            <div class="content form"><label>タイトル<input id="draft-title"></label><div id="draft-changes" class="form"></div>
+              <div class="action-row"><button id="apply-draft" class="primary">直接適用</button><button id="propose-draft" class="secondary">提案を登録</button></div></div>
+          </div>
           <div id="admin-detail-panel" class="panel wide" hidden><div class="panel-heading"><h2 id="admin-detail-title"></h2><button class="quiet" id="close-admin-detail">閉じる</button></div><div id="proposal-detail" class="content form"></div></div>
           <div class="panel wide"><div class="panel-heading"><h2>接続・メッセージ・スケジューラー</h2></div><div id="configuration" class="content configuration-sections"></div></div>
           <div class="panel wide"><div class="panel-heading"><h2>構成変更の提案</h2></div><div id="proposals-list" class="content"></div></div>
           <div class="panel wide"><div class="panel-heading"><h2>監査記録</h2><button id="show-audit" class="secondary">取得</button></div><div id="audit-log" class="content" hidden></div></div>
           <details class="panel wide advanced-config"><summary>詳細操作（JSONによる提案）</summary><form id="proposal-form" class="content form"><label>変更要求（JSON）<textarea id="proposal-json" rows="7" spellcheck="false" required></textarea></label><button class="primary" type="submit">提案を登録</button></form></details>
+        </div>
+      </section>
+      <section id="workspace-view" class="workspace-view" hidden>
+        <div class="panel"><div class="panel-heading"><h2>共有ファイル</h2><button class="secondary" id="refresh-workspace">更新</button></div>
+          <div class="content form"><div class="action-row"><button id="workspace-up" class="secondary">親フォルダー</button><strong id="workspace-path">/shared</strong></div>
+          <label>ファイルをアップロード<input id="workspace-upload" type="file" multiple></label><div id="workspace-files"></div></div>
         </div>
       </section>
       <section id="providers-view" class="workspace-view" hidden>

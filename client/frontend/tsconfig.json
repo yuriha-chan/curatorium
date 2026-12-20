@@ -1,7 +1,20 @@
 {
   "compilerOptions": {
-    "target": "ES2022", "module": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "strict": true, "outDir": "../priv/static", "skipLibCheck": true, "noEmitOnError": true
+    "target": "ES2022",
+    "module": "ES2022",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "strict": true,
+    "outDir": "../priv/static",
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "moduleResolution": "Bundler",
+    "esModuleInterop": true
   },
-  "include": ["app.ts"]
+  "include": [
+    "app.ts"
+  ]
 }

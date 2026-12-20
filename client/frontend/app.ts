@@ -1,6 +1,10 @@
+import MarkdownIt from "markdown-it";
+import hljs from "highlight.js";
+
+const markdown = new MarkdownIt({html:false, linkify:true, breaks:true, highlight:(code, language) =>
+  language && hljs.getLanguage(language) ? hljs.highlight(code, {language, ignoreIllegals:true}).value : ""});
 type Reply = Record<string, any>;
 type ExecutionEvent = {id: number; at: number; actor: string; kind: string; title: string|null; state: string; parent: number|null; related: string|null};
-type Message = {role: "user"|"assistant"; content: string};
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const value = (id: string) => el<HTMLInputElement>(id).value;
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, content = "", cls = "") {
@@ -13,6 +17,12 @@ function notice(text: string, error = false) {
   const n = el("notice"); n.hidden = !text; n.textContent = text; n.classList.toggle("error", error);
 }
 const errorLabels: Record<string, string> = {
+  generation_cancelled:"応答を中断した。",
+  generation_not_active:"応答生成は終了している。",
+  history_storage_failed:"対話履歴の読み書きに失敗した。",
+  workspace_operation_failed:"共有ファイルを読み書きできない。",
+  invalid_effort:"指定したeffortは利用できない。",
+  direct_change_denied_or_stale:"直接変更の権限がないか、構成が変更された。",
   session_required: "パスキーでログインする必要がある。",
   sudo_required: "パスキーで管理権限を有効化する必要がある。",
   stale_rollback_preview: "構成が変更されたため、履歴を開き直して復元内容を確認する必要がある。",
@@ -150,10 +160,11 @@ async function passkey(purpose: "register"|"login"|"sudo", fields: Reply = {}) {
 }
 let initialized = false, authenticated = false, sudo = false, view = "dialogue";
 let events: ExecutionEvent[] = [], stream: EventSource|null = null, activityGeneration = 0;
-let historyMessages: Message[] = [];
-let conversation: string|null = null;
+let activeRequest: string|null = null;
+let chatAbort: AbortController|null = null;
+let historyGeneration = 0;
 let chatCatalogGeneration = 0, providerCatalogGeneration = 0;
-const titles: Record<string, string> = {dialogue: "対話", activity: "実行イベント", admin: "構成管理", providers: "LLM接続"};
+const titles: Record<string, string> = {dialogue: "対話", activity: "実行イベント", admin: "構成管理", workspace:"共有ファイル", providers: "LLM接続"};
 let pendingCallback = "";
 let goAttempt: string|null = null;
 let goTimer: number|undefined;
@@ -201,12 +212,15 @@ async function refreshSession() {
   el("auth-indicator").replaceChildren(node("span", "", "dot"), node("span", state));
   el("sudo").textContent = sudo ? "管理権限を更新" : "管理権限を有効化";
   setView(view);
+  if (authenticated && wasAuthenticated && activeRequest && !chatAbort) void refreshHistory().catch(() => {});
   if (authenticated && !wasAuthenticated) {
     void refreshEvents();
+    void refreshHistory().catch(err => notice(explain(err), true));
     if (!pendingCallback) {
       if (view === "dialogue") void loadChatModels().catch(err => notice(explain(err), true));
       else if (view === "providers") void refreshProviderModels().catch(err => notice(explain(err), true));
       else if (view === "admin") void refreshAdmin().catch(err => notice(explain(err), true));
+      else if (view === "workspace") void refreshWorkspace().catch(err => notice(explain(err), true));
     }
     if (pendingCallback) {
       setView("providers"); el<HTMLInputElement>("callback-url").value = pendingCallback;
@@ -220,10 +234,10 @@ async function refreshSession() {
     el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren();
     el("containers").replaceChildren(); el("configuration").replaceChildren(); el("proposals-list").replaceChildren();
     el("audit-log").replaceChildren(); el("audit-log").hidden = true; el<HTMLTextAreaElement>("proposal-json").value = "";
-    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyMessages = []; conversation = null; el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
+    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
   }
 }
-const labels: Record<string,string> = {change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", task_rolled_back:"タスク構成を復元", activity:"タスクの進行"};
+const labels: Record<string,string> = {change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", task_rolled_back:"タスク構成を復元", activity:"タスクの進行", change_applied:"構成変更を直接適用"};
 function renderEvents() {
   const ids = new Set(events.map(e => e.id));
   const children = new Map<number|null, ExecutionEvent[]>();
@@ -272,6 +286,10 @@ async function refreshEvents() {
   s.onmessage = ev => {
     const item: ExecutionEvent = JSON.parse(ev.data);
     if (!events.some(e => e.id === item.id)) {events.push(item); renderEvents();}
+    if (activeRequest && !chatAbort && item.actor === "dialogue") {
+      if (["start","progress"].includes(item.state) && item.title) el("chat-activity").textContent = item.title;
+      if (["done","error"].includes(item.state)) void refreshHistory().catch(() => {});
+    }
   };
   s.addEventListener("denied", e => {
     s.close(); const result = JSON.parse((e as MessageEvent).data);
@@ -294,11 +312,45 @@ function fitViewport() {
 window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("resize", fitViewport);
 fitViewport();
-function pushMessage(role: "user"|"assistant"|"error", content: string) {
+function renderMarkdown(target: HTMLElement, content: string) {
+  target.innerHTML = markdown.render(content);
+  for (const link of target.querySelectorAll<HTMLAnchorElement>("a")) {
+    link.rel = "noopener noreferrer"; link.target = "_blank";
+  }
+}
+function pushMessage(role: "user"|"assistant"|"error", content: string, proposals: string[] = []) {
   el("messages").querySelector(".empty-chat")?.remove();
   const row = node("div", "", "message " + role);
-  row.append(node("span", role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー", "message-role"), node("div", content, "bubble"));
-  const m = el("messages"); m.append(row); scrollMessages();
+  const bubble = node("div", "", "bubble");
+  if (role === "assistant") renderMarkdown(bubble, content);
+  else bubble.textContent = role === "error" ? explain(content) : content;
+  row.append(node("span", role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー", "message-role"), bubble);
+  for (const id of proposals) {
+    row.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
+  }
+  el("messages").append(row); scrollMessages();
+  return bubble;
+}
+function setChatBusy(busy: boolean) {
+  el("stop-chat").hidden = !busy;
+  el<HTMLButtonElement>("send-chat").disabled = busy;
+  el<HTMLButtonElement>("clear-history").disabled = busy;
+  el("chat-activity").hidden = !busy;
+  if (busy) el("chat-activity").textContent = "応答を作成中";
+}
+async function refreshHistory() {
+  const generation = ++historyGeneration;
+  const history = await request("/api/chat", {op:"history"});
+  if (!authenticated || generation !== historyGeneration || chatAbort) return;
+  activeRequest = history.active ?? null;
+  setChatBusy(!!activeRequest);
+  el("messages").replaceChildren();
+  for (const message of history.messages ?? []) {
+    pushMessage(message.role, message.content, message.proposal_ids ?? (message.proposal_id ? [message.proposal_id] : []));
+  }
+  if (!el("messages").children.length) {
+    const empty = node("div", "", "empty-chat"); empty.append(node("p", "メッセージを入力して対話を開始する。")); el("messages").append(empty);
+  }
 }
 function pretty(data: unknown) { return JSON.stringify(data, null, 2); }
 function localTime(value: number) { return new Date(value * 1000).toLocaleString(); }
@@ -377,7 +429,7 @@ function scheduleView(settings: Reply|null) {
 function manifestView(m: Reply) {
   const div = node("div", "", "config-section");
   div.append(facts([["名前", m.name], ["種類", kindLabel(m.kind)], ["イメージID", m.image],
-    ["外部IPネットワーク", onOff(m.network)], ["共有領域", onOff(m.shared)],
+    ["外部IPネットワーク", onOff(m.network)], ["共有領域（RPC）", onOff(m.shared)], ["共同作業領域 /shared", onOff(m.workspace ?? false)],
     ["エンドポイント", endpointNames[m.endpoint ?? ""] ?? m.endpoint],
     ["接続イベントの記録", onOff(m.trace_connections ?? true)]]),
     node("h4", "起動コマンド（引数順）"), textList(m.command, "なし", true),
@@ -407,14 +459,68 @@ function changeView(change: Reply) {
   }
   div.append(rawDetails(change)); return div;
 }
-async function registerChange(change: Reply) {
-  const id = await admin("propose", {change});
-  await refreshAdmin(); await showProposal(id); notice("提案を登録した。");
+let draftChanges: Reply[] = [];
+let draftEpoch: number|null = null;
+let actualAdminStatus: Reply|null = null;
+function draftStatus(status: Reply) {
+  const preview = structuredClone(status);
+  for (const c of draftChanges) {
+    if (c.action === "define") {
+      const m = c.manifest;
+      preview.containers[m.name] = {...preview.containers[m.name], kind:m.kind, image:m.image, network:m.network, shared:m.shared, workspace:m.workspace, endpoint:m.endpoint, running:preview.containers[m.name]?.running ?? false, draft:true};
+    } else if (c.action === "state" && preview.containers[c.name]) {
+      preview.containers[c.name].running = c.running; preview.containers[c.name].draft = true;
+    } else if (c.action === "privilege") {
+      preview.privileges[c.name] = c.privileges;
+    } else if (c.action === "access" || c.action === "message_access") {
+      const key = c.action === "access" ? "access" : "messages";
+      preview[key] = preview[key].filter(([f,t]: string[]) => f !== c.from || t !== c.to);
+      if (c.allow) preview[key].push([c.from,c.to]);
+    } else if (c.action === "scheduler") preview.scheduler = c.settings;
+  }
+  return preview;
 }
+function renderDraft() {
+  const panel = el("draft-panel"), rows = el("draft-changes");
+  panel.hidden = !draftChanges.length;
+  rows.replaceChildren();
+  for (const [index, change] of draftChanges.entries()) {
+    const title = changeNames[change.action] ?? change.action;
+    const item = node("div", "", "config-section");
+    item.append(fold(title + " · " + (change.manifest?.name ?? change.name ?? (change.from ? change.from+" → "+change.to : "")), changeView(change)),
+      button("この変更を除く", async () => {draftChanges.splice(index,1); if (!draftChanges.length) draftEpoch = null; renderDraft(); await refreshAdmin();}, "quiet danger"));
+    rows.append(item);
+  }
+}
+async function registerChange(change: Reply) {
+  const fresh = await admin("status");
+  if (!draftChanges.length) {
+    draftEpoch = actualAdminStatus?.epoch ?? fresh.epoch;
+    if (fresh.epoch !== draftEpoch) throw new Error("構成が変更された。画面を更新してから変更を追加する。");
+    el<HTMLInputElement>("draft-title").value = changeNames[change.action] ?? "構成変更";
+  }
+  if (fresh.epoch !== draftEpoch) throw new Error("構成が変更された。変更セットを確認し直す必要がある。");
+  draftChanges.push(change); renderDraft();
+  el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren();
+  await refreshAdmin(); el("draft-panel").scrollIntoView({block:"start"}); notice("変更セットに追加した。");
+}
+async function submitDraft(direct: boolean) {
+  if (!draftChanges.length) return;
+  const title = value("draft-title").trim();
+  if (!title) throw new Error("タイトルを入力する必要がある。");
+  if (direct && !confirm("変更セットをレビューなしに直接適用するか。")) return;
+  const result = await admin(direct ? "apply_changes" : "propose", {changes:draftChanges, change:draftChanges.length === 1 ? draftChanges[0] : undefined, title, expected_epoch:draftEpoch});
+  draftChanges = []; draftEpoch = null; renderDraft(); await refreshAdmin();
+  if (direct) notice("変更セットを適用した。");
+  else {await showProposal(result); notice("変更セットを提案した。");}
+}
+action("clear-draft", async () => {if (confirm("変更セットを消去するか。")) {draftChanges = []; draftEpoch = null; renderDraft(); await refreshAdmin();}});
+action("apply-draft", () => submitDraft(true));
+action("propose-draft", () => submitDraft(false));
 function editor(title: string, fields: HTMLElement[], submit: () => Promise<void>) {
   const form = node("form", "", "form config-editor");
-  const submitButton = node("button", "変更を提案", "primary"); submitButton.type = "submit";
-  form.append(...fields, node("p", "提案の登録後、レビューと承認を行う。登録だけでは構成は変わらない。"), submitButton);
+  const submitButton = node("button", "変更セットに追加", "primary"); submitButton.type = "submit";
+  form.append(...fields, node("p", "変更セットに追加してから、全体を提案または直接適用する。"), submitButton);
   form.addEventListener("invalid", e => {
     const target = e.target as HTMLElement;
     const details = target.closest("details");
@@ -463,7 +569,8 @@ function definitionEditor(status: Reply, definition?: Reply) {
   const security = area(manifest.security, true);
   const protocol = area(manifest.protocol ?? "");
   const network = check("外部IPネットワーク", manifest.network);
-  const shared = check("共有領域", manifest.shared);
+  const shared = check("共有領域（RPC）", manifest.shared);
+  const workspaceMount = check("共同作業領域 /shared", manifest.workspace ?? false);
   const trace = check("接続イベントを記録", manifest.trace_connections ?? true);
   const endpoint = selectInput(Object.keys(endpointNames), manifest.endpoint ?? "", v => endpointNames[v]); endpoint.required = false;
   const upload = node("input"); upload.type = "file"; upload.multiple = true;
@@ -490,6 +597,8 @@ function definitionEditor(status: Reply, definition?: Reply) {
     if (root) kind.value = "task";
     network.input.disabled = kind.value === "task";
     if (network.input.disabled) network.input.checked = false;
+    workspaceMount.label.hidden = !["shell","dialogue"].includes(name.value);
+    if (workspaceMount.label.hidden) workspaceMount.input.checked = false;
     shared.input.disabled = root;
     if (root) shared.input.checked = false;
     protocolField.hidden = kind.value !== "service";
@@ -504,7 +613,7 @@ function definitionEditor(status: Reply, definition?: Reply) {
   updateKind();
   const grid = node("div", "", "config-fields");
   grid.append(field("名前", name), field("種類", kind), field("既存コンテナのイメージを使用", imageOptions), field("イメージID", image), field("エンドポイント", endpoint));
-  const switches = node("div", "", "config-checks"); switches.append(network.label, shared.label, trace.label);
+  const switches = node("div", "", "config-checks"); switches.append(network.label, shared.label, workspaceMount.label, trace.label);
   editor(definition ? manifest.name + " の定義を編集" : "コンテナを追加", [
     grid, switches, node("h4", "起動コマンド"), node("p", "実行ファイルと各引数を順に入力する。"),
     args, button("引数を追加", async () => addArgument()), node("h4", "ソースファイル"),
@@ -523,12 +632,13 @@ function definitionEditor(status: Reply, definition?: Reply) {
       files:Object.fromEntries(activeFiles.map(f => [f.fileName.value, f.content.value])), security:security.value,
       network:network.input.checked, shared:shared.input.checked, endpoint:endpoint.value || null};
     if (manifest.trace_connections !== undefined || !trace.input.checked) next.trace_connections = trace.input.checked;
+    if (manifest.workspace !== undefined || workspaceMount.input.checked) next.workspace = workspaceMount.input.checked;
     if (kind.value === "service" && protocol.value.trim()) next.protocol = protocol.value;
     else delete next.protocol;
-    if (definition) {
+    if (definition && !definition.draft) {
       const current = await admin("definition", {name:manifest.name});
       if (current?.generation !== definition.generation) throw new Error("定義が変更された。他の変更を上書きしないよう開き直す必要がある。");
-    } else if ((await admin("status")).containers[name.value]) {
+    } else if (!definition && Object.hasOwn(draftStatus(await admin("status")).containers,name.value)) {
       throw new Error("同じ名前のコンテナが存在する。定義の編集を使用する。");
     }
     await registerChange({action:"define", manifest:next});
@@ -543,8 +653,6 @@ function privilegeEditor(name: string, current: string[]) {
   const list = node("div", "", "config-checks");
   const checks = allowed.map(p => { const c = check(privilegeLabel(p), current.includes(p)); list.append(c.label); return {p, input:c.input}; });
   editor(name + " の権限を編集", [list], async () => {
-    const s = await admin("status");
-    if (pretty([...(s.privileges[name] ?? [])].sort()) !== pretty([...current].sort())) throw new Error("権限が変更された。開き直す必要がある。");
     await registerChange({action:"privilege", name, privileges:checks.filter(c => c.input.checked).map(c => c.p)});
   });
 }
@@ -575,24 +683,23 @@ function schedulerEditor(status: Reply) {
   editor("スケジューラーを編集", [enabled.label, settings], async () => {
     const targets = checks.filter(c => c.input.checked).map(c => c.p);
     if (enabled.input.checked && !targets.length) throw new Error("対象タスクを選択する必要がある。");
-    const s = await admin("status");
-    if (pretty(s.scheduler) !== pretty(current)) throw new Error("スケジューラー設定が変更された。開き直す必要がある。");
     await registerChange({action:"scheduler", settings:enabled.input.checked ? {decider:decider.value, targets, minutes:Number(interval.value)} : null});
   });
 }
 async function refreshAdmin() {
-  const s = await admin("status");
+  actualAdminStatus = await admin("status");
+  const s = draftStatus(actualAdminStatus!);
   const c = el("containers"); c.replaceChildren();
   for (const [name, d] of Object.entries<Reply>(s.containers).sort(([a],[b]) => a.localeCompare(b))) {
     const row = node("div", "", "container-row config-container");
     const main = node("div", "", "container-info");
-    main.append(node("strong", name), node("p", kindLabel(d.kind) + " · 起動設定: " + runLabel(d.running) + " · 実行状態: " + runtimeLabel(s.runtime[name])));
+    main.append(node("strong", name), node("p", kindLabel(d.kind) + " · 起動設定: " + runLabel(d.running) + " · 実行状態: " + runtimeLabel(s.runtime[name]) + (d.draft ? " · 下書き" : "")));
     const privileges: string[] = s.privileges[name] ?? [];
     main.append(fold("権限 (" + privileges.length + ")", textList(privileges.map(privilegeLabel))));
     const actions = node("div", "", "action-row");
     actions.append(button("定義", () => showDefinition(name), "quiet"), button("権限を編集", async () => privilegeEditor(name, privileges), "quiet"));
-    if (name !== "root") actions.append(button(d.running ? "停止を提案" : "起動を提案", async () => stateEditor(name, !d.running), "quiet"));
-    if (d.kind === "task" && name !== "root") actions.append(button("復元履歴", () => showTaskHistory(name), "quiet"));
+    if (name !== "root") actions.append(button(d.running ? "停止" : "起動", async () => stateEditor(name, !d.running), "quiet"));
+    if (d.kind === "task" && name !== "root" && actualAdminStatus?.containers[name]) actions.append(button("復元履歴", () => showTaskHistory(name), "quiet"));
     row.append(main, actions); c.append(row);
   }
   if (!c.children.length) c.append(node("p", "コンテナはまだない。"));
@@ -625,15 +732,16 @@ async function refreshAdmin() {
   for (const item of proposals) {
     const row = node("div", "", "proposal-row");
     const main = node("div", "", "container-info");
-    main.append(node("strong", item.id), node("p", item.actor + " · " + localTime(item.created)));
+    main.append(node("strong", item.title || item.id), node("p", item.actor + " · " + localTime(item.created)));
     row.append(main, node("span", proposalStates[item.status] ?? item.status, "badge"),
       button("詳細", () => showProposal(item.id))); p.append(row);
   }
 }
 async function showDefinition(name: string) {
-  const definition = await admin("definition", {name});
+  const queued = draftChanges.filter(c => c.action === "define" && c.manifest.name === name).at(-1);
+  const definition = queued ? {manifest:queued.manifest, draft:true, running:draftStatus(actualAdminStatus!).containers[name].running} : await admin("definition", {name});
   if (!definition?.manifest) throw new Error("定義を取得できない。");
-  showDetail(name + " の定義", button("定義を編集", async () => definitionEditor(await admin("status"), definition), "primary"),
+  showDetail(name + " の定義", button("定義を編集", async () => definitionEditor(draftStatus(await admin("status")), definition), "primary"),
     facts([["起動設定", runLabel(definition.running)]]), manifestView(definition.manifest), rawDetails(definition));
 }
 async function showTaskHistory(name: string) {
@@ -665,49 +773,45 @@ async function showTaskRevision(name: string, revision: number) {
 async function showProposal(id: string) {
   const p = await admin("proposal", {id});
   if (!p) throw new Error("提案が見つからない。");
-  const detail = showDetail("提案 · " + (changeNames[p.change.action] ?? p.change.action),
-    facts([["提案ID", id], ["状態", proposalStates[p.status] ?? p.status]]), changeView(p.change));
+  const changes: Reply[] = p.changes ?? [p.change];
+  const detail = showDetail(p.title ?? "構成変更の提案",
+    facts([["提案ID", id], ["状態", proposalStates[p.status] ?? p.status], ["対象epoch",String(p.epoch)]]));
+  for (const change of changes) detail.append(changeView(change));
+  const displayed = detail.firstChild;
   if (p.status === "pending") {
-    const displayed = detail.firstChild;
+    const status = await admin("status");
     const before = node("div", "", "config-section");
-    try {
-      const status = await admin("status");
-      if (status.epoch === p.epoch) {
-        const change = p.change;
-        switch (change.action) {
-          case "define": {
-            const previous = status.containers[change.manifest.name] ? await admin("definition", {name:change.manifest.name}) : null;
-            if (previous?.manifest) {
-              const prior = previous.manifest, next = change.manifest;
-              const changed = Array.from(new Set([...Object.keys(prior.files), ...Object.keys(next.files)])).filter(name => prior.files[name] !== next.files[name]);
-              before.append(node("h4", "変更されるソースファイル"), textList(changed.map(name => name + (!Object.hasOwn(prior.files,name) ? "（追加）" : !Object.hasOwn(next.files,name) ? "（削除）" : "（更新）"))),
-                fold("変更前の定義", manifestView(prior)));
-            } else before.append(node("p", "コンテナを追加する提案である。"));
-            break;
-          }
-          case "state": before.append(facts([["変更前の起動設定", runLabel(status.containers[change.name].running)]])); break;
-          case "privilege": before.append(node("h4", "変更前の権限"), textList((status.privileges[change.name] ?? []).map(privilegeLabel))); break;
-          case "access": case "message_access": {
-            const allowed = (change.action === "access" ? status.access : status.messages).some(([from,to]: string[]) => from === change.from && to === change.to);
-            before.append(facts([["変更前の許可", allowed ? "あり" : "なし"]])); break;
-          }
-          case "scheduler": before.append(node("h4", "変更前の設定"), scheduleView(status.scheduler)); break;
-        }
-      } else before.append(node("p", "提案の登録時から現在の構成が変更されている。"));
-    } catch (err) { before.append(node("p", "変更前の構成を取得できない: " + explain(err))); }
-    if (detail.firstChild === displayed) detail.append(before);
-    else return;
+    if (status.epoch === p.epoch) {
+      for (const change of changes) {
+        if (change.action === "define" && status.containers[change.manifest.name]) {
+          const prior = await admin("definition", {name:change.manifest.name});
+          if (prior?.manifest) before.append(fold(change.manifest.name + " の変更前の定義", manifestView(prior.manifest)));
+        } else if (change.action === "privilege") before.append(fold(change.name + " の変更前の権限",textList((status.privileges[change.name] ?? []).map(privilegeLabel))));
+        else if (change.action === "scheduler") before.append(fold("変更前のスケジューラー",scheduleView(status.scheduler)));
+      }
+      if (detail.firstChild !== displayed) return;
+      if (before.children.length) detail.append(before);
+    }
   }
-  if (p.review) detail.append(node("h4", "AIアドバイザリ"), node("pre", p.review));
+  if (detail.firstChild !== displayed) return;
+  const required = p.review_required ?? changes.some(c => c.action !== "state");
+  if (p.review) {
+    const review = node("div", "", "markdown"); renderMarkdown(review,p.review); detail.append(node("h4","レビュー"),review);
+  }
   if (p.status === "pending") {
     const row = node("div", "", "action-row");
-    row.append(button("レビューを生成", async () => {await admin("review", {id}); await showProposal(id);}));
-    if (p.review) row.append(button("承認", async () => {
-      if (!confirm("表示されている変更とレビューを確認して承認するか。")) return;
-      const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.review))), b => b.toString(16).padStart(2, "0")).join("");
-      await admin("decide", {id, approve:true, review_digest:digest}); await refreshAdmin(); await showProposal(id);
+    if (required) {
+      const language = textInput("",false); language.placeholder = "例: 日本語";
+      const length = textInput("",false); length.placeholder = "例: 要点のみ、詳細";
+      detail.append(field("レビュー言語（任意）",language),field("レビューの分量（任意）",length));
+      row.append(button("レビューを生成", async () => {await admin("review", {id, language:language.value.trim()||null, length:length.value.trim()||null}); await showProposal(id);}));
+    } else detail.append(node("p","起動・停止のみのためレビューは不要。"));
+    if (p.review || !required) row.append(button("承認", async () => {
+      if (!confirm("表示された変更セットを承認するか。")) return;
+      const digest = p.review ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.review))), b => b.toString(16).padStart(2, "0")).join("") : null;
+      await admin("decide", {id, approve:true, review_digest:digest, expected_epoch:p.epoch}); await refreshAdmin(); await showProposal(id);
     }, "primary"));
-    row.append(button("拒否", async () => {if (confirm("提案を拒否するか。")) {await admin("decide", {id, approve:false}); await refreshAdmin(); await showProposal(id);}}));
+    row.append(button("拒否", async () => {if (confirm("提案を拒否するか。")) {await admin("decide",{id,approve:false}); await refreshAdmin(); await showProposal(id);}}));
     detail.append(row);
   }
 }
@@ -715,7 +819,7 @@ async function showAudit() {
   const entries = await admin("audit");
   const a = el("audit-log"); a.hidden = false; a.replaceChildren();
   if (!entries.length) a.append(node("p", "監査記録はまだない。"));
-  const eventNames: Record<string,string> = {bootstrap:"初期化", proposed:"提案登録", review_recorded:"レビュー記録", rejected:"提案拒否", approved:"提案承認", task_rolled_back:"タスク構成の復元"};
+  const eventNames: Record<string,string> = {bootstrap:"初期化", proposed:"提案登録", review_recorded:"レビュー記録", rejected:"提案拒否", approved:"提案承認", task_rolled_back:"タスク構成の復元", applied_directly:"直接適用"};
   const auditFields: Record<string,string> = {instance:"インスタンス", id:"提案ID", action:"操作", epoch:"構成epoch", name:"コンテナ", revision:"復元元epoch"};
   for (const entry of entries) {
     const row = node("div", "", "config-section audit-entry");
@@ -748,7 +852,8 @@ async function refreshProviderModels(preferred?: string) {
 async function switchView(next: string) {
   setView(next);
   if (next === "admin") await refreshAdmin();
-  if (next === "dialogue") await loadChatModels();
+  if (next === "dialogue") {await loadChatModels(); if (!chatAbort) await refreshHistory();}
+  if (next === "workspace") await refreshWorkspace();
   if (next === "providers") await refreshProviderModels();
 }
 for (const n of document.querySelectorAll<HTMLElement>("[data-view]")) n.addEventListener("click", () => {notice(""); void switchView(n.dataset.view!).catch(e => notice(explain(e), true));});
@@ -760,7 +865,7 @@ action("login-form", async () => {
 }, true);
 action("sudo", async () => {await passkey("sudo"); el<HTMLDetailsElement>("account-menu").open = false; await refreshSession(); notice("管理権限は10分間有効である。");});
 action("add-passkey", async () => {if (!sudo) {await passkey("sudo"); await refreshSession();} await passkey("register"); notice("パスキーを追加した。");});
-action("logout", async () => {await auth("logout"); pendingCallback = ""; el<HTMLInputElement>("callback-url").value = ""; await refreshSession();});
+action("logout", async () => {if (activeRequest && chatAbort) await request("/api/chat",{op:"cancel",request_id:activeRequest}).catch(() => {}); await auth("logout"); pendingCallback = ""; el<HTMLInputElement>("callback-url").value = ""; await refreshSession();});
 action("refresh-all-events", refreshEvents);
 const providerNames: Record<string,string> = {chatgpt:"ChatGPT", "opencode-go":"OpenCode Go", compatible:"APIトークン"};
 async function loadChatModels() {
@@ -780,41 +885,128 @@ async function loadChatModels() {
   }
 }
 action("load-chat-models", loadChatModels);
-action("chat-form", async () => {
+el("chat-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (activeRequest) return;
   const input = el<HTMLTextAreaElement>("chat-input"), content = input.value.trim();
   if (!content) return;
-  const selected = value("chat-model");
-  const selection = selected ? JSON.parse(selected) : null;
+  const selected = value("chat-model"), selection = selected ? JSON.parse(selected) : null;
+  activeRequest = crypto.randomUUID();
+  chatAbort = new AbortController();
+  const own = chatAbort;
+  setChatBusy(true);
   input.value = ""; pushMessage("user", content);
+  const bubble = pushMessage("assistant", "");
+  bubble.parentElement!.hidden = true;
+  let text = "", terminal = false;
   try {
-    let answer;
-    try {
-      answer = await request("/api/chat", {text:content, history: conversation ? [] : historyMessages, conversation, selection});
-    } catch (err) {
-      if (!(err instanceof Error) || err.message !== "conversation_unavailable" || !conversation) throw err;
-      conversation = null;
-      answer = await request("/api/chat", {text:content, history:historyMessages, selection});
+    const response = await fetch("/api/chat", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({text:content, selection, effort:value("chat-effort") || null, request_id:activeRequest, stream:true}), signal:own.signal});
+    if (!response.ok || !response.body) throw new Error("request_failed");
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const frame = await reader.read();
+      buffer += decoder.decode(frame.value, {stream:!frame.done});
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0,newline); buffer = buffer.slice(newline+1);
+        if (!line) continue;
+        const item = JSON.parse(line);
+        if (!authenticated || chatAbort !== own) return;
+        if (item.event === "activity") el("chat-activity").textContent = item.title;
+        if (item.event === "text" || item.event === "delta") {
+          text = item.event === "text" ? item.text : text + item.text;
+          bubble.parentElement!.hidden = !text;
+          renderMarkdown(bubble,text); scrollMessages();
+        }
+        if (item.event === "result") {
+          terminal = true;
+          if (item.response.error) throw new Error(item.response.error);
+          const answer = item.response.ok;
+          text = answer.text;
+          bubble.parentElement!.hidden = false; renderMarkdown(bubble,text);
+          if (!selection && answer.model) el<HTMLSelectElement>("chat-model").options[0].text = "既定: " + answer.model.model;
+          for (const id of answer.proposal_ids ?? []) bubble.parentElement!.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
+        }
+      }
+      if (frame.done) break;
     }
-    if (!authenticated) return;
-    conversation = typeof answer === "object" && typeof answer.conversation === "string" ? answer.conversation : null;
-    if (!selection && answer.model) {
-      el<HTMLSelectElement>("chat-model").options[0].text = "既定: " + answer.model.model;
+    if (!terminal) throw new Error("container_response_closed");
+  } catch (err) {
+    if (authenticated && chatAbort === own) {
+      if (!text) bubble.parentElement?.remove();
+      pushMessage("error", err instanceof Error && err.name === "AbortError" ? "generation_cancelled" : explain(err));
     }
-    const responseText = typeof answer === "string" ? answer : answer.text;
-    const proposalId = typeof answer === "object" && typeof answer.proposal_id === "string" ? answer.proposal_id : null;
-    const recorded = proposalId ? responseText + "\n\n構成変更の提案: " + proposalId + "（承認待ち）" : responseText;
-    pushMessage("assistant", recorded);
-    if (proposalId) {
-      const row = el("messages").lastElementChild;
-      row?.append(button("提案を確認", async () => {await switchView("admin"); await showProposal(proposalId);}));
+  } finally {
+    if (chatAbort === own) {
+      chatAbort = null; activeRequest = null; setChatBusy(false);
+      if (authenticated) await refreshHistory().catch(err => notice(explain(err),true));
     }
-    historyMessages.push({role:"user",content},{role:"assistant",content:recorded});
-  } catch (err) {pushMessage("error", explain(err));}
-}, true);
+  }
+});
+action("stop-chat", async () => {
+  if (!activeRequest) return;
+  try {await request("/api/chat", {op:"cancel", request_id:activeRequest}); el("chat-activity").textContent = "中断中";}
+  catch (err) {if (chatAbort) chatAbort.abort(); else throw err;}
+  if (!chatAbort) {activeRequest = null; setChatBusy(false); await refreshHistory();}
+});
+action("clear-history", async () => {
+  if (!confirm("対話履歴を消去するか。")) return;
+  await request("/api/chat", {op:"clear_history"}); await refreshHistory();
+});
+let workspacePath = "";
+async function refreshWorkspace() {
+  const rows = await request("/api/chat", {op:"workspace_list", path:workspacePath});
+  const list = el("workspace-files"); list.replaceChildren();
+  el("workspace-path").textContent = "/shared" + (workspacePath ? "/" + workspacePath : "");
+  el<HTMLButtonElement>("workspace-up").disabled = !workspacePath;
+  for (const entry of rows) {
+    const path = workspacePath ? workspacePath + "/" + entry.name : entry.name;
+    const row = node("div", "", "container-row");
+    row.append(node("span", entry.name + (entry.directory ? "/" : " · " + entry.size.toLocaleString() + " B")));
+    row.append(entry.directory ? button("開く", async () => {workspacePath = path; await refreshWorkspace();}) :
+      button("ダウンロード", async () => {
+        const data = await request("/api/chat", {op:"workspace_get", path});
+        const bytes = Uint8Array.from(atob(data.data), c => c.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([bytes], {type:"application/octet-stream"}));
+        const link = node("a"); link.href = url; link.download = data.name; document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }));
+    list.append(row);
+  }
+  if (!rows.length) list.append(node("p", "ファイルはない。"));
+}
+action("refresh-workspace", refreshWorkspace);
+el("workspace-up").addEventListener("click", () => {
+  workspacePath = workspacePath.split("/").slice(0,-1).join("/");
+  void refreshWorkspace().catch(err => notice(explain(err),true));
+});
+el<HTMLInputElement>("workspace-upload").addEventListener("change", async event => {
+  const input = event.target as HTMLInputElement, files = Array.from(input.files ?? []), path = workspacePath;
+  input.disabled = true;
+  try {
+    for (const file of files) {
+      const data = await new Promise<string>((resolve,reject) => {
+        const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",",2)[1]);
+        reader.onerror = reject; reader.readAsDataURL(file);
+      });
+      await request("/api/chat", {op:"workspace_put", path:path ? path + "/" + file.name : file.name, data});
+    }
+    await refreshWorkspace();
+  } catch (err) {notice(explain(err),true);}
+  finally {input.value = ""; input.disabled = false;}
+});
 action("refresh-admin", refreshAdmin);
-action("define-container", async () => definitionEditor(await admin("status")));
+action("define-container", async () => definitionEditor(draftStatus(await admin("status"))));
 action("close-admin-detail", async () => { el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren(); });
-action("proposal-form", async () => { await registerChange(JSON.parse(value("proposal-json"))); }, true);
+action("proposal-form", async () => {
+  const data = JSON.parse(value("proposal-json"));
+  const changes = Array.isArray(data) ? data : data.changes ?? [data];
+  if (!draftChanges.length) {draftEpoch = (await admin("status")).epoch; el<HTMLInputElement>("draft-title").value = data.title ?? "構成変更";}
+  for (const change of changes) draftChanges.push(change);
+  renderDraft(); await refreshAdmin(); el("draft-panel").scrollIntoView({block:"start"});
+}, true);
 action("show-audit", showAudit);
 action("refresh-providers", () => refreshProviderModels());
 action("oauth-start", async () => {

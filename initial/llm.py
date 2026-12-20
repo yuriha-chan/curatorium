@@ -3,10 +3,11 @@ import json
 import os
 import re
 import secrets
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sdk import serve
+from sdk import serve, write, Cancellation, Cancelled, cancel_on_disconnect
 import providers
 
 CREDENTIAL = Path("/data/credential.json")
@@ -20,8 +21,13 @@ def read_credential():
         return None
 
 
-def handle(source, request):
+def handle(source, request, client=None):
     try:
+        if client is not None and request.get("op") == "responses" and request.get("stream") is True:
+            cancellation = Cancellation()
+            threading.Thread(target=cancel_on_disconnect, args=(client, cancellation), daemon=True).start()
+            return inference_operation(source, request, on_text=lambda delta: write(client, {"event": "delta", "text": delta}),
+                                       cancellation=cancellation)
         return operation(source, request)
     except providers.ChatGPTAuthError as error:
         reply = {"error": str(error)}
@@ -40,7 +46,11 @@ def handle(source, request):
     except OSError:
         if source == "root" and request.get("op") in ("oauth_begin", "oauth_finish"):
             return {"error": "chatgpt_storage_failed"}
-        raise
+        return {"error": "provider_unreachable"}
+    except Cancelled:
+        return {"error": "generation_cancelled"}
+    except (ValueError, TypeError, KeyError, AttributeError, http.client.HTTPException):
+        return {"error": "invalid_provider_response"}
 
 
 def valid_messages(messages):
@@ -76,9 +86,9 @@ def selected_route():
     return None
 
 
-def request_inference(source, route, messages, tools=None, allow_tools=True, protocol=None, conversation=None):
+def request_inference(source, route, messages, tools=None, allow_tools=True, protocol=None, conversation=None, **options):
     return providers.infer(route["provider"], route["model"], source, messages, tools,
-                           allow_tools, credential=route.get("credential"), protocol=protocol, conversation=conversation)
+                           allow_tools, credential=route.get("credential"), protocol=protocol, conversation=conversation, **options)
 
 
 def configured_route(provider, model):
@@ -201,12 +211,17 @@ def valid_chat_input(items):
         for item in items))
 
 
-def inference_operation(source, request):
+def inference_operation(source, request, *, on_text=None, cancellation=None):
     protocol = request["op"]
     field = "input" if protocol == "responses" else "messages"
     valid = valid_responses_input if protocol == "responses" else valid_chat_input
-    if (not {"op", field} <= set(request) <= {"op", field, "tools", "allow_tools", "route", "conversation"} or
+    if (not {"op", field} <= set(request) <= {"op", field, "tools", "allow_tools", "route", "conversation", "effort", "stream"} or
         not valid(request[field]) or type(request.get("allow_tools", True)) is not bool):
+        return {"error": "invalid_messages"}
+    effort = request.get("effort")
+    if effort is not None and effort not in ("none", "minimal", "low", "medium", "high", "xhigh"):
+        return {"error": "invalid_effort"}
+    if "stream" in request and type(request["stream"]) is not bool:
         return {"error": "invalid_messages"}
     conversation = request.get("conversation")
     if conversation is not None and (not isinstance(conversation, str) or not conversation):
@@ -222,7 +237,12 @@ def inference_operation(source, request):
         route = selected_route()
         if not route:
             return {"error": "credential_not_configured"}
-    outcome = request_inference(source, route, request[field], tools, request.get("allow_tools", True), protocol, conversation)
+    options = {}
+    if effort is not None:
+        options["effort"] = effort
+    if on_text is not None:
+        options.update(on_text=on_text, cancellation=cancellation)
+    outcome = request_inference(source, route, request[field], tools, request.get("allow_tools", True), protocol, conversation, **options)
     return {"ok": outcome}
 
 
@@ -321,4 +341,4 @@ def operation(source, request):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    serve(handle)
+    serve(handle, pass_socket=True)

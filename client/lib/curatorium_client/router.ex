@@ -12,7 +12,7 @@ defmodule CuratoriumClient.Router do
   @admin %{
     "status" => [], "proposals" => [], "audit" => [], "definition" => ["name"], "proposal" => ["id"],
     "task_history" => ["name"], "task_revision" => ["name", "revision"], "rollback_task" => ["name", "revision", "expected_epoch"],
-    "propose" => ["change"], "review" => ["id"], "decide" => ["id", "approve", "review_digest"],
+    "propose" => ["change", "changes", "title", "expected_epoch"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "language", "length"], "decide" => ["id", "approve", "review_digest", "expected_epoch"],
     "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
     "go_connect" => ["key"], "go_oauth_begin" => [], "go_oauth_poll" => ["id"], "go_oauth_cancel" => ["id"], "credential_set" => ["endpoint", "model", "token"],
@@ -105,12 +105,36 @@ defmodule CuratoriumClient.Router do
     end
   end
 
-  defp post(conn, "/api/chat", %{"op" => "models"}) do
-    json(conn, IPC.request(:dialogue, auth_fields(conn, %{"op" => "models"})))
+  defp post(conn, "/api/chat", %{"op" => op} = payload)
+      when op in ["models", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put"] do
+    keys = case op do
+      "cancel" -> ["request_id"]
+      "workspace_list" -> ["path"]
+      "workspace_get" -> ["path"]
+      "workspace_put" -> ["path", "data"]
+      _ -> []
+    end
+    json(conn, IPC.request(:dialogue, auth_fields(conn, Map.take(payload, ["op" | keys]))))
+  end
+
+  defp post(conn, "/api/chat", %{"stream" => true} = payload) do
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream"]) |> Map.put("op", "chat"))
+    conn = conn |> put_resp_content_type("application/x-ndjson") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
+    case IPC.stream(:dialogue, request, conn, fn current, frame ->
+      chunk(current, Jason.encode!(frame) <> "\n")
+    end) do
+      {:ok, current} -> current
+      {:error, "client_disconnected", current} -> current
+      {:error, reason, current} ->
+        case chunk(current, Jason.encode!(%{"event" => "result", "response" => %{"error" => reason}}) <> "\n") do
+          {:ok, next} -> next
+          _ -> current
+        end
+    end
   end
 
   defp post(conn, "/api/chat", payload) do
-    request = auth_fields(conn, Map.take(payload, ["text", "history", "conversation", "selection"]) |> Map.put("op", "chat"))
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id"]) |> Map.put("op", "chat"))
     json(conn, IPC.request(:dialogue, request))
   end
 

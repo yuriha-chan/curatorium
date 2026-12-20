@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
-import hashlib, os, shlex
+import hashlib, os, shlex, json, base64
 base = Path(__file__).resolve().parent.parent / "priv" / "static"
 image = 'sha256:' + 'a'*64
 def definition(name,kind='task',endpoint=None):
@@ -9,6 +9,9 @@ defs={name:definition(name,kind,endpoint) for name,kind,endpoint in [('dialogue'
 status=dict(epoch=3,containers={n:dict(running=True,generation='g1',**{k:d['manifest'][k] for k in ['kind','image','network','shared','endpoint']}) for n,d in defs.items()},runtime={n:'running' for n in defs},privileges={'dialogue':['propose:define','events:read'],'root':['inspect']},access=[['dialogue','shell']],messages=[['root','dialogue']],scheduler={'decider':'memory','targets':['dialogue'],'minutes':5})
 proposals=[]
 posted=[]
+expected_changes=[]
+history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"}],"active":None}
+files={"sample.txt":b"hello"}
 def snapshot(name):
     return dict(manifest=defs[name]['manifest'],running=True,privileges=status['privileges'].get(name,[]),access=[x for x in status['access'] if x[0]==name],messages=[x for x in status['messages'] if name in x])
 with sync_playwright() as p:
@@ -24,7 +27,21 @@ with sync_playwright() as p:
         if path=='/api/session': result={'initialized':True,'authenticated':True,'sudo':True}
         elif path=='/api/events': result=[]
         elif path=='/api/events/stream': return r.fulfill(status=200,content_type='text/event-stream',body='event: denied\ndata: {"error":"events_denied"}\n\n')
-        elif path=='/api/chat': result={'models':[]}
+        elif path=='/api/chat':
+            q=r.request.post_data_json
+            if q.get("stream"):
+                posted.append(q)
+                history["messages"] += [{"role":"user","content":q["text"]},{"role":"assistant","content":"**Streamed** response"}]
+                frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
+                return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
+            elif q["op"]=="models": result={"models":[]}
+            elif q["op"]=="history": result=history
+            elif q["op"]=="clear_history": history["messages"]=[]; result=True
+            elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
+            elif q["op"]=="workspace_list": result=[{"name":name,"directory":False,"size":len(data)} for name,data in files.items()]
+            elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
+            elif q["op"]=="workspace_put": files[q["path"]]=base64.b64decode(q["data"]); result=True
+            else: raise RuntimeError(q)
         elif path=='/api/admin':
             q=r.request.post_data_json
             op=q['op']
@@ -35,8 +52,10 @@ with sync_playwright() as p:
             elif op=='propose':
                 posted.append(q)
                 result='p'+str(len(proposals)+1)
-                proposals.append(dict(id=result,epoch=3,actor='root',status='pending',created=1700000000,review=None,change=q['change']))
+                proposals.append(dict(id=result,epoch=3,actor='root',status='pending',created=1700000000,review=None,changes=q['changes'],title=q['title'],review_required=any(c['action']!='state' for c in q['changes'])))
+            elif op=='apply_changes': posted.append(q); result={'epoch':4}
             elif op=='review':
+                posted.append(q)
                 result=True
                 next(x for x in proposals if x['id']==q['id'])['review']='Review text'
             elif op=='decide':
@@ -62,10 +81,11 @@ with sync_playwright() as p:
         return page.locator('.config-container').filter(has=page.get_by_text(name,exact=True))
     def click(button): detail.get_by_role('button',name=button,exact=True).click()
     def submit(expected):
-        click('変更を提案')
-        expect(detail).to_contain_text('提案ID')
-        expect(detail).to_contain_text('承認待ち')
-        assert posted[-1]=={'op':'propose','change':expected},posted[-1]
+        click('変更セットに追加')
+        expect(page.locator('#draft-panel')).to_be_visible()
+        expect(detail).not_to_be_visible()
+        expected_changes.append(expected)
+        expect(page.locator('#draft-changes > div')).to_have_count(len(expected_changes))
         expect(page.locator('#proposal-json')).not_to_be_visible()
     # existing files and metadata preserved; add and remove sources
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
@@ -77,13 +97,8 @@ with sync_playwright() as p:
     detail.locator('details').filter(has_text='helper.py').get_by_role('button',name='ファイルを削除').click()
     expected={**defs['dialogue']['manifest'],'files':{'main.py':'print(42)','extra.py':'extra'},'security':'changed security'}
     submit({'action':'define','manifest':expected})
-    click('レビューを生成')
-    expect(detail).to_contain_text('Review text')
-    click('承認')
-    expect(detail).to_contain_text('承認済み')
-    assert posted[-1]['review_digest']==hashlib.sha256(b'Review text').hexdigest()
     # State and privileges
-    row('dialogue').get_by_role('button',name='停止を提案').click()
+    row('dialogue').get_by_role('button',name='停止').click()
     submit({'action':'state','name':'dialogue','running':False})
     row('dialogue').get_by_role('button',name='権限を編集').click()
     detail.get_by_label('実行イベントの参照 (events:read)',exact=True).uncheck()
@@ -94,7 +109,7 @@ with sync_playwright() as p:
     detail.get_by_label('送信元').select_option('shell')
     detail.get_by_label('接続先サービス').select_option('http')
     submit({'action':'access','from':'shell','to':'http','allow':True})
-    page.locator('#configuration').get_by_role('button',name='撤回').nth(1).click()
+    page.locator('#configuration .config-inline').filter(has_text='root → dialogue').get_by_role('button',name='撤回').click()
     submit({'action':'message_access','from':'root','to':'dialogue','allow':False})
     page.locator('#configuration').get_by_role('button',name='編集',exact=True).click()
     detail.get_by_label('実行間隔（分）').fill('10')
@@ -118,6 +133,34 @@ with sync_playwright() as p:
     detail.get_by_label('セキュリティ設計文書',exact=True).fill('db security')
     detail.get_by_label('サービスのプロトコル（任意）').fill('database protocol')
     submit({'action':'define','manifest':{'name':'database','kind':'service','image':image,'command':['python3','/curatorium/code/db.py'],'files':{'db.py':'db code'},'security':'db security','network':False,'shared':False,'endpoint':None,'protocol':'database protocol'}})
+    row('database').get_by_role('button',name='起動',exact=True).click()
+    submit({'action':'state','name':'database','running':True})
+    page.locator('#draft-title').fill('Database and related configuration')
+    page.locator('#propose-draft').click()
+    expect(detail).to_contain_text('承認待ち')
+    assert posted[-1]['changes']==expected_changes,posted[-1]
+    assert posted[-1]['title']=='Database and related configuration'
+    detail.get_by_label('レビュー言語（任意）').fill('日本語')
+    detail.get_by_label('レビューの分量（任意）').fill('要点のみ')
+    click('レビューを生成')
+    expect(detail).to_contain_text('Review text')
+    assert posted[-1]['language']=='日本語' and posted[-1]['length']=='要点のみ'
+    click('承認')
+    expect(detail).to_contain_text('承認済み')
+    assert posted[-1]['review_digest']==hashlib.sha256(b'Review text').hexdigest()
+    assert posted[-1]['expected_epoch']==3
+    row('dialogue').get_by_role('button',name='停止',exact=True).click()
+    click('変更セットに追加')
+    page.locator('#propose-draft').click()
+    expect(detail).to_contain_text('レビューは不要')
+    click('承認')
+    expect(detail).to_contain_text('承認済み')
+    assert posted[-1]['review_digest'] is None
+    row('dialogue').get_by_role('button',name='停止',exact=True).click()
+    click('変更セットに追加')
+    page.locator('#apply-draft').click()
+    expect(page.locator('#notice')).to_contain_text('適用した')
+    assert posted[-1]['op']=='apply_changes' and posted[-1]['changes']==[{'action':'state','name':'dialogue','running':False}]
     # Rollback
     row('dialogue').get_by_role('button',name='復元履歴').click()
     click('確認')
@@ -131,14 +174,40 @@ with sync_playwright() as p:
     page.locator('.advanced-config summary').click()
     page.locator('#proposal-json').fill('{"action":"state","name":"dialogue","running":true}')
     page.locator('#proposal-form button').click()
-    expect(detail).to_contain_text('変更前の起動設定')
-    assert posted[-1]['change']=={'action':'state','name':'dialogue','running':True}
+    expect(page.locator('#draft-panel')).to_be_visible()
+    page.locator('#apply-draft').click()
+    expect(page.locator('#notice')).to_contain_text('適用した')
+    assert posted[-1]['changes']==[{'action':'state','name':'dialogue','running':True}]
     # Mobile layout: no horizontal clipping on main screen or editor
     page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('button',name='コンテナを追加').click()
     expect(detail.get_by_label('名前',exact=True)).to_be_visible()
     assert page.locator('#admin-view').evaluate('(e)=>e.scrollWidth <= e.clientWidth')
     assert detail.evaluate('(e)=>e.scrollWidth <= e.clientWidth')
-    print('Browser UI verified:',len(posted),'writes; desktop and mobile; no raw JSON needed')
+    page.locator('[data-view=dialogue]').click()
+    expect(page.locator('#messages h1')).to_have_text('Heading')
+    expect(page.locator('#messages code .hljs-built_in')).to_have_text('print')
+    page.locator('#chat-effort').select_option('high')
+    page.locator('#chat-input').fill('Stream text')
+    page.locator('#send-chat').click()
+    expect(page.locator('#messages strong')).to_have_text('Streamed')
+    assert posted[-1]['effort']=='high'
+    page.locator('#clear-history').click()
+    expect(page.locator('#messages .empty-chat')).to_be_visible()
+    history["active"]="another-generation"
+    page.locator('[data-view=workspace]').click()
+    expect(page.locator('#workspace-files')).to_contain_text('sample.txt')
+    with page.expect_download() as download:
+        page.get_by_role('button',name='ダウンロード').click()
+    assert download.value.suggested_filename=='sample.txt'
+    page.locator('#workspace-upload').set_input_files({"name":"upload.bin","mimeType":"application/octet-stream","buffer":b"\x00abc"})
+    expect(page.locator('#workspace-files')).to_contain_text('upload.bin')
+    assert files["upload.bin"]==b"\x00abc"
+    page.locator('[data-view=dialogue]').click()
+    expect(page.locator('#stop-chat')).to_be_visible()
+    page.locator('#stop-chat').click()
+    expect(page.locator('#stop-chat')).not_to_be_visible()
+    assert posted[-1]=={"op":"cancel","request_id":"another-generation"}
+    print('Browser UI verified:' ,len(posted),'writes; desktop and mobile; no raw JSON needed')
     assert not errors,errors
     browser.close()

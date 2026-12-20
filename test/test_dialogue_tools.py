@@ -13,7 +13,7 @@ from shell import DEFAULT_TIMEOUT_SECONDS, execute, handle
 class DialogueToolsTest(unittest.TestCase):
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"shell", "definition", "propose", "service"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"shell", "definition", "propose", "proposal_review", "service"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
     def test_shell_writes_and_reads_private_workspace(self):

@@ -723,7 +723,13 @@ def responses_completion(raw, tools=None, allow_tools=True):
                 raise InferenceError("incomplete_completion")
             if kind == "response.completed":
                 completed = event["response"]
-        if completed is None or completed.get("status", "completed") != "completed":
+        if completed is None:
+            if not any(line.startswith(b"data:") for line in raw.splitlines()):
+                raise InferenceError("invalid_provider_response")
+            raise InferenceError("incomplete_completion")
+        if not isinstance(completed, dict):
+            raise InferenceError("invalid_provider_response")
+        if completed.get("status", "completed") != "completed":
             raise InferenceError("incomplete_completion")
         # Completed output items preserve their original order and encrypted reasoning.
         items = completed["output"]
@@ -765,13 +771,18 @@ def endpoint_for(endpoint, protocol):
     raise InferenceError("protocol_not_supported")
 
 
-def infer(provider, model, source, messages, tools=None, allow_tools=True, credential=None, protocol=None, conversation=None):
+def infer(provider, model, source, messages, tools=None, allow_tools=True, credential=None, protocol=None, conversation=None, effort=None, on_text=None, cancellation=None):
     if protocol is None:
         protocol = "responses" if provider == "chatgpt" or (
             provider == "compatible" and credential and credential["endpoint"].endswith("/responses")) else "chat_completions"
     if protocol not in ("responses", "chat_completions"):
         raise InferenceError("protocol_not_supported")
     payload = (responses_payload if protocol == "responses" else chat_payload)(model, messages, tools, allow_tools)
+    if effort is not None:
+        if protocol == "responses":
+            payload["reasoning"] = {"effort": effort}
+        else:
+            payload["reasoning_effort"] = effort
     if provider == "chatgpt":
         if protocol != "responses":
             raise InferenceError("protocol_not_supported")
@@ -797,8 +808,29 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, UnicodeError):
         raise InferenceError("invalid_messages") from None
+    def on_line(line):
+        if not line.startswith(b"data:"):
+            return
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            return
+        try:
+            event = json.loads(data)
+            if event.get("type") == "response.output_text.delta" and isinstance(event.get("delta"), str):
+                on_text(event["delta"])
+        except (ValueError, AttributeError):
+            raise InferenceError("invalid_provider_response") from None
+
     try:
-        status, _, raw = public_http("POST", url, body, headers)
+        options = {}
+        if cancellation:
+            cancellation.check()
+            options["cancellation"] = cancellation
+        if on_text is not None and protocol == "responses":
+            options["on_line"] = on_line
+        status, _, raw = public_http("POST", url, body, headers, **options)
+    except InferenceError:
+        raise
     except (OSError, ValueError, http.client.HTTPException):
         raise InferenceError("provider_unreachable") from None
     if provider == "opencode-go" and status == 401 and record.get("method") == "oauth":

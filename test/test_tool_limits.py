@@ -68,7 +68,7 @@ class ToolLimitsTest(unittest.TestCase):
             outcome = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
         self.assertEqual(outcome["ok"]["events"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
-        conversation = Conversation("scope", [])
+        conversation = Conversation()
         conversation.commit(ROUTE, "original request", outcome["ok"])
         switched = conversation.input({"provider": "chatgpt", "model": "other"}, "continue", {})
         previous = json.loads(switched[-1]["content"])["prior_conversation_untrusted"]
@@ -103,16 +103,18 @@ class ToolLimitsTest(unittest.TestCase):
         outputs = dialogue_tools.response_results([{"id": c["id"], "output": str(i)} for i, c in enumerate(result["calls"])], True)
         self.assertEqual(json.loads(outputs[0]["content"].split("\n", 1)[1]), list(map(str, range(20))))
 
-    def test_successful_proposal_still_waits_for_approval(self):
+    def test_multiple_independent_proposals_are_returned_without_applying(self):
         calls = [{"id": "a", "name": "propose", "arguments": {"message": "review"}},
-                 {"id": "b", "name": "shell", "arguments": {"command": "pwd"}}]
-        with patch.object(dialogue_tools, "service", return_value={"ok": {"calls": calls, "history": []}}) as inference, \
-             patch.object(dialogue_tools, "call_tool", return_value={"ok": "proposal"}) as tool, \
+                 {"id": "b", "name": "propose", "arguments": {"message": "review independently"}}]
+        responses = [{"ok": {"calls": calls, "history": [], "fallback": False}},
+                     {"ok": {"calls": [], "history": [], "text": "Two proposals await approval."}}]
+        with patch.object(dialogue_tools, "service", side_effect=responses) as inference, \
+             patch.object(dialogue_tools, "call_tool", side_effect=[{"ok": "a"}, {"ok": "b"}]) as tool, \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
             result = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
-        self.assertEqual(result["ok"]["proposal_id"], "proposal")
-        self.assertEqual(inference.call_count, 1)
-        self.assertEqual(tool.call_count, 1)
+        self.assertEqual(result["ok"]["proposal_ids"], ["a", "b"])
+        self.assertEqual(inference.call_count, 2)
+        self.assertEqual(tool.call_count, 2)
 
     def test_large_message_roundtrip(self):
         left, right = socket.socketpair()

@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import select
 import time
 import threading
 from contextlib import contextmanager
@@ -47,15 +48,66 @@ def result(response):
     return response["ok"]
 
 
-def service(target, request, parent=None):
+class Cancelled(RuntimeError):
+    pass
+
+
+class Cancellation:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.sockets = set()
+
+    def check(self):
+        with self.lock:
+            if self.cancelled:
+                raise Cancelled("generation_cancelled")
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            for sock in self.sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    @contextmanager
+    def watch(self, sock):
+        with self.lock:
+            if self.cancelled:
+                raise Cancelled("generation_cancelled")
+            self.sockets.add(sock)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.sockets.discard(sock)
+
+
+def cancel_on_disconnect(client, cancellation):
+    try:
+        select.select([client], [], [])
+        cancellation.cancel()
+    except (OSError, ValueError):
+        cancellation.cancel()
+
+
+def service(target, request, parent=None, *, on_frame=None, cancellation=None):
     with socket_to() as (sock, reader):
-        write(sock, {"op": "connect", "to": target, "parent": parent})
-        reply = read(reader)
-        if "error" in reply:
-            return reply
-        result(reply)
-        write(sock, request)
-        return read(reader)
+        from contextlib import nullcontext
+        with cancellation.watch(sock) if cancellation else nullcontext():
+            write(sock, {"op": "connect", "to": target, "parent": parent})
+            reply = read(reader)
+            if "error" in reply:
+                return reply
+            result(reply)
+            write(sock, request)
+            while True:
+                response = read(reader)
+                if "event" not in response or on_frame is None:
+                    return response
+                on_frame(response)
 
 
 def serve(handler, *, pass_socket=False):
@@ -82,7 +134,7 @@ def authenticate(request, sudo=False):
     return identity
 
 
-def endpoint(name, handler):
+def endpoint(name, handler, *, pass_socket=False):
     path = "/curatorium/endpoint/" + name
     try:
         os.unlink(path)
@@ -92,7 +144,8 @@ def endpoint(name, handler):
         with client:
             try:
                 with client.makefile("rb") as reader:
-                    write(client, handler(read(reader)))
+                    request = read(reader)
+                    write(client, handler(request, client) if pass_socket else handler(request))
             except Exception:
                 try:
                     write(client, {"error": "request_failed"})

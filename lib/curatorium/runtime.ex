@@ -150,6 +150,12 @@ defmodule Curatorium.Runtime do
     private = private_dir(Path.join([rt.data, "private", name]))
     mounts = [bind(code, "/curatorium/code", "ro", "Z"), bind(ipc, "/curatorium/ipc", "ro", "Z"),
       bind(private, "/data", "rw", "Z")]
+    mounts = if m["workspace"] == true do
+      workspace = private_dir(Path.join(rt.data, "workspace"))
+      mounts ++ [bind(workspace, "/shared", "rw", "z")]
+    else
+      mounts
+    end
     if m["endpoint"] do
       endpoint = private_dir(Path.join(rt.run, m["endpoint"]))
       mounts ++ [bind(endpoint, "/curatorium/endpoint", "rw", "Z")]

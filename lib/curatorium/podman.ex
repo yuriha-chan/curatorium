@@ -33,7 +33,7 @@ defmodule Curatorium.Podman do
   end
 
   defp request(socket, method, path, body) do
-    args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--unix-socket", socket,
+    args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "15", "--unix-socket", socket,
       "--request", method, "--write-out", "\n%{http_code}", "http://localhost" <> path]
     args = if body, do: args ++ ["--header", "Content-Type: application/json", "--data-binary", Jason.encode!(body)], else: args
     case System.cmd("curl", args, stderr_to_stdout: true) do
@@ -48,6 +48,7 @@ defmodule Curatorium.Podman do
             {:ok, n, value}
           _ -> {:error, "invalid_podman_response"}
         end
+      {_, 28} -> {:error, "podman_request_timeout"}
       {_, status} -> {:error, "podman_unavailable (curl exit #{status})"}
     end
   end
@@ -57,6 +58,7 @@ defmodule Curatorium.Podman do
   def remove(connection, name) do
     case call(connection, "DELETE", "/containers/" <> name <> "?force=true&v=true") do
       {:ok, code, _} when code in [200, 204, 404] -> :ok
+      {:error, _} = error -> error
       _ -> {:error, "podman_remove_failed"}
     end
   end
@@ -64,20 +66,27 @@ defmodule Curatorium.Podman do
   def start(connection, name) do
     case call(connection, "POST", "/containers/" <> name <> "/start") do
       {:ok, code, _} when code in [200, 204, 304] -> :ok
+      {:error, _} = error -> error
       _ -> {:error, "podman_start_failed"}
     end
   end
 
-  def create(connection, name, instance, generation, manifest, mounts, proxy \\ false) do
-    with {:ok, 200, %{"Id" => id}} <- call(connection, "GET", "/images/" <> manifest["image"] <> "/json"),
-         true <- id in [manifest["image"], String.replace_prefix(manifest["image"], "sha256:", "")] do
-      spec = container_spec(name, instance, generation, manifest, mounts, proxy)
-      case call(connection, "POST", "/containers/create", spec) do
-        {:ok, 201, _} -> :ok
-        _ -> {:error, "podman_create_failed"}
-      end
+  def verify_image(connection, image) do
+    with {:ok, 200, %{"Id" => id}} <- call(connection, "GET", "/images/" <> image <> "/json"),
+         true <- id in [image, String.replace_prefix(image, "sha256:", "")] do
+      :ok
     else
+      {:error, _} = error -> error
       _ -> {:error, "immutable_image_not_available"}
+    end
+  end
+
+  def create(connection, name, instance, generation, manifest, mounts, proxy) do
+    spec = container_spec(name, instance, generation, manifest, mounts, proxy)
+    case call(connection, "POST", "/containers/create", spec) do
+      {:ok, 201, _} -> :ok
+      {:error, _} = error -> error
+      _ -> {:error, "podman_create_failed"}
     end
   end
 

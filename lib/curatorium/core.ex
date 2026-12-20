@@ -5,11 +5,10 @@ defmodule Curatorium.Core do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   def init(_) do
-    runtime = Runtime.init()
-    db = Store.open(Path.join(runtime.data, "curatorium.sqlite3"))
+    db = Store.open(Path.join(Runtime.data_dir(), "curatorium.sqlite3"))
     {epoch, cfg} = load_config(db)
     Store.transaction(db, fn -> Store.record_task_revisions(db, epoch, cfg) end)
-    state = %{db: db, epoch: epoch, cfg: cfg, runtime: runtime, offers: %{}, waiting: %{}, relays: %{}}
+    state = %{db: db, epoch: epoch, cfg: cfg, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
     send(self(), :tick)
     {:ok, state}
   end
@@ -66,14 +65,30 @@ defmodule Curatorium.Core do
     {:reply, :ok, s}
   end
 
+  def handle_call({:runtime_current, epoch}, _, s), do: {:reply, epoch == s.epoch, s}
+
   def handle_info(:tick, s) do
-    s = %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}
     schedule(s)
     Process.send_after(self(), :tick, 5_000)
-    {:noreply, s}
+    {:noreply, request_reconcile(s)}
   end
 
-  def handle_info(:reconcile, s), do: {:noreply, %{s | runtime: Runtime.reconcile(s.runtime, s.cfg)}}
+  def handle_info(:reconcile, s), do: {:noreply, request_reconcile(s)}
+  def handle_info({:runtime_status, epoch, name, status}, s) do
+    if s.runtime.inflight == epoch and s.epoch == epoch do
+      {:noreply, put_in(s.runtime.status[name], status)}
+    else
+      {:noreply, s}
+    end
+  end
+  def handle_info({:runtime_finished, epoch}, s) do
+    if s.runtime.inflight == epoch do
+      s = put_in(s.runtime.inflight, nil)
+      {:noreply, if(epoch == s.epoch, do: s, else: request_reconcile(s))}
+    else
+      {:noreply, s}
+    end
+  end
   def handle_info({:DOWN, ref, :process, _pid, _reason}, s), do: {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
 
   def handle_info({:tcp_closed, sock}, s), do: {:noreply, forget_socket(s, sock)}
@@ -84,6 +99,23 @@ defmodule Curatorium.Core do
   def handle_info({:tcp, sock, _}, s) do
     :gen_tcp.close(sock)
     {:noreply, forget_socket(s, sock)}
+  end
+
+  defp request_reconcile(%{runtime: %{inflight: nil}} = s) do
+    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, s.cfg})
+    put_in(s.runtime.inflight, s.epoch)
+  end
+  defp request_reconcile(s), do: s
+
+  defp configuration_committed(s, cfg, epoch) do
+    s = close_streams(s)
+    status = Map.new(cfg["containers"], fn {name, definition} ->
+      unchanged = s.cfg["containers"][name] == definition and
+        Runtime.proxy_enabled?(s.cfg, name) == Runtime.proxy_enabled?(cfg, name)
+      {name, if(unchanged, do: Map.get(s.runtime.status, name, "reconciling"), else: "reconciling")}
+    end)
+    send(self(), :reconcile)
+    %{s | cfg: cfg, epoch: epoch, runtime: %{s.runtime | status: status}}
   end
 
   defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body} = request) do
@@ -117,12 +149,27 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "events_read"}) do
-    if Policy.privileged?(s.cfg, name, "events:read"), do: {ok(Store.events(s.db, nil)), s}, else: {err("events_denied"), s}
+  defp rpc(s, name, %{"op" => "events_read"} = request) do
+    if Policy.privileged?(s.cfg, name, "events:read") do
+      {history_page(request, fn before, limit -> Store.events(s.db, before, limit) end), s}
+    else
+      {err("events_denied"), s}
+    end
   end
 
-  defp rpc(s, name, %{"op" => "events_stream", "after" => cursor}) when is_integer(cursor) and cursor >= 0 and cursor <= 9_223_372_036_854_775_807 do
-    if Policy.privileged?(s.cfg, name, "events:stream"), do: {ok(Store.events(s.db, cursor)), s}, else: {err("events_denied"), s}
+  defp rpc(s, name, %{"op" => "events_stream"} = request) do
+    if Policy.privileged?(s.cfg, name, "events:stream") do
+      reply = with true <- Store.cursor?(request["after"]),
+                   {:ok, limit} <- Store.page_limit(request["limit"]) do
+        ok(Store.events_after(s.db, request["after"], limit))
+      else
+        false -> err("invalid_cursor")
+        {:error, reason} -> err(reason)
+      end
+      {reply, s}
+    else
+      {err("events_denied"), s}
+    end
   end
 
   defp rpc(s, name, %{"op" => "shared_list"}) do
@@ -156,7 +203,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "propose"} = request) do
-    changes = Policy.changes(request["changes"] || request["change"])
+    changes = request["changes"]
     title = request["title"] || "構成変更"
     with true <- is_binary(title) and String.trim(title) != "",
          true <- request["expected_epoch"] == nil or request["expected_epoch"] == s.epoch,
@@ -164,8 +211,8 @@ defmodule Curatorium.Core do
          {:ok, _} <- Policy.apply_changes(s.cfg, changes) do
       id = Policy.token()
       Store.transaction(s.db, fn ->
-        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title,submitted_epoch) VALUES(?,?,?,?,'pending',?,?,?)",
-          [id, s.epoch, name, Jason.encode!(changes), now(), title, s.epoch])
+        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title) VALUES(?,?,?,?,'pending',?,?)",
+          [id, s.epoch, name, Jason.encode!(changes), now(), title])
         Store.audit(s.db, name, "proposed", %{"id" => id, "title" => title})
         Store.event(s.db, name, "change_proposed", title, "done", own_parent(s, name, request["parent"]), id)
       end)
@@ -298,12 +345,9 @@ defmodule Curatorium.Core do
     if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id)), s}, else: {err("denied"), s}
   end
 
-  defp rpc(s, name, %{"op" => "audit"}) do
+  defp rpc(s, name, %{"op" => "audit"} = request) do
     if root_privilege?(s, name, "inspect") do
-      rows = Store.query(s.db, "SELECT at,actor,event,detail FROM audit ORDER BY id DESC")
-      {ok(Enum.map(rows, fn [at, actor, event, detail] ->
-        %{"at" => at, "actor" => actor, "event" => event, "detail" => Jason.decode!(detail)}
-      end)), s}
+      {history_page(request, fn before, limit -> Store.audit_page(s.db, before, limit) end), s}
     else
       {err("denied"), s}
     end
@@ -312,7 +356,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "record_review", "id" => id, "review" => review} = request)
       when is_binary(id) and is_binary(review) and byte_size(review) > 0 do
     p = proposal(s, id)
-    if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["epoch"] == s.epoch and (request["epoch"] == s.epoch or legacy_single?(p, request["epoch"])) do
+    if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["epoch"] == s.epoch and request["epoch"] == s.epoch do
       Store.transaction(s.db, fn ->
         Store.query(s.db, "UPDATE proposals SET review=? WHERE id=? AND status='pending' AND epoch=?",
           [review, id, s.epoch])
@@ -329,9 +373,8 @@ defmodule Curatorium.Core do
     p = proposal(s, id)
     if p && p["status"] == "pending" && name == "root" &&
       authorized_changes?(s, name, p["changes"], "approve:") &&
-      (not approve or ((request["expected_epoch"] == p["epoch"] and
-        (not p["review_required"] or matching_review?(p, request))) or
-        (legacy_single?(p, request["expected_epoch"]) and matching_review?(p, request)))) do
+      (not approve or (request["expected_epoch"] == s.epoch and p["epoch"] == s.epoch and
+        (not p["review_required"] or matching_review?(p, request)))) do
       decide(s, name, p, approve)
     else
       {err("decision_denied"), s}
@@ -364,9 +407,17 @@ defmodule Curatorium.Core do
 
   defp rpc(s, _, _), do: {err("unknown_operation"), s}
 
-  # Compatibility for a single change submitted through the old root container.
-  # An epoch-less review or approval is never accepted once a proposal has been rebased.
-  defp legacy_single?(p, epoch), do: epoch == nil and p["submitted_epoch"] == p["epoch"] and length(p["changes"]) == 1
+  defp history_page(request, read) do
+    before = request["before"]
+    with true <- before == nil or Store.cursor?(before),
+         {:ok, limit} <- Store.page_limit(request["limit"]) do
+      ok(read.(before, limit))
+    else
+      false -> err("invalid_cursor")
+      {:error, reason} -> err(reason)
+    end
+  end
+
   defp matching_review?(p, request), do: is_binary(p["review"]) and digest(p["review"]) == request["review_digest"]
 
   defp digest(text), do: Base.encode16(:crypto.hash(:sha256, text), case: :lower)
@@ -382,13 +433,11 @@ defmodule Curatorium.Core do
   defp authorized_changes?(_, _, _, _), do: false
 
   defp proposal(s, id) do
-    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided,title,submitted_epoch FROM proposals WHERE id=?", [id]) do
-      [[id, epoch, actor, change, review, status, created, decided, title, submitted_epoch]] ->
-        changes = Policy.changes(Jason.decode!(change))
+    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided,title FROM proposals WHERE id=?", [id]) do
+      [[id, epoch, actor, change, review, status, created, decided, title]] ->
+        changes = Jason.decode!(change)
         %{"id" => id, "epoch" => epoch, "actor" => actor, "changes" => changes,
-          "submitted_epoch" => submitted_epoch,
-          "change" => if(length(changes) == 1, do: hd(changes), else: nil),
-          "title" => title || "構成変更", "review_required" => Policy.review_required?(changes),
+          "title" => title, "review_required" => Policy.review_required?(changes),
           "review" => review, "status" => status, "created" => created, "decided" => decided}
       [] -> nil
     end
@@ -404,8 +453,7 @@ defmodule Curatorium.Core do
   end
 
   defp decide(s, name, p, true) do
-    with true <- p["epoch"] == s.epoch,
-         true <- authorized_changes?(s, p["actor"], p["changes"], "propose:"),
+    with true <- authorized_changes?(s, p["actor"], p["changes"], "propose:"),
          {:ok, cfg} <- Policy.apply_changes(s.cfg, p["changes"]) do
       apply_configuration(s, name, cfg, p["changes"], p["title"], p["id"])
     else
@@ -439,15 +487,13 @@ defmodule Curatorium.Core do
         %{"id" => proposal_id, "epoch" => epoch, "title" => title, "changes" => Enum.map(changes, & &1["action"])})
       Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id)
     end)
-    s = close_streams(s)
-    send(self(), :reconcile)
-    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), %{s | cfg: cfg, epoch: epoch}}
+    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), configuration_committed(s, cfg, epoch)}
   end
 
   defp rebase_pending(s, cfg, epoch) do
     current = %{s | cfg: cfg}
     for [id, actor, document] <- Store.query(s.db, "SELECT id,actor,change FROM proposals WHERE status='pending'") do
-      changes = Policy.changes(Jason.decode!(document))
+      changes = Jason.decode!(document)
       if authorized_changes?(current, actor, changes, "propose:") and match?({:ok, _}, Policy.apply_changes(cfg, changes)) do
         Store.query(s.db, "UPDATE proposals SET epoch=?,review=NULL WHERE id=?", [epoch, id])
       else
@@ -467,9 +513,7 @@ defmodule Curatorium.Core do
       Store.audit(s.db, actor, "task_rolled_back", %{"name" => target, "revision" => revision, "epoch" => epoch})
       Store.event(s.db, actor, "task_rolled_back", nil, "done", nil, target)
     end)
-    s = close_streams(s)
-    send(self(), :reconcile)
-    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), %{s | cfg: cfg, epoch: epoch}}
+    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), configuration_committed(s, cfg, epoch)}
   end
 
   defp own_parent(s, name, id) when is_integer(id) and id > 0 and id <= 9_223_372_036_854_775_807 do

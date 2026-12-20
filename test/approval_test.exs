@@ -41,9 +41,10 @@ defmodule Curatorium.ApprovalTest do
     assert {:reply, %{"error" => "decision_denied"}, ^state} =
       rpc(state, "root", %{"op" => "decide", "id" => id, "approve" => true, "expected_epoch" => 0})
     review = "Review of combined changes"
-    assert {:reply, %{"ok" => legacy_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "change" => privileges})
-    assert {:reply, %{"ok" => true}, ^state} =
-      rpc(state, "root", %{"op" => "record_review", "id" => legacy_id, "review" => review})
+    assert {:reply, %{"ok" => single_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [privileges]})
+    assert {:reply, %{"error" => "denied"}, ^state} =
+      rpc(state, "root", %{"op" => "record_review", "id" => single_id, "review" => review})
+    assert {:reply, %{"error" => "proposal_denied"}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "change" => privileges})
     assert {:reply, %{"error" => "denied"}, ^state} =
       rpc(state, "root", %{"op" => "record_review", "id" => id, "review" => review})
     assert {:reply, %{"ok" => true}, ^state} =
@@ -51,7 +52,7 @@ defmodule Curatorium.ApprovalTest do
     assert {:reply, %{"ok" => %{"epoch" => 1}}, updated} =
       rpc(state, "root", %{"op" => "decide", "id" => state_id, "approve" => true, "expected_epoch" => 0})
     assert {:reply, %{"error" => "denied"}, ^updated} =
-      rpc(updated, "root", %{"op" => "record_review", "id" => legacy_id, "review" => review})
+      rpc(updated, "root", %{"op" => "record_review", "id" => single_id, "review" => review})
     assert not updated.cfg["containers"]["worker"]["running"]
     assert_receive :reconcile
     assert {:reply, %{"ok" => %{"review" => nil, "epoch" => 1, "status" => "pending"}}, ^updated} =
@@ -71,13 +72,14 @@ defmodule Curatorium.ApprovalTest do
     assert {:reply, %{"ok" => %{"epoch" => 3}}, final} = rpc(applied, "root", direct)
     assert final.cfg["containers"]["worker"]["running"]
     assert final.cfg["privileges"]["worker"] == []
-    assert {:reply, %{"ok" => new_legacy_id}, ^final} = rpc(final, "root", %{"op" => "propose", "change" => privileges})
+    assert {:reply, %{"ok" => final_id}, ^final} = rpc(final, "root", %{"op" => "propose", "changes" => [privileges]})
     assert {:reply, %{"ok" => true}, ^final} =
-      rpc(final, "root", %{"op" => "record_review", "id" => new_legacy_id, "review" => review})
+      rpc(final, "root", %{"op" => "record_review", "id" => final_id, "review" => review, "epoch" => 3})
     assert_receive :reconcile
     assert [["applied_directly"]] == Store.query(db, "SELECT event FROM audit WHERE event='applied_directly'")
-    legacy_approval = %{"op" => "decide", "id" => new_legacy_id, "approve" => true, "review_digest" => digest}
-    assert {:reply, %{"ok" => %{"epoch" => 4}}, _} = rpc(final, "root", legacy_approval)
+    single_approval = %{"op" => "decide", "id" => final_id, "approve" => true, "review_digest" => digest}
+    assert {:reply, %{"error" => "decision_denied"}, ^final} = rpc(final, "root", single_approval)
+    assert {:reply, %{"ok" => %{"epoch" => 4}}, _} = rpc(final, "root", Map.put(single_approval, "expected_epoch", 3))
     assert_receive :reconcile
     :ok = Exqlite.Sqlite3.close(db)
   end

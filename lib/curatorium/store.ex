@@ -1,6 +1,8 @@
 defmodule Curatorium.Store do
   alias Exqlite.Sqlite3, as: S
 
+  @default_page_size 100
+  @maximum_page_size 1_000
   @execution_kinds "'activity','change_proposed','change_approved','change_rejected','task_rolled_back','change_applied'"
 
   def open(path) do
@@ -17,34 +19,26 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, actor TEXT NOT NULL,
       change TEXT NOT NULL, review TEXT, status TEXT NOT NULL,
-      created INTEGER NOT NULL, decided INTEGER
+      created INTEGER NOT NULL, decided INTEGER, title TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS audit (
       id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
       event TEXT NOT NULL, detail TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL
+      id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, event_id INTEGER
     );
     CREATE INDEX IF NOT EXISTS message_target ON messages(target, id);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
-      kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT
+      kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT, execution_parent INTEGER
     );
     CREATE INDEX IF NOT EXISTS events_actor ON events(actor,id);
+    CREATE INDEX IF NOT EXISTS events_execution ON events(id) WHERE kind IN (#{@execution_kinds});
     CREATE TABLE IF NOT EXISTS shared_files (name TEXT PRIMARY KEY, contents TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK(id=1), last_at INTEGER NOT NULL, nonce TEXT, epoch INTEGER);
     INSERT OR IGNORE INTO schedule VALUES(1, 0, NULL, NULL);
     """)
-    unless Enum.any?(query(db, "PRAGMA table_info(messages)"), fn row -> Enum.at(row, 1) == "event_id" end) do
-      :ok = S.execute(db, "ALTER TABLE messages ADD COLUMN event_id INTEGER")
-    end
-    unless Enum.any?(query(db, "PRAGMA table_info(proposals)"), fn row -> Enum.at(row, 1) == "title" end) do
-      :ok = S.execute(db, "ALTER TABLE proposals ADD COLUMN title TEXT")
-    end
-    unless Enum.any?(query(db, "PRAGMA table_info(proposals)"), fn row -> Enum.at(row, 1) == "submitted_epoch" end) do
-      :ok = S.execute(db, "ALTER TABLE proposals ADD COLUMN submitted_epoch INTEGER; UPDATE proposals SET submitted_epoch=epoch")
-    end
     db
   end
 
@@ -102,37 +96,56 @@ defmodule Curatorium.Store do
   end
 
   def event(db, actor, kind, title, state, parent, related) do
-    query(db, "INSERT INTO events(at,actor,kind,title,state,parent,related) VALUES(?,?,?,?,?,?,?)",
-      [System.system_time(:second), actor, kind, title, state, parent, related])
+    query(db, """
+    INSERT INTO events(at,actor,kind,title,state,parent,related,execution_parent)
+    VALUES(?,?,?,?,?,?,?,(SELECT CASE WHEN kind IN (#{@execution_kinds}) THEN id ELSE execution_parent END FROM events WHERE id=?))
+    """, [System.system_time(:second), actor, kind, title, state, parent, related, parent])
     [[id]] = query(db, "SELECT last_insert_rowid()")
     id
   end
 
-  def events(db, cursor) do
-    {page, args} = if cursor == nil do
-      {"SELECT * FROM events WHERE kind IN (#{@execution_kinds}) ORDER BY id DESC", []}
-    else
-      {"SELECT * FROM events WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id", [cursor]}
-    end
+  def page_limit(nil), do: {:ok, @default_page_size}
+  def page_limit(limit) when limit in 1..@maximum_page_size, do: {:ok, limit}
+  def page_limit(_), do: {:error, "invalid_limit"}
+
+  def cursor?(cursor), do: is_integer(cursor) and cursor >= 0 and cursor <= 9_223_372_036_854_775_807
+
+  def events(db, before, limit) when limit in 1..@maximum_page_size do
+    {where, args} = if before == nil, do: {"", []}, else: {" AND id<?", [before]}
     rows = query(db, """
-    WITH RECURSIVE page AS (#{page}),
-    ancestry(child, parent) AS (
-      SELECT id, parent FROM page
-      UNION ALL
-      SELECT ancestry.child, e.parent
-      FROM ancestry JOIN events e ON e.id=ancestry.parent
-      WHERE e.kind NOT IN (#{@execution_kinds})
-    )
-    SELECT p.id,p.at,p.actor,p.kind,p.title,p.state,e.id,p.related
-    FROM page p JOIN ancestry a ON a.child=p.id
-    LEFT JOIN events e ON e.id=a.parent
-    WHERE e.id IS NULL OR e.kind IN (#{@execution_kinds})
-    ORDER BY p.id
-    """, args)
-    Enum.map(rows, fn [id, at, actor, kind, title, state, parent, related] ->
-      %{"id" => id, "at" => at, "actor" => actor, "kind" => kind, "title" => title,
-        "state" => state, "parent" => parent, "related" => related}
+      SELECT id,at,actor,kind,title,state,execution_parent,related FROM events
+      WHERE kind IN (#{@execution_kinds})#{where} ORDER BY id DESC LIMIT ?
+      """, args ++ [limit + 1])
+    {page, next_before} = descending_page(rows, limit)
+    %{"items" => Enum.map(Enum.reverse(page), &execution_event/1), "next_before" => next_before}
+  end
+
+  def events_after(db, after_id, limit) when limit in 1..@maximum_page_size do
+    rows = query(db, """
+      SELECT id,at,actor,kind,title,state,execution_parent,related FROM events
+      WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id LIMIT ?
+      """, [after_id, limit])
+    Enum.map(rows, &execution_event/1)
+  end
+
+  defp execution_event([id, at, actor, kind, title, state, parent, related]) do
+    %{"id" => id, "at" => at, "actor" => actor, "kind" => kind, "title" => title,
+      "state" => state, "parent" => parent, "related" => related}
+  end
+
+  def audit_page(db, before, limit) when limit in 1..@maximum_page_size do
+    {where, args} = if before == nil, do: {"", []}, else: {" WHERE id<?", [before]}
+    rows = query(db, "SELECT id,at,actor,event,detail FROM audit#{where} ORDER BY id DESC LIMIT ?", args ++ [limit + 1])
+    {page, next_before} = descending_page(rows, limit)
+    items = Enum.map(page, fn [id, at, actor, event, detail] ->
+      %{"id" => id, "at" => at, "actor" => actor, "event" => event, "detail" => Jason.decode!(detail)}
     end)
+    %{"items" => items, "next_before" => next_before}
+  end
+
+  defp descending_page(rows, limit) do
+    {page, rest} = Enum.split(rows, limit)
+    {page, if(rest == [], do: nil, else: hd(List.last(page)))}
   end
 
   def audit(db, actor, event, detail) do

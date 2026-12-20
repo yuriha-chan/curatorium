@@ -102,8 +102,8 @@ def call_tool(tool, args, context, parent, cancellation=None):
         return service(target, args["request"], parent=parent, **options)
     if tool == "proposal_review" and set(args) == {"id"} and isinstance(args["id"], str):
         return rpc("proposal_review", id=args["id"])
-    if tool == "propose" and set(args) <= {"changes", "change", "message", "title", "include_sdk"}:
-        changes = args.get("changes", [args.get("change")])
+    if tool == "propose" and set(args) <= {"changes", "message", "title", "include_sdk"}:
+        changes = args.get("changes")
         title = args.get("title", "構成変更")
         message = args.get("message")
         if (not isinstance(changes, list) or not changes or not all(isinstance(c, dict) for c in changes)

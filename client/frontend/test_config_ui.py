@@ -25,7 +25,9 @@ with sync_playwright() as p:
         url=r.request.url.split('?')[0]
         path=url.removeprefix('http://localhost:8099')
         if path=='/api/session': result={'initialized':True,'authenticated':True,'sudo':True}
-        elif path=='/api/events': result=[]
+        elif path=='/api/events':
+            older='before=2' in r.request.url
+            result={'items':[dict(id=1 if older else 2,at=1700000000,actor='dialogue',kind='activity',title='Older event' if older else 'Recent event',state='done',parent=None,related=None)],'next_before':None if older else 2}
         elif path=='/api/events/stream': return r.fulfill(status=200,content_type='text/event-stream',body='event: denied\ndata: {"error":"events_denied"}\n\n')
         elif path=='/api/chat':
             q=r.request.post_data_json
@@ -67,7 +69,9 @@ with sync_playwright() as p:
             elif op=='rollback_task':
                 posted.append(q)
                 result=True
-            elif op=='audit': result=[dict(at=1700000000,actor='root',event='approved',detail={'id':'p1','epoch':3})]
+            elif op=='audit':
+                older=q.get('before')==2
+                result={'items':[dict(id=1 if older else 2,at=1700000000,actor='root',event='bootstrap' if older else 'approved',detail={'id':'p1','epoch':3})],'next_before':None if older else 2}
             else: raise RuntimeError(q)
         else: return r.fulfill(status=200,path=str(base/('index.html' if path=='/' else path[1:])))
         r.fulfill(status=200,json={'ok':result})
@@ -170,6 +174,16 @@ with sync_playwright() as p:
     assert posted[-1]=={'op':'rollback_task','name':'dialogue','revision':1,'expected_epoch':3}
     page.get_by_role('button',name='取得',exact=True).click()
     expect(page.locator('#audit-log')).to_contain_text('提案承認')
+    page.locator('#older-audit').click()
+    expect(page.locator('#audit-log')).to_contain_text('初期化')
+    expect(page.locator('#audit-log')).to_contain_text('提案承認')
+    page.locator('[data-view=activity]').click()
+    expect(page.locator('#full-event-tree')).to_contain_text('Recent event')
+    page.locator('#older-events').click()
+    expect(page.locator('#full-event-tree')).to_contain_text('Older event')
+    expect(page.locator('#full-event-tree')).to_contain_text('Recent event')
+    expect(page.locator('#older-events')).not_to_be_visible()
+    page.locator('[data-view=admin]').click()
     # Advanced fallback still works
     page.locator('.advanced-config summary').click()
     page.locator('#proposal-json').fill('{"action":"state","name":"dialogue","running":true}')

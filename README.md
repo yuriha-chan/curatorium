@@ -77,9 +77,8 @@ LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
-既存のSQLite構成を持つデプロイはbootstrap.jsonの再生成だけでは更新されない。auth、root/dialogue、http、shell、deciderの定義、ACLとイベント・設計・提案権限を、既存の管理手段と監査プロセスを用いて明示的に移行する。一度に上書きする移行処理は用意していない。
 
-構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。固定部分・初期コンテナ・Webの更新手順は下記の「既存環境の更新」を参照。
+構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。変更を構成管理画面から承認または直接適用できる。
 
 主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
@@ -144,7 +143,7 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 - `{"op":"propose","change":...}` : action固有のpropose privilegeが必要。
 - `{"op":"schedule_decision","nonce":"...","delivery":{"to":"task","body":...}}` : 登録済み決定タスクが受け取ったnonceを使用する。deliveryはnullでもよい。
 
-実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを親子関係の探索に限って使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。WebクライアントはこれをSSEに変換し、親子関係を表示する。
+実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを記録時の表示用親IDの導出に使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。履歴（events_read）は `before`、stream（events_stream）は `after` を排他的IDカーソルとして指定する。両方とも `limit` でページ件数を指定できる（既定100件、最大1,000件）。履歴の返値は `{"items":[...],"next_before":...}` であり、next_beforeがnullならこれより前の記録はない。streamは昇順の配列である。Webは過去のページを追加取得でき、後続はSSEとして配信する。rootのauditも同じbefore、limit、next_beforeを使う（`bin/ctl.py audit --limit 100 --before 123`）。保存した履歴の自動削除は行わない。
 
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 
@@ -157,46 +156,18 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 (cd client && mix test --no-start)
 ```
 
-実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
+実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。構成変更RPCはSQLiteへの確定後に応答し、Podman状態の照合は独立ワーカーで継続する。1回のPodman REST通信は15秒を期限とし、実行状態が反映中またはエラーの場合も別の認可済み要求を処理できる。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
 
 設計判断と信頼境界はdocs/architecture.md、検証結果と残作業はdocs/report.mdに記載している。
 
 現行の固定値と撤廃した制限の一覧は [固定制限の監査](docs/limits.md) を参照。
 
-固定資源制限の撤廃を既存構成へ反映する場合、固定フレームワークとWebを再コンパイル・再起動した上で、各初期コンテナ定義を私有データを保持したまま更新する。全コンテナのSDKが変更対象である。Webの配信済みJavaScriptも同梱する。
-
-| コンテナ | 変更ファイル（initial/以下） |
-| --- | --- |
-| llm | sdk.py, llm.py, providers.py, network.py, llm.md |
-| dialogue | sdk.py, dialogue.py, dialogue_tools.py, dialogue.md |
-| shell | sdk.py, shell.py, shell.md |
-| http | sdk.py, http_proxy.py, network.py, http.md |
-| root | sdk.py |
-| auth | sdk.py, auth.py, auth.md |
-| decider | sdk.py |
-
-llmとhttpのmanifestにquota.pyが含まれている場合はfilesから削除できる。llmをdialogueより先に更新する。シェル・HTTP・authの変更は対応するsdk.pyと同じ定義変更に含める。authの設定ファイル、既存の認証情報、私有データを初期化しない。固定部分の再起動時はgatewayのパス・Podmanの実行設定を適用するため、既存の管理対象コンテナを構成と私有データを保持して再作成する。
-
 認証の有効期間を管理者が指定する場合は、auth定義内の `auth_config.json` に正の秒数 `session_seconds`、`sudo_seconds`、`challenge_seconds` を明示する。短時間のsudo JWT、署名検証、セッションへの束縛、使い切りchallengeは維持される。指定がなければ既存の認証契約との互換性を保つ。
 
 対話がLLMへ返す各ツール結果は16,000 Unicode文字以内であり、この範囲に切り詰め通知を含める。超過した場合は部分結果であることと、focused read（対象ファイルの特定行を読む、検索範囲を絞る等）を促すメッセージを返す。会話のツール実行件数やコンテナ間RPCには同じ上限を適用しない。shellの既定実行期限は60秒で、ツール引数 `timeout_seconds` に正の有限秒数を指定すれば呼出しごとに変更できる。shellツールの `title` に処理内容を指定すると実行イベントにそのタイトルを表示する。例えば `{"title":"データを集計する","command":"python3 script.py","timeout_seconds":180}` は「データを集計する」のタイトルで180秒の期限を指定する。titleを省略した呼出しでは汎用のシェル実行タイトルを使用する。期限超過時は停止理由 `timeout` と、その時点までの標準出力・標準エラーが返る。
 
-ツール結果とshellの実行期限を既存構成に反映する場合は、shell定義の `initial/shell.py` と `initial/shell.md`、続いてdialogue定義の `initial/dialogue_tools.py` と `initial/dialogue.md` を更新する（固定フレームワーク、Web、共通SDKの再ビルド・更新は不要）。
 
-実行イベントのshellタイトルだけを既存構成に反映する場合は、構成管理のdialogue定義で `initial/dialogue_tools.py` と `initial/dialogue.md` を置換し、提案・レビュー・承認を行う。shell定義、固定フレームワーク、Webの更新は不要である。
 
 ## 共有ファイルと複数変更
 
 初期構成ではshellとdialogueにだけ共通の /shared（ホストの data/workspace）をマウントする。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からアップロード・ダウンロードできる。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
-
-## 既存環境の更新
-
-既存のSQLite、専用データ、パスキーやLLM認証を保持するため data/ は上書きせず、既存システムを停止した上でバックアップを取る。新しいソースを展開し、次の手順で更新する。bootstrap.json の再生成だけでは既存構成は更新されない。
-
-1. 固定フレームワークを `mix deps.get && mix compile` で更新し、再起動する。Webも `cd client && mix deps.get && mix compile` で更新して再起動する。ビルド済み静的ファイルは同梱している。TypeScriptから再生成する場合は `cd client/frontend && npm ci && npm run build` を実行する。
-2. 構成管理で最初にrootの定義を開き、`initial/root.py`、`initial/root.md`、`initial/sdk.py` を選択して置換し、単一の変更セットとして提案・レビュー・承認する。旧rootが動いている間は直接適用せず、他の構成を途中で変更しない。旧rootのレビュー・承認に必要な単一変更互換経路がある。旧rootでレビューを行うにはLLM接続が有効である必要がある。
-3. rootの再起動完了後、次の定義更新を一つの変更セットに追加し、sudo認証後に直接適用できる（既存のその他の定義項目は維持する）。
-   - llm: `initial/llm.py`、`initial/providers.py`、`initial/network.py`、`initial/sdk.py`、`initial/llm.md`
-   - dialogue: `initial/dialogue.py`、`initial/dialogue_tools.py`、`initial/workspace.py`、`initial/sdk.py`、`initial/dialogue.md`。共有作業領域を有効にする。
-   - shell: `initial/shell.md`。共有作業領域を有効にする。
-4. 全コンテナがrunningになった後、ページを再読み込みし、認証済み対話、モデル・effort選択、履歴、共有ファイルの往復、構成管理を確認する。旧版でメモリだけに保持していた対話履歴は自動移行しない。

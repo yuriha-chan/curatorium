@@ -31,7 +31,7 @@ def review(proposal_id, language=None, length=None):
     status = result(rpc("status"))
     if proposal["epoch"] != status["epoch"]:
         return {"error": "stale_proposal"}
-    changes = proposal.get("changes") or [proposal["change"]]
+    changes = proposal["changes"]
     names = set()
     for change in changes:
         names.update({change.get(k) for k in ("name", "from", "to")} - {None})
@@ -77,8 +77,10 @@ def handle(request):
         identity = authenticate(request, sudo=op in ADMIN)
     except (RuntimeError, OSError, ValueError):
         return {"error": "sudo_required" if op in ADMIN else "session_required"}
-    if op in ("status", "proposals", "audit"):
+    if op in ("status", "proposals"):
         return rpc(op)
+    if op == "audit":
+        return rpc(op, before=request.get("before"), limit=request.get("limit"))
     if op in ("definition", "proposal"):
         key = "name" if op == "definition" else "id"
         return rpc(op, **{key: request.get(key)})
@@ -90,7 +92,7 @@ def handle(request):
         return rpc(op, name=request.get("name"), revision=request.get("revision"),
                    expected_epoch=request.get("expected_epoch"))
     if op == "propose":
-        return rpc(op, changes=request.get("changes") or request.get("change"), title=request.get("title"), expected_epoch=request.get("expected_epoch"))
+        return rpc(op, changes=request.get("changes"), title=request.get("title"), expected_epoch=request.get("expected_epoch"))
     if op == "apply_changes":
         return rpc(op, changes=request.get("changes"), title=request.get("title"), expected_epoch=request.get("expected_epoch"))
     if op == "review":

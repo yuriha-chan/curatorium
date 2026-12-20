@@ -10,15 +10,15 @@ defmodule Curatorium.EventsTest do
     child = Store.event(db, "task", "activity", "Check result", "done", received, nil)
     approved = Store.event(db, "root", "change_approved", nil, "done", nil, "define")
     for _ <- 1..205, do: Store.event(db, "dialogue", "service_connected", nil, "done", parent, "llm")
-    [a, b, c] = Store.events(db, nil)
+    [a, b, c] = Store.events(db, nil, 100)["items"]
     assert a["id"] == parent
     assert b["id"] == child
     assert b["parent"] == parent
     assert b["title"] == "Check result"
     assert c["id"] == approved
-    assert [^b, ^c] = Store.events(db, parent)
-    assert [^b, ^c] = Store.events(db, received)
-    assert [] = Store.events(db, approved)
+    assert [^b, ^c] = Store.events_after(db, parent, 100)
+    assert [^b, ^c] = Store.events_after(db, received, 100)
+    assert [] = Store.events_after(db, approved, 100)
     :ok = Exqlite.Sqlite3.close(db)
   end
 
@@ -29,10 +29,39 @@ defmodule Curatorium.EventsTest do
       for _ <- 1..10_001, do: Store.event(db, "dialogue", "service_connected", nil, "done", parent, "llm")
     end)
     child = Store.event(db, "dialogue", "activity", "Finish", "done", parent, nil)
-    assert [old, recent] = Store.events(db, nil)
+    assert [old, recent] = Store.events(db, nil, 100)["items"]
     assert old["id"] == parent
     assert recent["id"] == child
     assert recent["parent"] == parent
+    :ok = Exqlite.Sqlite3.close(db)
+  end
+
+  test "event and audit pages use an exclusive cursor and retain all rows" do
+    db = Store.open(":memory:")
+    for n <- 1..205 do
+      Store.event(db, "dialogue", "activity", Integer.to_string(n), "done", nil, nil)
+      Store.audit(db, "root", "approved", %{"epoch" => n})
+    end
+    assert {:ok, 100} = Store.page_limit(nil)
+    assert {:ok, 1_000} = Store.page_limit(1_000)
+    assert {:error, "invalid_limit"} = Store.page_limit(1_001)
+    assert {:error, "invalid_limit"} = Store.page_limit(0)
+    page = Store.events(db, nil, 100)
+    assert Enum.map(page["items"], & &1["id"]) == Enum.to_list(106..205)
+    assert page["next_before"] == 106
+    older = Store.events(db, page["next_before"], 100)
+    assert Enum.map(older["items"], & &1["id"]) == Enum.to_list(6..105)
+    assert %{"next_before" => nil, "items" => oldest} = Store.events(db, older["next_before"], 100)
+    assert Enum.map(oldest, & &1["id"]) == Enum.to_list(1..5)
+    first = Store.events_after(db, 0, 100)
+    assert Enum.map(first, & &1["id"]) == Enum.to_list(1..100)
+    assert Enum.map(Store.events_after(db, List.last(first)["id"], 100), & &1["id"]) == Enum.to_list(101..200)
+    audit = Store.audit_page(db, nil, 100)
+    assert Enum.map(audit["items"], & &1["id"]) == Enum.to_list(205..106//-1)
+    assert audit["next_before"] == 106
+    assert Enum.map(Store.audit_page(db, audit["next_before"], 1_000)["items"], & &1["id"]) == Enum.to_list(105..1//-1)
+    assert [[205]] == Store.query(db, "SELECT count(*) FROM events")
+    assert [[205]] == Store.query(db, "SELECT count(*) FROM audit")
     :ok = Exqlite.Sqlite3.close(db)
   end
 

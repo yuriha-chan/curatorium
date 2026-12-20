@@ -50,7 +50,7 @@
           <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="stop-chat" class="secondary" type="button" hidden>中断</button><button id="send-chat" class="primary" type="submit">送信</button></form>
         </div>
       </section>
-      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div></div></section>
+      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div><button id="older-events" class="secondary" hidden>過去のイベントを取得</button></div></section>
       <section id="admin-view" class="workspace-view" hidden>
         <div class="admin-grid">
           <div class="panel wide"><div class="panel-heading"><h2>コンテナ</h2><div class="action-row"><button class="secondary" id="refresh-admin">更新</button><button class="primary" id="define-container">コンテナを追加</button></div></div><div id="containers" class="content"></div></div>

@@ -102,5 +102,5 @@ class DialogueToolsTest(unittest.TestCase):
     def test_unknown_tool_and_invalid_proposal(self):
         self.assertEqual(call_tool("approve", {"id": "x"}, {}, None),
                          {"error": "unknown_tool_or_invalid_arguments"})
-        self.assertEqual(call_tool("propose", {"change": {"action": "state"}, "message": "test", "include_sdk": True}, {}, None),
+        self.assertEqual(call_tool("propose", {"changes": [{"action": "state"}], "message": "test", "include_sdk": True}, {}, None),
                          {"error": "invalid_sdk_inclusion"})

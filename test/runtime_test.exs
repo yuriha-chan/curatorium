@@ -1,0 +1,64 @@
+defmodule Curatorium.RuntimeTest do
+  use ExUnit.Case, async: false
+  alias Curatorium.{Core, Policy, Runtime, Store}
+
+  test "Core processes commits while runtime is busy and reconciles only the latest epoch next" do
+    path = Path.join(System.tmp_dir!(), "curatorium-core-" <> Policy.token())
+    File.mkdir_p!(path)
+    previous = System.get_env("CURATORIUM_DATA")
+    System.put_env("CURATORIUM_DATA", path)
+
+    cfg = Map.put(Policy.empty(), "instance", "test")
+    manifest = %{"name" => "root", "kind" => "task", "image" => "sha256:" <> String.duplicate("a", 64),
+      "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "Admin",
+      "network" => false, "shared" => false, "endpoint" => "admin"}
+    {:ok, cfg} = Policy.apply_changes(cfg, [
+      %{"action" => "define", "manifest" => manifest},
+      %{"action" => "state", "name" => "root", "running" => true},
+      %{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()}
+    ])
+    db = Store.open(Path.join(path, "curatorium.sqlite3"))
+    Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
+    :ok = Exqlite.Sqlite3.close(db)
+    Process.register(self(), Runtime)
+
+    try do
+      {:ok, core} = Core.start_link(nil)
+      try do
+        assert_receive {:"$gen_cast", {:reconcile, ^core, 0, ^cfg}}, 1_000
+        actor = {"root", cfg["containers"]["root"]["generation"]}
+        call = fn request -> GenServer.call(core, {:rpc, actor, request}) end
+        assert %{"ok" => %{"epoch" => 0}} = call.(%{"op" => "status"})
+        for epoch <- 0..1 do
+          assert %{"ok" => %{"epoch" => next}} = call.(%{"op" => "apply_changes",
+            "changes" => [%{"action" => "scheduler", "settings" => nil}], "expected_epoch" => epoch})
+          assert next == epoch + 1
+        end
+        assert %{"ok" => %{"epoch" => 2}} = call.(%{"op" => "status"})
+        assert %{"error" => "invalid_limit"} = call.(%{"op" => "events_read", "limit" => 1_001})
+        assert %{"error" => "invalid_cursor"} = call.(%{"op" => "events_stream", "after" => -1})
+        assert %{"ok" => %{"items" => [_], "next_before" => before}} = call.(%{"op" => "audit", "limit" => 1})
+        assert is_integer(before)
+        assert %{"ok" => %{"items" => [_], "next_before" => nil}} = call.(%{"op" => "audit", "before" => before})
+
+        refute GenServer.call(core, {:runtime_current, 0})
+        refute_received {:"$gen_cast", _}
+
+        send(core, {:runtime_status, 0, "root", "stopped"})
+        assert %{"ok" => %{"runtime" => %{"root" => "reconciling"}}} = call.(%{"op" => "status"})
+        send(core, {:runtime_finished, 0})
+        assert_receive {:"$gen_cast", {:reconcile, ^core, 2, _}}, 1_000
+        assert GenServer.call(core, {:runtime_current, 2})
+        send(core, {:runtime_status, 2, "root", "running"})
+        send(core, {:runtime_finished, 2})
+        assert %{"ok" => %{"runtime" => %{"root" => "running"}}} = call.(%{"op" => "status"})
+      after
+        GenServer.stop(core)
+      end
+    after
+      Process.unregister(Runtime)
+      if previous, do: System.put_env("CURATORIUM_DATA", previous), else: System.delete_env("CURATORIUM_DATA")
+      File.rm_rf!(path)
+    end
+  end
+end

@@ -81,9 +81,9 @@ def handle(request, client=None):
         return {"error": "session_required"}
     op = request.get("op")
     if op == "events_read":
-        return rpc("events_read")
+        return rpc("events_read", before=request.get("before"), limit=request.get("limit"))
     if op == "events_stream":
-        return rpc("events_stream", after=request.get("after"))
+        return rpc("events_stream", after=request.get("after"), limit=request.get("limit"))
     if op == "models":
         return service("llm", {"op": "available_models"})
     if op in ("workspace_list", "workspace_get", "workspace_put"):

@@ -160,6 +160,7 @@ async function passkey(purpose: "register"|"login"|"sudo", fields: Reply = {}) {
 }
 let initialized = false, authenticated = false, sudo = false, view = "dialogue";
 let events: ExecutionEvent[] = [], stream: EventSource|null = null, activityGeneration = 0;
+let eventsBefore: number|null = null;
 let activeRequest: string|null = null;
 let chatAbort: AbortController|null = null;
 let historyGeneration = 0;
@@ -233,8 +234,8 @@ async function refreshSession() {
     chatCatalogGeneration++; providerCatalogGeneration++; clearModels();
     el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren();
     el("containers").replaceChildren(); el("configuration").replaceChildren(); el("proposals-list").replaceChildren();
-    el("audit-log").replaceChildren(); el("audit-log").hidden = true; el<HTMLTextAreaElement>("proposal-json").value = "";
-    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
+    auditGeneration++; el("audit-log").replaceChildren(); el("audit-log").hidden = true; el<HTMLTextAreaElement>("proposal-json").value = "";
+    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; eventsBefore = null; el("older-events").hidden = true; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
   }
 }
 const labels: Record<string,string> = {change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", task_rolled_back:"タスク構成を復元", activity:"タスクの進行", change_applied:"構成変更を直接適用"};
@@ -274,10 +275,12 @@ async function refreshEvents() {
   stream?.close(); stream = null;
   let cursor = events.at(-1)?.id ?? 0;
   let read = false;
+  eventsBefore = null; el("older-events").hidden = true;
   try {
     const data = await request("/api/events");
     if (generation !== activityGeneration || !authenticated) return;
-    events = data; cursor = events.at(-1)?.id ?? 0; renderEvents(); read = true;
+    events = data.items; eventsBefore = data.next_before; el("older-events").hidden = eventsBefore == null;
+    cursor = events.at(-1)?.id ?? 0; renderEvents(); read = true;
   } catch (err) { if (generation === activityGeneration) el("stream-status").textContent = explain(err); }
   if (generation !== activityGeneration || !authenticated) return;
   const s = new EventSource("/api/events/stream?after=" + cursor);
@@ -296,6 +299,20 @@ async function refreshEvents() {
     el("stream-status").textContent = explain(result.error);
   });
   s.onerror = () => {el("stream-status").textContent = read ? "ストリームの再接続待ち" : "イベント取得権限・接続を確認";};
+}
+async function olderEvents() {
+  if (eventsBefore == null) return;
+  const generation = activityGeneration, button = el<HTMLButtonElement>("older-events");
+  button.disabled = true;
+  try {
+    const page = await request("/api/events?before=" + eventsBefore);
+    if (generation !== activityGeneration || !authenticated) return;
+    const ids = new Set(events.map(e => e.id));
+    events = [...page.items.filter((e: ExecutionEvent) => !ids.has(e.id)), ...events];
+    eventsBefore = page.next_before;
+    button.hidden = eventsBefore == null;
+    renderEvents();
+  } finally {button.disabled = false;}
 }
 function scrollMessages() {
   const m = el("messages");
@@ -374,7 +391,7 @@ const onOff = (v: boolean) => v ? "有効" : "無効";
 const runLabel = (v: boolean) => v ? "起動" : "停止";
 const kindLabel = (v: string) => v === "task" ? "タスク" : v === "service" ? "サービス" : v;
 const endpointNames: Record<string,string> = {"":"なし", admin:"管理 (admin)", user:"対話 (user)", auth:"認証 (auth)"};
-const runtimeLabel = (v: string) => ({running:"稼働中", stopped:"停止中"} as Record<string,string>)[v] ?? v ?? "不明";
+const runtimeLabel = (v: string) => ({running:"稼働中", stopped:"停止中", reconciling:"反映中"} as Record<string,string>)[v] ?? v ?? "不明";
 function showDetail(title: string, ...children: HTMLElement[]) {
   el("admin-detail-title").textContent = title;
   el("proposal-detail").replaceChildren(...children);
@@ -509,7 +526,7 @@ async function submitDraft(direct: boolean) {
   const title = value("draft-title").trim();
   if (!title) throw new Error("タイトルを入力する必要がある。");
   if (direct && !confirm("変更セットをレビューなしに直接適用するか。")) return;
-  const result = await admin(direct ? "apply_changes" : "propose", {changes:draftChanges, change:draftChanges.length === 1 ? draftChanges[0] : undefined, title, expected_epoch:draftEpoch});
+  const result = await admin(direct ? "apply_changes" : "propose", {changes:draftChanges, title, expected_epoch:draftEpoch});
   draftChanges = []; draftEpoch = null; renderDraft(); await refreshAdmin();
   if (direct) notice("変更セットを適用した。");
   else {await showProposal(result); notice("変更セットを提案した。");}
@@ -773,7 +790,7 @@ async function showTaskRevision(name: string, revision: number) {
 async function showProposal(id: string) {
   const p = await admin("proposal", {id});
   if (!p) throw new Error("提案が見つからない。");
-  const changes: Reply[] = p.changes ?? [p.change];
+  const changes: Reply[] = p.changes;
   const detail = showDetail(p.title ?? "構成変更の提案",
     facts([["提案ID", id], ["状態", proposalStates[p.status] ?? p.status], ["対象epoch",String(p.epoch)]]));
   for (const change of changes) detail.append(changeView(change));
@@ -794,7 +811,7 @@ async function showProposal(id: string) {
     }
   }
   if (detail.firstChild !== displayed) return;
-  const required = p.review_required ?? changes.some(c => c.action !== "state");
+  const required = p.review_required;
   if (p.review) {
     const review = node("div", "", "markdown"); renderMarkdown(review,p.review); detail.append(node("h4","レビュー"),review);
   }
@@ -816,17 +833,32 @@ async function showProposal(id: string) {
   }
 }
 async function showAudit() {
-  const entries = await admin("audit");
   const a = el("audit-log"); a.hidden = false; a.replaceChildren();
-  if (!entries.length) a.append(node("p", "監査記録はまだない。"));
+  const generation = ++auditGeneration;
+  await auditPage(null, generation);
+}
+let auditGeneration = 0;
+async function auditPage(before: number|null, generation: number) {
+  const page = await admin("audit", {before});
+  if (!authenticated || generation !== auditGeneration) return;
+  const a = el("audit-log");
+  a.querySelector("#older-audit")?.remove();
+  if (before == null && !page.items.length) a.append(node("p", "監査記録はまだない。"));
   const eventNames: Record<string,string> = {bootstrap:"初期化", proposed:"提案登録", review_recorded:"レビュー記録", rejected:"提案拒否", approved:"提案承認", task_rolled_back:"タスク構成の復元", applied_directly:"直接適用"};
   const auditFields: Record<string,string> = {instance:"インスタンス", id:"提案ID", action:"操作", epoch:"構成epoch", name:"コンテナ", revision:"復元元epoch"};
-  for (const entry of entries) {
+  for (const entry of page.items) {
     const row = node("div", "", "config-section audit-entry");
     row.append(node("strong", eventNames[entry.event] ?? entry.event), node("p", entry.actor + " · " + localTime(entry.at)),
       facts(Object.entries(entry.detail).map(([key, val]) => [auditFields[key] ?? key, key === "action" ? changeNames[String(val)] ?? String(val) : String(val)])));
     if (entry.detail.id) row.append(button("提案を確認", () => showProposal(entry.detail.id), "quiet"));
     a.append(row);
+  }
+  if (page.next_before != null) {
+    const more = button("過去の監査記録を取得", async () => {
+      more.disabled = true;
+      try {await auditPage(page.next_before, generation);} finally {more.disabled = false;}
+    });
+    more.id = "older-audit"; a.append(more);
   }
 }
 async function refreshProviders(preferred?: string) {
@@ -867,6 +899,7 @@ action("sudo", async () => {await passkey("sudo"); el<HTMLDetailsElement>("accou
 action("add-passkey", async () => {if (!sudo) {await passkey("sudo"); await refreshSession();} await passkey("register"); notice("パスキーを追加した。");});
 action("logout", async () => {if (activeRequest && chatAbort) await request("/api/chat",{op:"cancel",request_id:activeRequest}).catch(() => {}); await auth("logout"); pendingCallback = ""; el<HTMLInputElement>("callback-url").value = ""; await refreshSession();});
 action("refresh-all-events", refreshEvents);
+action("older-events", olderEvents);
 const providerNames: Record<string,string> = {chatgpt:"ChatGPT", "opencode-go":"OpenCode Go", compatible:"APIトークン"};
 async function loadChatModels() {
   const generation = ++chatCatalogGeneration;

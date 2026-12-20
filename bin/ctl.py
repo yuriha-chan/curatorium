@@ -22,8 +22,11 @@ def main():
     run = os.environ.get("CURATORIUM_RUN") or str(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "curatorium")
     parser.add_argument("--run", default=run, type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
-    for op in ["status", "proposals", "audit", "credential-status", "credential-delete", "credential-check"]:
+    for op in ["status", "proposals", "credential-status", "credential-delete", "credential-check"]:
         sub.add_parser(op)
+    p = sub.add_parser("audit")
+    p.add_argument("--before", type=int)
+    p.add_argument("--limit", type=int)
     for op in ["proposal", "review", "approve", "reject"]:
         p = sub.add_parser(op)
         p.add_argument("id")
@@ -56,7 +59,8 @@ def main():
         token = getpass.getpass("Provider token: ")
         response = authorized(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
     elif op == "propose":
-        response = authorized(admin, {"op": "propose", "change": json.loads(args.file.read_text())})
+        changes = json.loads(args.file.read_text())
+        response = authorized(admin, {"op": "propose", "changes": changes if isinstance(changes, list) else [changes]})
     elif op == "rollback-task":
         preview = result(authorized(admin, {"op": "task_revision", "name": args.name, "revision": args.revision}))
         print(json.dumps(preview, ensure_ascii=False, indent=2))
@@ -76,6 +80,8 @@ def main():
         response = authorized(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest, "expected_epoch": proposal["epoch"]})
     else:
         request = {"op": op.replace("-", "_")}
+        if op == "audit":
+            request.update(before=args.before, limit=args.limit)
         if hasattr(args, "id"):
             request["id"] = args.id
         if hasattr(args, "name"):

@@ -10,9 +10,9 @@ defmodule CuratoriumClient.Router do
     "login_finish" => ["id", "credential"], "sudo_begin" => [], "sudo_finish" => ["id", "credential"]
   }
   @admin %{
-    "status" => [], "proposals" => [], "audit" => [], "definition" => ["name"], "proposal" => ["id"],
+    "status" => [], "proposals" => [], "audit" => ["before", "limit"], "definition" => ["name"], "proposal" => ["id"],
     "task_history" => ["name"], "task_revision" => ["name", "revision"], "rollback_task" => ["name", "revision", "expected_epoch"],
-    "propose" => ["change", "changes", "title", "expected_epoch"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "language", "length"], "decide" => ["id", "approve", "review_digest", "expected_epoch"],
+    "propose" => ["changes", "title", "expected_epoch"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "language", "length"], "decide" => ["id", "approve", "review_digest", "expected_epoch"],
     "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
     "go_connect" => ["key"], "go_oauth_begin" => [], "go_oauth_poll" => ["id"], "go_oauth_cancel" => ["id"], "credential_set" => ["endpoint", "model", "token"],
@@ -46,22 +46,29 @@ defmodule CuratoriumClient.Router do
   end
 
   defp route(%{method: "GET", request_path: "/api/events"} = conn) do
-    json(conn, IPC.request(:dialogue, auth_fields(conn, %{"op" => "events_read"})))
+    conn = fetch_query_params(conn)
+    with {:ok, before} <- optional_integer(conn.query_params["before"]),
+         {:ok, limit} <- optional_integer(conn.query_params["limit"]) do
+      json(conn, IPC.request(:dialogue, auth_fields(conn, %{"op" => "events_read", "before" => before, "limit" => limit})))
+    else
+      _ -> json(conn, %{"error" => "invalid_page"})
+    end
   end
 
   defp route(%{method: "GET", request_path: "/api/events/stream"} = conn) do
     conn = fetch_query_params(conn)
     cursor = List.first(get_req_header(conn, "last-event-id")) || conn.query_params["after"] || "0"
-    case Integer.parse(cursor) do
-      {id, ""} when id >= 0 and id <= 9_223_372_036_854_775_807 ->
-        request = auth_fields(conn, %{"op" => "events_stream", "after" => id})
-        case IPC.request(:dialogue, request) do
-          %{"ok" => rows} when is_list(rows) ->
-            conn = conn |> put_resp_content_type("text/event-stream") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
-            stream(conn, request, rows)
-          error -> json(conn, error)
-        end
-      _ -> json(conn, %{"error" => "invalid_cursor"})
+    with {:ok, id} when is_integer(id) and id >= 0 and id <= 9_223_372_036_854_775_807 <- optional_integer(cursor),
+         {:ok, limit} <- optional_integer(conn.query_params["limit"]) do
+      request = auth_fields(conn, %{"op" => "events_stream", "after" => id, "limit" => limit})
+      case IPC.request(:dialogue, request) do
+        %{"ok" => rows} when is_list(rows) ->
+          conn = conn |> put_resp_content_type("text/event-stream") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
+          stream(conn, request, rows)
+        error -> json(conn, error)
+      end
+    else
+      _ -> json(conn, %{"error" => "invalid_page"})
     end
   end
 
@@ -80,6 +87,15 @@ defmodule CuratoriumClient.Router do
   end
 
   defp route(conn), do: send_resp(conn, 404, "Not found")
+
+  defp optional_integer(nil), do: {:ok, nil}
+  defp optional_integer(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, ""} -> {:ok, n}
+      _ -> :error
+    end
+  end
+  defp optional_integer(_), do: :error
 
   defp read_json_body(conn, chunks \\ []) do
     case read_body(conn, read_timeout: :infinity) do
@@ -177,18 +193,25 @@ defmodule CuratoriumClient.Router do
     case last do
       {:closed, c} -> c
       {:ok, c, cursor} ->
-        case chunk(c, ": keepalive\n\n") do
-          {:error, _} -> c
-          {:ok, c} ->
-            Process.sleep(1000)
-            next = Map.put(request, "after", cursor)
-            case IPC.request(:dialogue, next) do
-              %{"ok" => more} when is_list(more) -> stream(c, next, more)
-              error ->
-                chunk(c, ["event: denied\ndata: ", Jason.encode!(error), "\n\n"])
-                c
-            end
+        if rows == [] do
+          case chunk(c, ": keepalive\n\n") do
+            {:error, _} -> c
+            {:ok, c} ->
+              Process.sleep(1000)
+              poll_events(c, Map.put(request, "after", cursor))
+          end
+        else
+          poll_events(c, Map.put(request, "after", cursor))
         end
+    end
+  end
+
+  defp poll_events(conn, request) do
+    case IPC.request(:dialogue, request) do
+      %{"ok" => more} when is_list(more) -> stream(conn, request, more)
+      error ->
+        chunk(conn, ["event: denied\ndata: ", Jason.encode!(error), "\n\n"])
+        conn
     end
   end
 

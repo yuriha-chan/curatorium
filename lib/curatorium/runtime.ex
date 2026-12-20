@@ -1,8 +1,12 @@
 defmodule Curatorium.Runtime do
+  use GenServer
   alias Curatorium.{Gateway, Podman}
 
-  def init do
-    data = Path.expand(System.get_env("CURATORIUM_DATA", "data"))
+  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+  def data_dir, do: Path.expand(System.get_env("CURATORIUM_DATA", "data"))
+
+  def init(_) do
+    data = data_dir()
     run = Path.expand(System.get_env("CURATORIUM_RUN") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "curatorium"))
     socket = System.get_env("CURATORIUM_PODMAN_SOCKET") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "podman/podman.sock")
     for dir <- [data, run], do: private_dir(dir)
@@ -12,8 +16,19 @@ defmodule Curatorium.Runtime do
       {:ok, connection} -> connection
       {:error, reason} -> raise("rootless Podman REST API required (#{socket}): #{reason}")
     end
-    %{data: data, run: run, podman: connection, gateways: %{}, status: %{}, proxy_entry: nil}
+    {:ok, %{data: data, run: run, podman: connection, gateways: %{}, proxy_entry: nil}}
   end
+
+  def handle_cast({:reconcile, core, epoch, cfg}, runtime) do
+    runtime = Map.put(runtime, :job, {core, epoch})
+    runtime = if current?(runtime), do: reconcile(runtime, cfg), else: runtime
+    send(core, {:runtime_finished, epoch})
+    {:noreply, Map.delete(runtime, :job)}
+  end
+
+  defp current?(%{job: {core, epoch}}), do: GenServer.call(core, {:runtime_current, epoch}, :infinity)
+  defp current(rt), do: if(current?(rt), do: :ok, else: {:error, "reconciling"})
+
 
   def private_dir(path) do
     File.mkdir_p!(path)
@@ -22,7 +37,7 @@ defmodule Curatorium.Runtime do
     path
   end
 
-  def reconcile(runtime, cfg) do
+  defp reconcile(runtime, cfg) do
     desired = cfg["containers"]
     gateways = Enum.reduce(runtime.gateways, runtime.gateways, fn {{name, generation} = key, pid}, acc ->
       case desired[name] do
@@ -33,10 +48,16 @@ defmodule Curatorium.Runtime do
       end
     end)
     runtime = %{runtime | gateways: gateways}
-    Enum.reduce(desired, runtime, fn {name, definition}, rt ->
-      proxy = proxy_enabled?(cfg, name)
-      {status, rt} = reconcile_one(rt, cfg["instance"], name, definition, proxy)
-      %{rt | status: Map.put(rt.status, name, status)}
+    {core, epoch} = runtime.job
+    Enum.reduce_while(desired, runtime, fn {name, definition}, rt ->
+      if current?(rt) do
+        proxy = proxy_enabled?(cfg, name)
+        {status, rt} = reconcile_one(rt, cfg["instance"], name, definition, proxy)
+        send(core, {:runtime_status, epoch, name, status})
+        {:cont, rt}
+      else
+        {:halt, rt}
+      end
     end)
   end
 
@@ -93,19 +114,24 @@ defmodule Curatorium.Runtime do
           not d["running"] or gen != d["generation"] or
               (labels["curatorium.http-proxy"] == "true") != proxy or
               not Map.has_key?(rt.gateways, {name, gen}) ->
-            case Podman.remove(rt.podman, pod_name) do
+            result = with :ok <- current(rt), do: Podman.remove(rt.podman, pod_name)
+            case result do
               :ok -> ensure_running(rt, instance, name, pod_name, d, false, proxy_entry)
               {:error, error} -> {error, rt}
             end
           true -> ensure_running(rt, instance, name, pod_name, d, if(state["Running"], do: :running, else: :created), proxy_entry)
         end
       {:ok, 200, _} -> {"foreign_container_conflict", rt}
+      {:error, reason} -> {reason, rt}
       _ -> {"podman_inspect_failed", rt}
     end
   end
 
   defp ensure_running(rt, _instance, _name, _pod_name, %{"running" => false}, _, _), do: {"stopped", rt}
   defp ensure_running(rt, instance, name, pod_name, d, exists, proxy_entry) do
+    if current?(rt), do: ensure_current_running(rt, instance, name, pod_name, d, exists, proxy_entry), else: {"reconciling", rt}
+  end
+  defp ensure_current_running(rt, instance, name, pod_name, d, exists, proxy_entry) do
     generation = d["generation"]
     key = {name, generation}
     ipc = private_dir(Path.join(rt.run, generation))
@@ -117,7 +143,7 @@ defmodule Curatorium.Runtime do
     end
     result = case exists do
       :running -> :ok
-      :created -> Podman.start(rt.podman, pod_name)
+      :created -> with :ok <- current(rt), do: Podman.start(rt.podman, pod_name)
       false ->
         mounts = mounts(rt, name, d, ipc)
         mounts = if proxy_entry do
@@ -128,7 +154,11 @@ defmodule Curatorium.Runtime do
         else
           mounts
         end
-        with :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts, proxy_entry != nil),
+        with :ok <- current(rt),
+             :ok <- Podman.verify_image(rt.podman, d["manifest"]["image"]),
+             :ok <- current(rt),
+             :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts, proxy_entry != nil),
+             :ok <- current(rt),
              :ok <- Podman.start(rt.podman, pod_name), do: :ok
     end
     {if(result == :ok, do: "running", else: elem(result, 1)), rt}

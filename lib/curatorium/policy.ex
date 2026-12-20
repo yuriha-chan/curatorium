@@ -70,10 +70,6 @@ defmodule Curatorium.Policy do
   end
   def restore_task(_, _, _), do: {:error, "invalid_task_revision"}
 
-  def changes(change) when is_map(change), do: [change]
-  def changes(changes) when is_list(changes), do: changes
-  def changes(_), do: []
-
   def apply_changes(cfg, changes) when is_list(changes) and changes != [] do
     Enum.reduce_while(changes, {:ok, cfg}, fn change, {:ok, acc} ->
       case apply_change(acc, change) do

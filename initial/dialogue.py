@@ -65,7 +65,7 @@ def messages():
     while True:
         try:
             message = result(rpc("receive"))
-            if message and message["from"] == "$scheduler":
+            if message and message["from"]["type"] == "$scheduler":
                 Path("/data/activity.txt").write_text(str(message["body"]))
                 rpc("activity", title="定期活動の通知を処理した", state="done", parent=message.get("event_id"))
         except (OSError, ValueError, RuntimeError):

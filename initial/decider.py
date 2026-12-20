@@ -9,7 +9,7 @@ def main():
     while True:
         try:
             message = result(rpc("receive"))
-            if message and message["from"] == "$scheduler":
+            if message and message["from"]["type"] == "$scheduler":
                 body = message["body"]
                 if isinstance(body, dict) and body.get("type") == "decide":
                     targets = body["targets"]

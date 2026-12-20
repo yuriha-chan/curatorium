@@ -7,6 +7,10 @@ def definition(name,kind='task',endpoint=None):
     return dict(manifest=dict(name=name,kind=kind,image=image,command=['python3','/curatorium/code/main.py'],files={'main.py':'print("hi")','helper.py':'hi'},security='security',network=False,shared=False,endpoint=endpoint),running=True,generation='g1')
 defs={name:definition(name,kind,endpoint) for name,kind,endpoint in [('dialogue','task','user'),('root','task','admin'),('http','service',None),('shell','service',None),('memory','task',None)]}
 status=dict(epoch=3,containers={n:dict(running=True,generation='g1',**{k:d['manifest'][k] for k in ['kind','image','network','shared','endpoint']}) for n,d in defs.items()},runtime={n:'running' for n in defs},privileges={'dialogue':['propose:define','events:read'],'root':['inspect']},access=[['dialogue','shell']],messages=[['root','dialogue']],scheduler={'decider':'memory','targets':['dialogue'],'minutes':5})
+status.update(types={n:dict(**{k:d["manifest"][k] for k in ["kind","image","network","shared","endpoint"]},build_status="ready",has_build=False,instantiable=n=="shell") for n,d in defs.items()},instance_access=[],instance_messages=[],retired={})
+for n,d in status["containers"].items():
+    d.update(type=n,instance="default",allow_privileges=[],deny_privileges=[])
+
 proposals=[]
 posted=[]
 expected_changes=[]
@@ -95,7 +99,7 @@ with sync_playwright() as p:
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
     expect(detail).to_contain_text(image)
     click('定義を編集')
-    detail.locator('input[type=file]').set_input_files([{'name':'main.py','mimeType':'text/plain','buffer':b'print(42)'},{'name':'dialogue.md','mimeType':'text/plain','buffer':b'changed security'},{'name':'extra.py','mimeType':'text/plain','buffer':b'extra'}])
+    detail.get_by_label('テキストファイルを選択して追加・置換', exact=False).set_input_files([{'name':'main.py','mimeType':'text/plain','buffer':b'print(42)'},{'name':'dialogue.md','mimeType':'text/plain','buffer':b'changed security'},{'name':'extra.py','mimeType':'text/plain','buffer':b'extra'}])
     expect(page.locator('#notice')).to_contain_text('取り込んだ')
     detail.locator('summary').filter(has_text='helper.py').click()
     detail.locator('details').filter(has_text='helper.py').get_by_role('button',name='ファイルを削除').click()
@@ -192,6 +196,33 @@ with sync_playwright() as p:
     page.locator('#apply-draft').click()
     expect(page.locator('#notice')).to_contain_text('適用した')
     assert posted[-1]['changes']==[{'action':'state','name':'dialogue','running':True}]
+    # Type and instance forms, build recipe, instance ACL selectors.
+    row('shell').get_by_role('button',name='インスタンスを生成').click()
+    detail.get_by_label('論理インスタンス名').fill('worker-a')
+    click('変更セットに追加')
+    expect(row('shell')).to_contain_text('worker-a')
+    page.locator('#configuration').get_by_role('button',name='個別指定を追加').first.click()
+    detail.get_by_label('送信元').select_option(label='shell/worker-a')
+    detail.get_by_label('宛先').select_option(label='http（全インスタンス）')
+    detail.get_by_label('操作').select_option('deny')
+    click('変更セットに追加')
+    page.locator('#apply-draft').click()
+    expect(page.locator('#notice')).to_contain_text('適用した')
+    assert posted[-1]['changes']==[
+        {'action':'instantiate','type':'shell','instance':'worker-a'},
+        {'action':'instance_access','from':{'type':'shell','instance':'worker-a'},'to':{'type':'http'},'allow':False}]
+    row('shell').get_by_role('button',name='定義',exact=True).click()
+    click('定義を編集')
+    detail.get_by_label('承認後にイメージをビルド').check()
+    detail.get_by_label('ビルド時のHTTP(S)プロキシ').check()
+    detail.get_by_label('Containerfile（FROMは指定したローカルイメージID）').fill('FROM '+image+'\nRUN echo hi')
+    click('コンテキストファイルを追加')
+    detail.get_by_label('コンテキスト相対パス').fill('requirements.txt')
+    detail.get_by_label('ファイルの内容').fill('requests')
+    click('変更セットに追加')
+    page.locator('#apply-draft').click()
+    expect(page.locator('#notice')).to_contain_text('適用した')
+    assert posted[-1]['changes'][0]['manifest']['build']=={'containerfile':'FROM '+image+'\nRUN echo hi','context':{'requirements.txt':'requests'},'network':True}
     # Mobile layout: no horizontal clipping on main screen or editor
     page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('button',name='コンテナを追加').click()

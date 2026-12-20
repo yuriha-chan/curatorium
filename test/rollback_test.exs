@@ -49,8 +49,8 @@ defmodule Curatorium.RollbackTest do
     Store.transaction(db, fn ->
       Store.query(db, "UPDATE config SET epoch=1,document=? WHERE id=1", [Jason.encode!(cfg)])
       Store.record_task_revisions(db, 1, cfg)
-      Store.query(db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title) VALUES(?,?,?,?,?,?,?)",
-        ["pending", 1, "root", "[]", "pending", 0, "Invalid change"])
+      Store.query(db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title,actor_storage) VALUES(?,?,?,?,?,?,?,?)",
+        ["pending", 1, "root", "[]", "pending", 0, "Invalid change", cfg["containers"]["root"]["storage"]])
     end)
     :ok = Exqlite.Sqlite3.close(db)
     db = Store.open(path)

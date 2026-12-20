@@ -91,6 +91,10 @@ def export_definition(definition, target):
     for name, contents in manifest["files"].items():
         write_file(target + "/files/" + name, contents.encode())
     write_file(target + "/security.md", manifest["security"].encode())
+    if "build" in manifest:
+        write_file(target + "/Containerfile", manifest["build"]["containerfile"].encode())
+        for name, contents in manifest["build"]["context"].items():
+            write_file(target + "/context/" + name, contents.encode())
     return {"path": target, "files": list(manifest["files"])}
 
 
@@ -107,6 +111,16 @@ def materialize_changes(changes):
             manifest = change["manifest"]
             for name, path in sources.items():
                 manifest["files"][name] = read_file(path).decode("utf-8")
+        if "containerfile_source" in change:
+            if change.get("action") != "define":
+                raise ValueError("invalid_build_source")
+            change["manifest"]["build"]["containerfile"] = read_file(change.pop("containerfile_source")).decode("utf-8")
+        if "context_sources" in change:
+            sources = change.pop("context_sources")
+            if change.get("action") != "define" or not isinstance(sources, dict):
+                raise ValueError("invalid_build_context")
+            for name,path in sources.items():
+                change["manifest"]["build"]["context"][name] = read_file(path).decode("utf-8")
 
 
 def operation(request):

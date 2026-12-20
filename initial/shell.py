@@ -75,4 +75,4 @@ def handle(source, request, client=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    serve(handle, pass_socket=True)
+    serve(lambda identity, request, client: handle(identity["type"], request, client), pass_socket=True)

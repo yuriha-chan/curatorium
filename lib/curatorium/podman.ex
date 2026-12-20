@@ -72,8 +72,9 @@ defmodule Curatorium.Podman do
   end
 
   def verify_image(connection, image) do
-    with {:ok, 200, %{"Id" => id}} <- call(connection, "GET", "/images/" <> image <> "/json"),
-         true <- id in [image, String.replace_prefix(image, "sha256:", "")] do
+    with {:ok, 200, %{"Id" => id} = document} <- call(connection, "GET", "/images/" <> image <> "/json"),
+         true <- id in [image, String.replace_prefix(image, "sha256:", "")],
+         true <- document["Config"]["Labels"]["io.containers.capabilities"] == nil do
       :ok
     else
       {:error, _} = error -> error
@@ -81,8 +82,35 @@ defmodule Curatorium.Podman do
     end
   end
 
-  def create(connection, name, instance, generation, manifest, mounts, proxy) do
+  def verify_build_base(connection, image) do
+    with :ok <- verify_image(connection, image),
+         {:ok, 200, %{"Config" => config}} when is_map(config) <- call(connection, "GET", "/images/" <> image <> "/json"),
+         true <- config["OnBuild"] in [nil, []] and config["onbuild"] in [nil, []] do
+      :ok
+    else
+      _ -> {:error, "build_base_unavailable_or_has_onbuild"}
+    end
+  end
+
+  def build(connection, file, context, iidfile, log, mounts) do
+    File.rm(iidfile)
+    args = ["--remote", "--url", "unix://" <> connection.socket, "build",
+      "--isolation=oci", "--network=none", "--pid=private", "--ipc=private", "--uts=private",
+      "--pull=never", "--http-proxy=false", "--no-cache", "--force-rm",
+      "--iidfile", iidfile, "--file", file] ++ Enum.flat_map(mounts, &["--volume", &1]) ++ [context]
+    case System.cmd("podman", args, stderr_to_stdout: true, into: File.stream!(log)) do
+      {_, 0} ->
+        id = File.read!(iidfile) |> String.trim()
+        id = if String.starts_with?(id, "sha256:"), do: id, else: "sha256:" <> id
+        if Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, id) and verify_image(connection, id) == :ok,
+          do: {:ok, id}, else: {:error, "build_image_not_available"}
+      _ -> {:error, "podman_build_failed"}
+    end
+  end
+
+  def create(connection, name, instance, generation, manifest, mounts, proxy, identity) do
     spec = container_spec(name, instance, generation, manifest, mounts, proxy)
+    spec = update_in(spec["labels"], &Map.merge(&1, %{"curatorium.storage" => identity["storage"], "curatorium.type" => identity["type"], "curatorium.logical-instance" => identity["instance"]}))
     case call(connection, "POST", "/containers/create", spec) do
       {:ok, 201, _} -> :ok
       {:error, _} = error -> error

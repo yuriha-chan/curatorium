@@ -40,6 +40,8 @@ def main():
             "network": network, "shared": False, "endpoint": endpoint, **({"workspace": True} if name in ("shell", "dialogue") else {})
         })
     for manifest in manifests:
+        if manifest["name"] == "shell":
+            manifest["instantiable"] = True
         if manifest["name"] == "http":
             manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; response has status, content_type, body_base64. An access grant also installs standard http_proxy/https_proxy (HTTP/CONNECT to public ports 80/443) in the caller.'
         if manifest["name"] == "auth":
@@ -48,7 +50,7 @@ def main():
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
                for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "shell")]]
     changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream", "inspect:design",
-                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler")]]})
+                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access")]]})
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as file:

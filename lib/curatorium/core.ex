@@ -1,14 +1,21 @@
 defmodule Curatorium.Core do
   use GenServer
-  alias Curatorium.{Store, Policy, Runtime, Gateway, Relay}
+  alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build}
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   def init(_) do
     db = Store.open(Path.join(Runtime.data_dir(), "curatorium.sqlite3"))
     {epoch, cfg} = load_config(db)
-    Store.transaction(db, fn -> Store.record_task_revisions(db, epoch, cfg) end)
-    state = %{db: db, epoch: epoch, cfg: cfg, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
+    cfg = update_in(cfg["containers"], fn containers ->
+      Map.new(containers, fn {name, d} -> {name, if(d["running"], do: Map.put(d, "generation", Policy.token()), else: d)} end)
+    end)
+    Store.transaction(db, fn ->
+      Store.query(db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
+      Store.record_task_revisions(db, epoch, cfg)
+    end)
+    results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(db, "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
+    state = %{db: db, epoch: epoch, cfg: cfg, build_jobs: %{}, build_results: results, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
     send(self(), :tick)
     {:ok, state}
   end
@@ -61,19 +68,36 @@ defmodule Curatorium.Core do
   end
 
   def handle_call({:stream, {name, _} = actor, request, sock}, _, s) do
-    s = if actor?(s, actor), do: stream(s, name, request, sock), else: reject_socket(s, sock, "inactive_identity")
+    s = cond do
+      actor?(s, actor) -> stream(s, name, request, sock)
+      build_actor?(s, actor) and request["op"] == "connect" and Policy.target(request["to"]) == "http" ->
+        stream(s, name, request, sock)
+      true -> reject_socket(s, sock, "inactive_identity")
+    end
     {:reply, :ok, s}
   end
 
   def handle_call({:runtime_current, epoch}, _, s), do: {:reply, epoch == s.epoch, s}
 
+  def handle_call({:runtime_renew_generation, epoch, name, generation}, _, s) do
+    if epoch == s.epoch and actor?(s, {name, generation}) do
+      new_id = Policy.token()
+      cfg = put_in(s.cfg, ["containers", name, "generation"], new_id)
+      Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
+      next = close_invalid_streams(s, %{s | cfg: cfg})
+      {:reply, {:ok, new_id}, next}
+    else
+      {:reply, {:error, "reconciling"}, s}
+    end
+  end
+
   def handle_info(:tick, s) do
     schedule(s)
     Process.send_after(self(), :tick, 5_000)
-    {:noreply, request_reconcile(s)}
+    {:noreply, s |> request_builds() |> request_reconcile()}
   end
 
-  def handle_info(:reconcile, s), do: {:noreply, request_reconcile(s)}
+  def handle_info(:reconcile, s), do: {:noreply, s |> request_builds() |> request_reconcile()}
   def handle_info({:runtime_status, epoch, name, status}, s) do
     if s.runtime.inflight == epoch and s.epoch == epoch do
       {:noreply, put_in(s.runtime.status[name], status)}
@@ -89,7 +113,35 @@ defmodule Curatorium.Core do
       {:noreply, s}
     end
   end
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, s), do: {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
+  def handle_info({ref, result}, s) when is_reference(ref) do
+    if job = Map.get(s.build_jobs, ref) do
+      Process.demonitor(ref, [:flush])
+      {:noreply, finish_build(s, ref, job, result)}
+    else
+      {:noreply, s}
+    end
+  end
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, s) do
+    if job = Map.get(Map.get(s, :build_jobs, %{}), ref) do
+      {:noreply, finish_build(s, ref, job, {:error, "build_worker_failed"})}
+    else
+      {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
+    end
+  end
+  def handle_info({:instance_removed, epoch, storage, :ok}, s) when epoch == s.epoch do
+    cfg = update_in(s.cfg["retired"], &Map.delete(&1, storage))
+    Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
+    {:noreply, %{s | cfg: cfg, runtime: %{s.runtime | status: Map.delete(s.runtime.status, "$retired/" <> storage)}}}
+  end
+  def handle_info({:instance_removed, epoch, storage, error}, s) when epoch == s.epoch do
+    if s.cfg["retired"][storage] do
+      status = if error == :ok, do: "removed", else: "removal_failed"
+      {:noreply, put_in(s.runtime.status["$retired/" <> storage], status)}
+    else
+      {:noreply, s}
+    end
+  end
+  def handle_info({:instance_removed, _, _, _}, s), do: {:noreply, s}
 
   def handle_info({:tcp_closed, sock}, s), do: {:noreply, forget_socket(s, sock)}
   def handle_info({:tcp_error, sock, _}, s) do
@@ -101,25 +153,86 @@ defmodule Curatorium.Core do
     {:noreply, forget_socket(s, sock)}
   end
 
+  defp request_builds(s) do
+    Enum.reduce(s.cfg["types"], s, fn {type, d}, acc ->
+      revision = d["revision"]
+      manifest = d["manifest"]
+      if manifest["build"] && not Map.has_key?(acc.build_results, revision) &&
+         not Enum.any?(acc.build_jobs, fn {_, j} -> j.revision == revision end) do
+        id = Policy.token()
+        task = Task.Supervisor.async_nolink(Curatorium.BuildSupervisor, fn -> Build.run(type, id, manifest) end)
+        event = Store.event(acc.db, type, "activity", "イメージをビルド: " <> type, "start", nil, revision)
+        job = %{type: type, revision: revision, id: id, network: manifest["build"]["network"], event: event}
+        put_in(acc.build_jobs[task.ref], job)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp finish_build(s, ref, job, result) do
+    result = case result do
+      {:ok, image} -> %{"image" => image}
+      {:error, reason} -> %{"error" => reason}
+    end
+    result = Map.put(result, "job", job.id)
+    next = %{s | build_jobs: Map.delete(s.build_jobs, ref)}
+    next = close_invalid_streams(s, next)
+    if s.cfg["types"][job.type]["revision"] == job.revision do
+      Store.query(s.db, "INSERT INTO builds VALUES(?,?)", [job.revision, Jason.encode!(result)])
+      Store.event(s.db, job.type, "activity", "イメージのビルド: " <> job.type,
+        if(result["image"], do: "done", else: "error"), job.event, job.id)
+      send(self(), :reconcile)
+      put_in(next.build_results[job.revision], result)
+    else
+      Store.event(s.db, job.type, "activity", "定義変更によりビルド結果を不採用: " <> job.type, "done", job.event, job.id)
+      next
+    end
+  end
+
+  defp build_actor?(s, {name, id}) do
+    Enum.any?(Map.get(s, :build_jobs, %{}), fn {_, job} ->
+      job.network and name == job.type <> "/$build" and id == job.id &&
+        s.cfg["types"][job.type]["revision"] == job.revision
+    end)
+  end
+  defp stream_identity(s, name) do
+    case Policy.identity(s.cfg, name) do
+      nil ->
+        Enum.find_value(Map.get(s, :build_jobs, %{}), fn {_, job} ->
+          if build_actor?(s, {name, job.id}), do: %{"type" => job.type, "instance" => "$build", "id" => job.id}
+        end)
+      identity -> identity
+    end
+  end
+  defp connection_allowed?(s, name, target) do
+    Policy.active?(s.cfg, target) and
+      (Policy.allowed?(s.cfg, "access", name, target) or
+        (target == "http" and stream_identity(s, name) != nil and not Map.has_key?(s.cfg["containers"], name)))
+  end
+
   defp request_reconcile(%{runtime: %{inflight: nil}} = s) do
-    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, s.cfg})
+    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, Map.put(s.cfg, "build_results", s.build_results)})
     put_in(s.runtime.inflight, s.epoch)
   end
   defp request_reconcile(s), do: s
 
   defp configuration_committed(s, cfg, epoch) do
-    s = close_streams(s)
+    next = %{s | cfg: cfg, epoch: epoch}
+    next = if Map.has_key?(next, :build_results), do: %{next | build_results: Map.take(next.build_results, Enum.map(cfg["types"], fn {_, d} -> d["revision"] end))}, else: next
+    next = close_invalid_streams(s, next)
     status = Map.new(cfg["containers"], fn {name, definition} ->
-      unchanged = s.cfg["containers"][name] == definition and
+      unchanged = Policy.container(s.cfg, name) == Map.merge(cfg["types"][definition["type"]], definition) and
         Runtime.proxy_enabled?(s.cfg, name) == Runtime.proxy_enabled?(cfg, name)
       {name, if(unchanged, do: Map.get(s.runtime.status, name, "reconciling"), else: "reconciling")}
     end)
     send(self(), :reconcile)
-    %{s | cfg: cfg, epoch: epoch, runtime: %{s.runtime | status: status}}
+    %{next | runtime: %{s.runtime | status: status}}
   end
 
   defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body} = request) do
-    if [name, target] in s.cfg["messages"] and Policy.active?(s.cfg, target) do
+    target = Policy.target(target)
+    if Policy.allowed?(s.cfg, "messages", name, target) and Policy.active?(s.cfg, target) do
       {Store.transaction(s.db, fn -> enqueue(s, name, target, body, own_parent(s, name, request["parent"])) end), s}
     else
       {err("message_denied"), s}
@@ -128,12 +241,12 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "receive"}) do
     result = Store.transaction(s.db, fn ->
-      case Store.query(s.db, "SELECT id,sender,body,event_id FROM messages WHERE target=? ORDER BY id LIMIT 1", [name]) do
+      case Store.query(s.db, "SELECT id,sender,body,event_id,source_identity FROM messages WHERE target=? ORDER BY id LIMIT 1", [name]) do
         [] -> ok(nil)
-        [[id, sender, body, event_id]] ->
+        [[id, sender, body, event_id, identity]] ->
           Store.query(s.db, "DELETE FROM messages WHERE id=?", [id])
           received = Store.event(s.db, name, "message_received", nil, "done", event_id, sender)
-          ok(%{"id" => id, "from" => sender, "body" => Jason.decode!(body), "event_id" => received})
+          ok(%{"id" => id, "from" => Jason.decode!(identity), "body" => Jason.decode!(body), "event_id" => received})
       end
     end)
     {result, s}
@@ -173,7 +286,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "shared_list"}) do
-    if s.cfg["containers"][name]["manifest"]["shared"] do
+    if Policy.container(s.cfg, name)["manifest"]["shared"] do
       {ok(Enum.map(Store.query(s.db, "SELECT name FROM shared_files ORDER BY name"), &hd/1)), s}
     else
       {err("shared_denied"), s}
@@ -181,7 +294,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "shared_get", "name" => file}) do
-    if s.cfg["containers"][name]["manifest"]["shared"] and Policy.filename?(file) do
+    if Policy.container(s.cfg, name)["manifest"]["shared"] and Policy.filename?(file) do
       result = case Store.query(s.db, "SELECT contents FROM shared_files WHERE name=?", [file]) do
         [[contents]] -> ok(contents)
         [] -> err("file_not_found")
@@ -194,12 +307,19 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "shared_put", "name" => file, "contents" => contents})
       when is_binary(contents) do
-    if s.cfg["containers"][name]["manifest"]["shared"] and Policy.filename?(file) do
+    if Policy.container(s.cfg, name)["manifest"]["shared"] and Policy.filename?(file) do
       Store.query(s.db, "INSERT INTO shared_files VALUES(?,?) ON CONFLICT(name) DO UPDATE SET contents=excluded.contents", [file, contents])
       {ok(), s}
     else
       {err("shared_denied_or_invalid_name"), s}
     end
+  end
+
+  defp rpc(s, name, %{"op" => "instantiate", "type" => type, "instance" => instance} = request) when map_size(request) == 3 do
+    instance_change(s, name, %{"action" => "instantiate", "type" => type, "instance" => instance})
+  end
+  defp rpc(s, name, %{"op" => "destroy_instance", "name" => target} = request) when map_size(request) == 2 do
+    instance_change(s, name, %{"action" => "destroy_instance", "name" => Policy.target(target)})
   end
 
   defp rpc(s, name, %{"op" => "propose"} = request) do
@@ -211,8 +331,8 @@ defmodule Curatorium.Core do
          {:ok, _} <- Policy.apply_changes(s.cfg, changes) do
       id = Policy.token()
       Store.transaction(s.db, fn ->
-        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title) VALUES(?,?,?,?,'pending',?,?)",
-          [id, s.epoch, name, Jason.encode!(changes), now(), title])
+        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title,actor_storage) VALUES(?,?,?,?,'pending',?,?,?)",
+          [id, s.epoch, name, Jason.encode!(changes), now(), title, s.cfg["containers"][name]["storage"]])
         Store.audit(s.db, name, "proposed", %{"id" => id, "title" => title})
         Store.event(s.db, name, "change_proposed", title, "done", own_parent(s, name, request["parent"]), id)
       end)
@@ -238,20 +358,27 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "proposal_review", "id" => id}) when is_binary(id) do
     case proposal(s, id) do
-      %{"actor" => ^name} = p ->
+      %{"actor" => ^name, "actor_storage" => storage} = p when storage != nil ->
+        if s.cfg["containers"][name]["storage"] == storage do
         {ok(Map.take(p, ["id", "title", "status", "review", "epoch", "review_required"])), s}
+        else
+          {err("denied"), s}
+        end
       _ -> {err("denied"), s}
     end
   end
 
   defp rpc(s, name, %{"op" => "design_context"}) do
     if Policy.privileged?(s.cfg, name, "inspect:design") do
-      defs = Map.new(s.cfg["containers"], fn {n, d} ->
-        {n, Map.merge(Map.take(d, ["running"]), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint protocol)))}
+      defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
+        {n, Map.merge(Map.take(d, ~w(running type instance generation allow_privileges deny_privileges)), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint protocol instantiable)))}
       end)
-      proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? ORDER BY created DESC", [name])
-      {ok(%{"epoch" => s.epoch, "containers" => defs, "runtime" => s.runtime.status,
+      proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
+      {ok(%{"epoch" => s.epoch, "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+        "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
+        "effective_privileges" => Enum.filter(Policy.privileges(), &Policy.privileged?(s.cfg, name, &1)),
+        "available_services" => Enum.filter(Map.keys(defs), &(Policy.allowed?(s.cfg, "access", name, &1) and Policy.active?(s.cfg, &1))),
         "scheduler" => s.cfg["scheduler"], "proposals" => Enum.map(proposals, fn [id, status, title] ->
           %{"id" => id, "status" => status, "title" => title}
         end)}), s}
@@ -261,9 +388,9 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "design_definition", "name" => target}) when is_binary(target) do
-    definition = s.cfg["containers"][target]
+    definition = Policy.container(s.cfg, target) || s.cfg["types"][target]
     if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil and
-       (target == name or (definition["manifest"]["endpoint"] == nil and target not in ["root", "auth", "llm"])) do
+       (target == name or (definition["manifest"]["endpoint"] == nil and definition["manifest"]["name"] not in ["root", "auth", "llm"])) do
       {ok(definition), s}
     else
       {err("denied"), s}
@@ -272,10 +399,11 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
-      defs = Map.new(s.cfg["containers"], fn {n, d} ->
-        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint)))}
+      defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
+        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint instantiable)))}
       end)
-      {ok(%{"epoch" => s.epoch, "containers" => defs, "runtime" => s.runtime.status,
+      {ok(%{"epoch" => s.epoch, "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+        "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"]}), s}
     else
@@ -284,7 +412,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "definition", "name" => target}) do
-    if root_privilege?(s, name, "inspect"), do: {ok(s.cfg["containers"][target]), s}, else: {err("denied"), s}
+    if root_privilege?(s, name, "inspect"), do: {ok(Policy.container(s.cfg, target) || s.cfg["types"][target]), s}, else: {err("denied"), s}
   end
 
   defp rpc(s, name, %{"op" => "task_history", "name" => target}) when is_binary(target) do
@@ -407,6 +535,33 @@ defmodule Curatorium.Core do
 
   defp rpc(s, _, _), do: {err("unknown_operation"), s}
 
+  defp instance_change(s, name, change) do
+    with true <- Policy.privileged?(s.cfg, name, change["action"]),
+         {:ok, cfg} <- Policy.apply_change(s.cfg, change) do
+      {reply, next} = apply_configuration(s, name, cfg, [change], change["action"], nil)
+      reply = if change["action"] == "instantiate", do: put_in(reply, ["ok", "identity"], Policy.identity(cfg, Policy.address(change["type"], change["instance"]))), else: reply
+      {reply, next}
+    else
+      {:error, reason} -> {err(reason), s}
+      _ -> {err("instance_management_denied"), s}
+    end
+  end
+
+  defp type_status(s) do
+    Map.new(s.cfg["types"], fn {type, d} ->
+      result = Map.get(Map.get(s, :build_results, %{}), d["revision"])
+      state = cond do
+        d["manifest"]["build"] == nil -> "ready"
+        result && result["image"] -> "ready"
+        result -> "build_failed"
+        true -> "building"
+      end
+      {type, Map.merge(Map.take(d["manifest"], ~w(kind image network shared workspace endpoint instantiable protocol)),
+        %{"revision" => d["revision"], "build_status" => state, "build_result" => result,
+          "has_build" => d["manifest"]["build"] != nil})}
+    end)
+  end
+
   defp history_page(request, read) do
     before = request["before"]
     with true <- before == nil or Store.cursor?(before),
@@ -433,11 +588,11 @@ defmodule Curatorium.Core do
   defp authorized_changes?(_, _, _, _), do: false
 
   defp proposal(s, id) do
-    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided,title FROM proposals WHERE id=?", [id]) do
-      [[id, epoch, actor, change, review, status, created, decided, title]] ->
+    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided,title,actor_storage FROM proposals WHERE id=?", [id]) do
+      [[id, epoch, actor, change, review, status, created, decided, title, actor_storage]] ->
         changes = Jason.decode!(change)
         %{"id" => id, "epoch" => epoch, "actor" => actor, "changes" => changes,
-          "title" => title, "review_required" => Policy.review_required?(changes),
+          "actor_storage" => actor_storage, "title" => title, "review_required" => Policy.review_required?(changes),
           "review" => review, "status" => status, "created" => created, "decided" => decided}
       [] -> nil
     end
@@ -472,17 +627,7 @@ defmodule Curatorium.Core do
       rebase_pending(s, cfg, epoch)
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
       Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
-      for change <- changes do
-        case change do
-          %{"action" => "message_access", "allow" => false, "from" => f, "to" => t} ->
-            Store.query(s.db, "DELETE FROM messages WHERE sender=? AND target=?", [f, t])
-          %{"action" => "define", "manifest" => %{"name" => n}} ->
-            Store.query(s.db, "DELETE FROM messages WHERE sender=? OR target=?", [n, n])
-          %{"action" => "state", "name" => n} ->
-            Store.query(s.db, "DELETE FROM messages WHERE sender=? OR target=?", [n, n])
-          _ -> :ok
-        end
-      end
+      prune_messages(s, cfg)
       Store.audit(s.db, actor, if(proposal_id, do: "approved", else: "applied_directly"),
         %{"id" => proposal_id, "epoch" => epoch, "title" => title, "changes" => Enum.map(changes, & &1["action"])})
       Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id)
@@ -494,7 +639,7 @@ defmodule Curatorium.Core do
     current = %{s | cfg: cfg}
     for [id, actor, document] <- Store.query(s.db, "SELECT id,actor,change FROM proposals WHERE status='pending'") do
       changes = Jason.decode!(document)
-      if authorized_changes?(current, actor, changes, "propose:") and match?({:ok, _}, Policy.apply_changes(cfg, changes)) do
+      if s.cfg["containers"][actor]["storage"] == cfg["containers"][actor]["storage"] and authorized_changes?(current, actor, changes, "propose:") and match?({:ok, _}, Policy.apply_changes(cfg, changes)) do
         Store.query(s.db, "UPDATE proposals SET epoch=?,review=NULL WHERE id=?", [epoch, id])
       else
         Store.query(s.db, "UPDATE proposals SET status='stale',decided=? WHERE id=?", [now(), id])
@@ -509,11 +654,21 @@ defmodule Curatorium.Core do
       Store.record_task_revisions(s.db, epoch, cfg)
       rebase_pending(s, cfg, epoch)
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
-      Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler' OR sender=? OR target=?", [target, target])
+      Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
+      prune_messages(s, cfg)
       Store.audit(s.db, actor, "task_rolled_back", %{"name" => target, "revision" => revision, "epoch" => epoch})
       Store.event(s.db, actor, "task_rolled_back", nil, "done", nil, target)
     end)
     {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), configuration_committed(s, cfg, epoch)}
+  end
+
+  defp prune_messages(s, cfg) do
+    for [from, to] <- Store.query(s.db, "SELECT DISTINCT sender,target FROM messages") do
+      if not Policy.allowed?(cfg, "messages", from, to) or
+         Policy.identity(s.cfg, from) != Policy.identity(cfg, from) or Policy.identity(s.cfg, to) != Policy.identity(cfg, to) do
+        Store.query(s.db, "DELETE FROM messages WHERE sender=? AND target=?", [from, to])
+      end
+    end
   end
 
   defp own_parent(s, name, id) when is_integer(id) and id > 0 and id <= 9_223_372_036_854_775_807 do
@@ -527,7 +682,8 @@ defmodule Curatorium.Core do
   defp enqueue(s, sender, target, body, parent \\ nil) do
     encoded = Jason.encode!(body)
     event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
-    Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id) VALUES(?,?,?,?)", [sender, target, encoded, event_id])
+    identity = if sender == "$scheduler", do: %{"type" => "$scheduler", "instance" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
+    Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id,source_identity) VALUES(?,?,?,?,?)", [sender, target, encoded, event_id, Jason.encode!(identity)])
     ok()
   end
 
@@ -548,7 +704,7 @@ defmodule Curatorium.Core do
   end
 
   defp stream(s, name, %{"op" => "accept"}, sock) do
-    if s.cfg["containers"][name]["manifest"]["kind"] == "service" do
+    if Policy.container(s.cfg, name)["manifest"]["kind"] == "service" do
       case Map.get(s.waiting, name, []) do
         [] -> wait_socket(s, :offers, name, sock)
         [{caller, source, parent} | rest] ->
@@ -561,7 +717,8 @@ defmodule Curatorium.Core do
   end
 
   defp stream(s, name, %{"op" => "connect", "to" => target} = request, sock) do
-    if [name, target] in s.cfg["access"] and Policy.active?(s.cfg, target) do
+    target = Policy.target(target)
+    if connection_allowed?(s, name, target) do
       parent = own_parent(s, name, request["parent"])
       case Map.get(s.offers, target, []) do
         [] -> wait_socket(s, :waiting, target, {sock, name, parent})
@@ -587,11 +744,11 @@ defmodule Curatorium.Core do
   defp connect_peers(s, source, target, parent, caller, peer) do
     with :ok <- :inet.setopts(caller, active: false),
          :ok <- :inet.setopts(peer, active: false),
-         {:ok, pid} <- Relay.start(caller, peer, source) do
-      if Map.get(s.cfg["containers"][target]["manifest"], "trace_connections", true) do
+         {:ok, pid} <- Relay.start(caller, peer, stream_identity(s, source)) do
+      if Map.get(Policy.container(s.cfg, target)["manifest"], "trace_connections", true) do
         Store.event(s.db, source, "service_connected", nil, "done", parent, target)
       end
-      %{s | relays: Map.put(s.relays, Process.monitor(pid), pid)}
+      %{s | relays: Map.put(s.relays, Process.monitor(pid), {pid, source, target})}
     else
       _ -> :gen_tcp.close(caller); :gen_tcp.close(peer); s
     end
@@ -609,14 +766,35 @@ defmodule Curatorium.Core do
     %{s | offers: offers, waiting: waiting}
   end
 
-  defp close_streams(s) do
-    for {_name, offers} <- s.offers, sock <- offers, do: :gen_tcp.close(sock)
-    for {_name, waiting} <- Map.get(s, :waiting, %{}), {sock, _, _} <- waiting, do: :gen_tcp.close(sock)
-    for {ref, pid} <- s.relays do
-      Process.demonitor(ref, [:flush])
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
+  defp close_invalid_streams(previous, next) do
+    same = fn name -> stream_identity(previous, name) == stream_identity(next, name) end
+    valid = fn source, target ->
+      same.(source) and same.(target) and Policy.active?(next.cfg, target) and
+        connection_allowed?(next, source, target)
     end
-    Map.merge(s, %{offers: %{}, waiting: %{}, relays: %{}})
+    offers = Map.new(previous.offers, fn {name, sockets} ->
+      if same.(name) and Policy.active?(next.cfg, name) do
+        {name, sockets}
+      else
+        for sock <- sockets, do: :gen_tcp.close(sock)
+        {name, []}
+      end
+    end)
+    waiting = Map.new(Map.get(previous, :waiting, %{}), fn {target, entries} ->
+      {target, Enum.filter(entries, fn {sock, source, _} ->
+        if valid.(source, target), do: true, else: (:gen_tcp.close(sock); false)
+      end)}
+    end)
+    relays = Map.filter(previous.relays, fn {ref, {pid, source, target}} ->
+      if valid.(source, target) do
+        true
+      else
+        Process.demonitor(ref, [:flush])
+        Process.unlink(pid)
+        Process.exit(pid, :kill)
+        false
+      end
+    end)
+    Map.merge(next, %{offers: offers, waiting: waiting, relays: relays})
   end
 end

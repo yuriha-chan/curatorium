@@ -11,11 +11,11 @@ defmodule Curatorium.RelayTest do
   end
 
   defp roundtrip({caller, a}, {service, b}) do
-    {:ok, _relay} = Curatorium.Relay.start(a, b, "worker")
+    {:ok, _relay} = Curatorium.Relay.start(a, b, %{"type" => "worker", "instance" => "default", "id" => "generation"})
     assert {:ok, line} = :gen_tcp.recv(caller, 0, 2_000)
     assert Jason.decode!(line) == %{"ok" => true}
     assert {:ok, line} = :gen_tcp.recv(service, 0, 2_000)
-    assert Jason.decode!(line) == %{"ok" => true, "source" => "worker"}
+    assert Jason.decode!(line) == %{"ok" => true, "source" => %{"type" => "worker", "instance" => "default", "id" => "generation"}}
 
     :ok = :inet.setopts(caller, packet: :raw)
     :ok = :inet.setopts(service, packet: :raw)

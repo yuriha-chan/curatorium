@@ -130,7 +130,10 @@ static void listen_loop(int listener, const char *path, pid_t parent) {
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     const char *path = getenv("CURATORIUM_SOCKET");
-    if (!path || !*path) return 1;
+    if (!path || !*path) path = "/curatorium/ipc/s";
+    const char *proxy = "http://127.0.0.1:3128";
+    if (setenv("http_proxy", proxy, 1) || setenv("https_proxy", proxy, 1) ||
+        setenv("HTTP_PROXY", proxy, 1) || setenv("HTTPS_PROXY", proxy, 1)) return 1;
     int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in address = {
         .sin_family = AF_INET,

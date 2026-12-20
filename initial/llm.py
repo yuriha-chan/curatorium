@@ -341,4 +341,9 @@ def operation(source, request):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    serve(handle, pass_socket=True)
+    def serve_instance(identity, request, client):
+        source = identity["type"]
+        if source not in ("root", "dialogue"):
+            source = "/".join((source, identity["instance"], identity["id"]))
+        return handle(source, request, client)
+    serve(serve_instance, pass_socket=True)

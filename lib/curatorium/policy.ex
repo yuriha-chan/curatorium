@@ -1,17 +1,74 @@
 defmodule Curatorium.Policy do
-  @actions ~w(define state privilege access message_access scheduler)
-  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream)
+  @actions ~w(define state privilege access message_access scheduler build instantiate destroy_instance instance_privilege instance_access instance_message_access)
+  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream instantiate destroy_instance)
   def privileges, do: @privileges
   def actions, do: @actions
   def name?(name), do: is_binary(name) and byte_size(name) <= 255 and Regex.match?(~r/\A[a-z][a-z0-9-]*\z/, name)
   def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/, name)
   def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-  def empty, do: %{"containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [], "scheduler" => nil}
+  def empty, do: %{"types" => %{}, "containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [],
+    "instance_access" => [], "instance_messages" => [], "retired" => %{}, "scheduler" => nil}
+
+  def address(type, "default"), do: type
+  def address(type, instance), do: type <> "/" <> instance
+  def target(%{"type" => type, "instance" => instance}) when is_binary(type) and is_binary(instance),
+    do: if(name?(type) and name?(instance), do: address(type, instance))
+  def target(name) when is_binary(name), do: name
+  def target(_), do: nil
+  def container(cfg, key) do
+    if instance = cfg["containers"][key], do: Map.merge(cfg["types"][instance["type"]], instance)
+  end
+  def containers(cfg), do: Map.new(cfg["containers"], fn {key, _} -> {key, container(cfg, key)} end)
+  def identity(cfg, key) do
+    case cfg["containers"][key] do
+      nil -> nil
+      d -> %{"type" => d["type"], "instance" => d["instance"], "id" => d["generation"]}
+    end
+  end
+  def allowed?(cfg, field, from, to) do
+    f = cfg["containers"][from]
+    t = cfg["containers"][to]
+    if f && t do
+      rules = Enum.filter(cfg["instance_" <> field], fn r ->
+        matches?(r["from"], f) and matches?(r["to"], t)
+      end)
+      not Enum.any?(rules, &(&1["allow"] == false)) and
+        (Enum.any?(rules, &(&1["allow"] == true)) or [f["type"], t["type"]] in cfg[field])
+    else
+      false
+    end
+  end
+  defp matches?(selector, instance), do: selector["type"] == instance["type"] and
+    (selector["instance"] == nil or selector["instance"] == instance["instance"])
+  defp selector?(cfg, %{"type" => t} = selector) do
+    name?(t) and cfg["types"][t] != nil and
+      (map_size(selector) == 1 or (map_size(selector) == 2 and name?(selector["instance"]) and
+        Map.has_key?(cfg["containers"], address(t, selector["instance"]))))
+  end
+  defp selector?(_, _), do: false
+  defp delegable?(p), do: p in @privileges and
+    (String.starts_with?(p, "propose:") or p in ~w(inspect:design events:read events:stream instantiate destroy_instance))
+  defp new_instance(type, instance, running), do: %{"type" => type, "instance" => instance,
+    "generation" => token(), "storage" => token(), "running" => running, "allow_privileges" => [], "deny_privileges" => []}
+  defp renew_instances(cfg, type) do
+    Map.update!(cfg, "containers", fn instances ->
+      Map.new(instances, fn {key, d} ->
+        {key, if(d["type"] == type, do: Map.put(d, "generation", token()), else: d)}
+      end)
+    end)
+  end
   def active?(cfg, name), do: match?(%{"running" => true}, cfg["containers"][name])
-  def privileged?(cfg, name, privilege), do: privilege in Map.get(cfg["privileges"], name, [])
+  def privileged?(cfg, name, privilege) do
+    if d = cfg["containers"][name] do
+      privilege not in d["deny_privileges"] and
+        (privilege in d["allow_privileges"] or privilege in Map.get(cfg["privileges"], d["type"], []))
+    else
+      false
+    end
+  end
 
   def manifest?(m) when is_map(m) do
-    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace"])) |> Enum.sort() ==
+    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "instantiable", "build"])) |> Enum.sort() ==
       Enum.sort(~w(name kind image command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
@@ -22,6 +79,9 @@ defmodule Curatorium.Policy do
         filename?(k) and byte_size(k) <= 255 and is_binary(v)
       end) and is_binary(m["security"]) and String.trim(m["security"]) != "" and
       is_boolean(m["network"]) and (not m["network"] or m["kind"] == "service") and
+      is_boolean(Map.get(m, "instantiable", false)) and
+      (not Map.get(m, "instantiable", false) or (m["endpoint"] == nil and m["name"] not in ~w(root auth dialogue))) and
+      (not Map.has_key?(m, "build") or Curatorium.Build.recipe?(m)) and (m["name"] != "http" or m["build"]["network"] != true) and
       is_boolean(m["shared"]) and is_boolean(Map.get(m, "workspace", false)) and
       (not Map.get(m, "workspace", false) or m["name"] in ["shell", "dialogue"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
       (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
@@ -32,9 +92,9 @@ defmodule Curatorium.Policy do
   def manifest?(_), do: false
 
   def task_snapshot(cfg, name) do
-    case cfg["containers"][name] do
-      %{"manifest" => %{"kind" => "task"} = manifest, "running" => running} when name != "root" ->
-        %{"manifest" => manifest, "running" => running,
+    case cfg["types"][name] do
+      %{"manifest" => %{"kind" => "task"} = manifest} when name != "root" ->
+        %{"manifest" => manifest, "running" => active?(cfg, name),
           "privileges" => Enum.sort(Map.get(cfg["privileges"], name, [])),
           "access" => Enum.filter(cfg["access"], fn [from, _] -> from == name end) |> Enum.sort(),
           "messages" => Enum.filter(cfg["messages"], fn [from, to] -> from == name or to == name end) |> Enum.sort()}
@@ -51,9 +111,9 @@ defmodule Curatorium.Policy do
         "messages" => Enum.reject(cfg["messages"], fn [from, to] -> from == name or to == name end)}
       changes = [
         %{"action" => "define", "manifest" => manifest},
-        %{"action" => "state", "name" => name, "running" => running},
         %{"action" => "privilege", "name" => name, "privileges" => privileges}
-      ] ++ Enum.map(access, fn [from, to] ->
+      ] ++ (if cfg["containers"][name], do: [%{"action" => "state", "name" => name, "running" => running}], else: [])
+      ++ Enum.map(access, fn [from, to] ->
         %{"action" => "access", "from" => from, "to" => to, "allow" => true}
       end) ++ Enum.map(messages, fn [from, to] ->
         %{"action" => "message_access", "from" => from, "to" => to, "allow" => true}
@@ -84,15 +144,24 @@ defmodule Curatorium.Policy do
 
   def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
     if manifest?(m) and
-       not Enum.any?(cfg["containers"], fn {n, d} ->
+       not Enum.any?(cfg["types"], fn {n, d} ->
          n != m["name"] and m["endpoint"] != nil and d["manifest"]["endpoint"] == m["endpoint"]
        end) and (m["name"] != "root" or (m["kind"] == "task" and m["endpoint"] == "admin" and not m["shared"])) and
-       not (m["kind"] == "task" and Enum.any?(cfg["access"], fn [_, to] -> to == m["name"] end)) and
+       not (m["kind"] == "task" and (Enum.any?(cfg["access"], fn [_, to] -> to == m["name"] end) or
+         Enum.any?(cfg["instance_access"], &(&1["to"]["type"] == m["name"])))) and
+       (Map.get(m, "instantiable", false) or
+         ((cfg["types"][m["name"]] == nil or cfg["containers"][m["name"]] != nil) and
+          not Enum.any?(cfg["containers"], fn {_, d} -> d["type"] == m["name"] and d["instance"] != "default" end))) and
        not (m["kind"] != "task" and cfg["scheduler"] != nil and
          (cfg["scheduler"]["decider"] == m["name"] or m["name"] in cfg["scheduler"]["targets"])) do
-      previous = cfg["containers"][m["name"]]
-      definition = %{"manifest" => m, "generation" => token(), "running" => if(previous, do: previous["running"], else: false)}
-      {:ok, put_in(cfg, ["containers", m["name"]], definition)}
+      type = m["name"]
+      cfg = if Map.has_key?(cfg["types"], type) do
+        cfg
+      else
+        put_in(cfg, ["containers", type], new_instance(type, "default", false))
+      end
+      cfg = put_in(cfg, ["types", type], %{"manifest" => m, "revision" => token()})
+      {:ok, renew_instances(cfg, type)}
     else
       {:error, "invalid_manifest"}
     end
@@ -106,16 +175,16 @@ defmodule Curatorium.Policy do
     end
   end
   def apply_change(cfg, %{"action" => "privilege", "name" => n, "privileges" => p} = c) when map_size(c) == 3 do
-    if cfg["containers"][n] && is_list(p) && Enum.all?(p, &(&1 in @privileges)) &&
-       (n == "root" or Enum.all?(p, &(String.starts_with?(&1, "propose:") or &1 in ["inspect:design", "events:read", "events:stream"]))) do
+    if cfg["types"][n] && is_list(p) && Enum.all?(p, &(&1 in @privileges)) &&
+       (n == "root" or Enum.all?(p, &delegable?/1)) do
       {:ok, put_in(cfg, ["privileges", n], Enum.uniq(p))}
     else
       {:error, "invalid_privileges"}
     end
   end
   def apply_change(cfg, %{"action" => "access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
-    if name?(f) and name?(t) and cfg["containers"][f] != nil and
-      match?(%{"manifest" => %{"kind" => "service"}}, cfg["containers"][t]) and is_boolean(a) do
+    if name?(f) and name?(t) and cfg["types"][f] != nil and
+      match?(%{"manifest" => %{"kind" => "service"}}, cfg["types"][t]) and is_boolean(a) do
       entries = Enum.reject(cfg["access"], &(&1 == [f, t]))
       {:ok, Map.put(cfg, "access", if(a, do: [[f, t] | entries], else: entries))}
     else
@@ -123,11 +192,62 @@ defmodule Curatorium.Policy do
     end
   end
   def apply_change(cfg, %{"action" => "message_access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
-    if name?(f) and name?(t) and cfg["containers"][f] != nil and cfg["containers"][t] != nil and is_boolean(a) do
+    if name?(f) and name?(t) and cfg["types"][f] != nil and cfg["types"][t] != nil and is_boolean(a) do
       entries = Enum.reject(cfg["messages"], &(&1 == [f, t]))
       {:ok, Map.put(cfg, "messages", if(a, do: [[f, t] | entries], else: entries))}
     else
       {:error, "invalid_message_access"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "build", "name" => type} = c) when map_size(c) == 2 do
+    if cfg["types"][type]["manifest"]["build"] do
+      {:ok, cfg |> put_in(["types", type, "revision"], token()) |> renew_instances(type)}
+    else
+      {:error, "build_not_defined"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "instantiate", "type" => type, "instance" => instance} = c) when map_size(c) == 3 do
+    if name?(type) and name?(instance) and cfg["types"][type]["manifest"]["instantiable"] == true and
+       not Map.has_key?(cfg["containers"], address(type, instance)) do
+      {:ok, put_in(cfg, ["containers", address(type, instance)], new_instance(type, instance, true))}
+    else
+      {:error, "invalid_instance"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "destroy_instance", "name" => key} = c) when map_size(c) == 2 do
+    d = cfg["containers"][key]
+    if d && cfg["types"][d["type"]]["manifest"]["instantiable"] == true and
+       !(cfg["scheduler"] && (cfg["scheduler"]["decider"] == key or key in cfg["scheduler"]["targets"])) do
+      cfg = put_in(cfg, ["retired", d["storage"]], d)
+      cfg = update_in(cfg["containers"], &Map.delete(&1, key))
+      cfg = Enum.reduce(~w(instance_access instance_messages), cfg, fn field, acc ->
+        Map.update!(acc, field, fn rules -> Enum.reject(rules, fn rule ->
+          Enum.any?([rule["from"], rule["to"]], &(&1["instance"] != nil and matches?(&1, d)))
+        end) end)
+      end)
+      {:ok, cfg}
+    else
+      {:error, "invalid_instance"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "instance_privilege", "name" => key, "allow" => allow, "deny" => deny} = c) when map_size(c) == 4 do
+    d = cfg["containers"][key]
+    if d && key != "root" && is_list(allow) && is_list(deny) &&
+       Enum.all?(allow, &delegable?/1) && Enum.all?(deny, &(&1 in @privileges)) do
+      {:ok, put_in(cfg, ["containers", key], %{d | "allow_privileges" => Enum.uniq(allow), "deny_privileges" => Enum.uniq(deny)})}
+    else
+      {:error, "invalid_instance_privileges"}
+    end
+  end
+  def apply_change(cfg, %{"action" => action, "from" => f, "to" => t, "allow" => a} = c)
+      when action in ["instance_access", "instance_message_access"] and map_size(c) == 4 do
+    if selector?(cfg, f) and selector?(cfg, t) and (f["instance"] != nil or t["instance"] != nil) and
+       a in [true, false, nil] and (action != "instance_access" or cfg["types"][t["type"]]["manifest"]["kind"] == "service") do
+      field = if action == "instance_access", do: "instance_access", else: "instance_messages"
+      rules = Enum.reject(cfg[field], &(&1["from"] == f and &1["to"] == t))
+      {:ok, Map.put(cfg, field, if(a == nil, do: rules, else: [Map.take(c, ~w(from to allow)) | rules]))}
+    else
+      {:error, "invalid_instance_access"}
     end
   end
   def apply_change(cfg, %{"action" => "scheduler", "settings" => nil} = c) when map_size(c) == 2,
@@ -135,7 +255,7 @@ defmodule Curatorium.Policy do
   def apply_change(cfg, %{"action" => "scheduler", "settings" => %{"decider" => d, "targets" => ts, "minutes" => mins} = s} = c)
       when map_size(c) == 2 and map_size(s) == 3 do
     if is_list(ts) and ts != [] and is_integer(mins) and mins > 0 and
-       Enum.all?([d | ts], &match?(%{"manifest" => %{"kind" => "task"}}, cfg["containers"][&1])) do
+       Enum.all?([d | ts], &match?(%{"manifest" => %{"kind" => "task"}}, container(cfg, &1))) do
       {:ok, Map.put(cfg, "scheduler", s)}
     else
       {:error, "invalid_schedule"}

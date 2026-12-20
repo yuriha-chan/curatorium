@@ -47,7 +47,7 @@ defmodule Curatorium.ResourcePolicyTest do
     assert {:ok, line} = Gateway.read_frame(caller)
     assert Jason.decode!(line) == %{"ok" => true}
     assert {:ok, line} = Gateway.read_frame(service)
-    assert Jason.decode!(line) == %{"ok" => true, "source" => "caller"}
+    assert Jason.decode!(line) == %{"ok" => true, "source" => Policy.identity(cfg, "caller")}
     :ok = :gen_tcp.send(caller, "hello")
     assert {:ok, "hello"} == :gen_tcp.recv(service, 5, 2_000)
     :gen_tcp.close(caller)

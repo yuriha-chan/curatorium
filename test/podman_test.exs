@@ -15,11 +15,16 @@ defmodule Curatorium.PodmanTest do
   end
 
   test "HTTP service grant installs a loopback proxy without changing the container network" do
-    cfg = %{"access" => [["shell", "http"], ["worker", "http"], ["dialogue", "llm"]]}
+    cfg = Enum.reduce(~w(shell worker dialogue http llm), Curatorium.Policy.empty(), fn name, cfg ->
+      m = %{"name" => name, "kind" => if(name in ~w(http llm), do: "service", else: "task"), "image" => "sha256:" <> String.duplicate("a", 64), "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "test", "network" => false, "shared" => false, "endpoint" => nil}
+      {:ok, cfg} = Curatorium.Policy.apply_change(cfg, %{"action" => "define", "manifest" => m})
+      cfg
+    end)
+    cfg = Map.put(cfg, "access", [["shell", "http"], ["worker", "http"], ["dialogue", "llm"]])
     assert Curatorium.Runtime.proxy_enabled?(cfg, "shell")
     assert Curatorium.Runtime.proxy_enabled?(cfg, "worker")
     refute Curatorium.Runtime.proxy_enabled?(cfg, "dialogue")
-    refute Curatorium.Runtime.proxy_enabled?(%{"access" => [["http", "http"]]}, "http")
+    refute Curatorium.Runtime.proxy_enabled?(cfg, "http")
 
     manifest = %{"image" => "sha256:test", "command" => ["/bin/worker", "argument with space"], "network" => false}
     proxied = Podman.container_spec("worker", "instance", "generation", manifest, [], true)

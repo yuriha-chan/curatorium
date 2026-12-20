@@ -12,6 +12,7 @@ defmodule Curatorium.Store do
     PRAGMA synchronous=FULL;
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL, document TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS builds (revision TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS task_revisions (
       name TEXT NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL, document TEXT NOT NULL,
       PRIMARY KEY(name,epoch)
@@ -19,14 +20,14 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, actor TEXT NOT NULL,
       change TEXT NOT NULL, review TEXT, status TEXT NOT NULL,
-      created INTEGER NOT NULL, decided INTEGER, title TEXT NOT NULL
+      created INTEGER NOT NULL, decided INTEGER, title TEXT NOT NULL, actor_storage TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS audit (
       id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
       event TEXT NOT NULL, detail TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, event_id INTEGER
+      id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, event_id INTEGER, source_identity TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS message_target ON messages(target, id);
     CREATE TABLE IF NOT EXISTS events (
@@ -74,7 +75,7 @@ defmodule Curatorium.Store do
   end
 
   def record_task_revisions(db, epoch, cfg) do
-    for name <- Map.keys(cfg["containers"]),
+    for name <- Map.keys(cfg["types"]),
         snapshot = Curatorium.Policy.task_snapshot(cfg, name), snapshot != nil do
       previous = case query(db, "SELECT document FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 1", [name]) do
         [[doc]] -> Jason.decode!(doc)

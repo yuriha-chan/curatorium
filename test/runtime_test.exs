@@ -25,8 +25,8 @@ defmodule Curatorium.RuntimeTest do
     try do
       {:ok, core} = Core.start_link(nil)
       try do
-        assert_receive {:"$gen_cast", {:reconcile, ^core, 0, ^cfg}}, 1_000
-        actor = {"root", cfg["containers"]["root"]["generation"]}
+        assert_receive {:"$gen_cast", {:reconcile, ^core, 0, %{"build_results" => %{}} = current}}, 1_000
+        actor = {"root", current["containers"]["root"]["generation"]}
         call = fn request -> GenServer.call(core, {:rpc, actor, request}) end
         assert %{"ok" => %{"epoch" => 0}} = call.(%{"op" => "status"})
         for epoch <- 0..1 do

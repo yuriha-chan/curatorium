@@ -223,5 +223,5 @@ class Auth:
 if __name__ == "__main__":
     os.umask(0o077)
     auth = Auth(DATA, json.loads(CONFIG.read_text()))
-    threading.Thread(target=serve, args=(auth.verify,), daemon=True).start()
+    threading.Thread(target=serve, args=(lambda identity, request: auth.verify(identity["type"], request),), daemon=True).start()
     endpoint("auth.sock", auth.host)

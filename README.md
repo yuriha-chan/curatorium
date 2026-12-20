@@ -147,6 +147,12 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 
+## コンテナの種類・インスタンス・build
+
+管理画面では種類の定義、権限、ビルド設定を編集し、その下に論理インスタンスの起動状態・実行世代IDを表示する。instantiableな種類はインスタンスを生成・削除でき、個別privilege、サービス接続・メッセージACLを設定できる。defaultは種類名で、名前付きインスタンスは `shell/worker-a` のような形式で指定する。削除は専用データも除去する。shellの通常の対話からの呼出しはdefaultを再利用する。
+
+buildを有効にした定義には、ローカル固定イメージIDをFROMにしたContainerfile、コンテキストのテキストファイル、ビルド用HTTP(S) proxyの有無を設定する。承認後に自動ビルドし、成功時のイメージIDで起動する。管理画面から明示的に再ビルドできる。Podman/BuildahとOCI runtimeには最新のセキュリティ修正を適用し、ビルド中にホストの秘密情報や追加mountが注入されない設定を確認する。ビルドの出力はホスト側の `data/build/<job-id>/output.log` で確認できる。
+
 ## 検証
 
 ```sh
@@ -156,7 +162,7 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 (cd client && mix test --no-start)
 ```
 
-実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdata/private/dialogue/activity.txtに活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。構成変更RPCはSQLiteへの確定後に応答し、Podman状態の照合は独立ワーカーで継続する。1回のPodman REST通信は15秒を期限とし、実行状態が反映中またはエラーの場合も別の認可済み要求を処理できる。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
+実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdialogueの専用 /data/activity.txt（ホスト上のdata/private/<storage-id>/activity.txt）に活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。構成変更RPCはSQLiteへの確定後に応答し、Podman状態の照合は独立ワーカーで継続する。1回のPodman REST通信は15秒を期限とし、実行状態が反映中またはエラーの場合も別の認可済み要求を処理できる。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。
 
 設計判断と信頼境界はdocs/architecture.md、検証結果と残作業はdocs/report.mdに記載している。
 

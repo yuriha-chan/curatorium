@@ -17,7 +17,7 @@ The shared workspace /shared is available to shell, dialogue and the authenticat
 Use it for artifacts and code files. Definition tool export writes source files and manifest there.
 For define changes you can supply manifest_file (relative to /shared) instead of manifest, or
 file_sources mapping manifest filenames to paths relative to /shared; the contents become a snapshot
-in the proposal. Tell the user shared workspace artifact paths, not private /data paths.
+in the proposal. For builds, containerfile_source and context_sources similarly materialize approved UTF-8 text from /shared. Tell the user shared workspace artifact paths, not private /data paths.
 For each shell call, provide a title in the user's language that describes the action for the
 execution event (for example, "Check database schema"). Do not put commands, output, or secrets in the title.
 If current_configuration.access includes ["shell","http"], it has standard http_proxy and
@@ -44,11 +44,28 @@ For ordinary services/tasks use endpoint null, network false, shared false. Use 
 {"action":"message_access","from":"sender","to":"receiver","allow":true}
 {"action":"privilege","name":"container","privileges":["propose:define"]} (replaces list).
 {"action":"scheduler","settings":{"decider":"decider","targets":["task"],"minutes":5}}
+Types and logical instances: initially a type has a default instance; shell is instantiable.
+"instantiable":true in a manifest permits additional instances (no host endpoint).
+A build recipe in a manifest has "build":{"containerfile":"FROM sha256:<local immutable ID>\nRUN ...","context":{"path/file":"text"},"network":false}.
+The image field is the local base ID; approved builds run automatically and persist the resulting ID before start.
+FROM must use approved fixed local image IDs; COPY may also reference a preceding named local build stage. Ordinary RUN/metadata instructions are supported. Set build.network true
+for public HTTP(S) proxy access, not direct networking; no remote ADD, external stage COPY or pulls.
+{"action":"build","name":"type"} rebuilds an approved recipe.
+{"action":"instantiate","type":"shell","instance":"worker-a"} creates a running instance.
+{"action":"destroy_instance","name":"shell/worker-a"} deletes the instance and its private /data.
+{"action":"instance_privilege","name":"shell/worker-a","allow":["instantiate"],"deny":["events:read"]}
+{"action":"instance_access","from":{"type":"shell","instance":"worker-a"},"to":{"type":"http"},"allow":true}
+instance_message_access uses the same selectors. Omit instance to select all of a type; at least one
+selector must identify an instance. false explicitly denies; null removes the override. Denial wins.
+Type privileges and ACLs apply to every instance. Use "shell" for its default instance and "shell/worker-a"
+or {"type":"shell","instance":"worker-a"} for a specific message/service recipient.
+Instance creation/deletion may also be done with rpc("instantiate", type=..., instance=...) and
+rpc("destroy_instance", name=...) if the caller has the corresponding common privilege.
 Python SDK: from sdk import serve, service, rpc, result. serve(handler) invokes handler(source, request)
-with the authenticated caller name and JSON request, handler returns {"ok": value} or {"error": "..."}.
+with authenticated source {"type":..., "instance":..., "id":...} and JSON request, handler returns {"ok": value} or {"error": "..."}.
 service(target, request) returns that JSON response and requires access. rpc("receive") pops a message;
 result(response) returns response["ok"] or raises RuntimeError. rpc("activity", title="...", state="done")
-reports meaningful progress, never secrets. Scheduler messages come from "$scheduler".
+reports meaningful progress, never secrets. Scheduler messages have from.type "$scheduler".
 SQLite is part of Python; use /data for persistence. A service's protocol describes how dialogue
 can invoke it; a task's code must implement its own service use. Propose a dialogue definition change
 only if additional persistent behavior beyond the generic tool protocol is required.
@@ -60,6 +77,7 @@ describe them and wait for the user to approve and continue. Do not output tool 
 TOOLS = [
     {"name": "shell", "description": "Run a POSIX shell command in the isolated shell container, with persistent /data. Use it to design and test scripts, not to install or manage containers. Provide a task-specific title for the user-visible execution event. Set timeout_seconds when the command requires a different execution deadline; omit it to use the shell service default.",
      "parameters": {"type": "object", "properties": {"command": {"type": "string"},
+                    "instance": {"type": "string", "description": "Optional logical shell instance; omission reuses default."},
                     "title": {"type": "string", "description": "User-facing description of what this shell command does, in the user's language; do not include commands, output, or secrets."},
                     "timeout_seconds": {"type": "number", "exclusiveMinimum": 0,
                                         "description": "Execution timeout in seconds; omit for the service default (60 seconds in the initial definition)."}},
@@ -78,15 +96,30 @@ TOOLS = [
 ]
 
 
+INSTANCE_TOOLS = [
+    {"name": "instantiate", "description": "Create a running instance of an approved instantiable type using the common instantiate privilege; no additional grants are attached.",
+     "parameters": {"type": "object", "properties": {"type": {"type": "string"}, "instance": {"type": "string"}}, "required": ["type", "instance"], "additionalProperties": False}},
+    {"name": "destroy_instance", "description": "Remove an instance and its private /data using the common destroy_instance privilege. Do not call unless the user requested or authorized this deletion.",
+     "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False}}
+]
+
+
 def call_tool(tool, args, context, parent, cancellation=None):
     options = {"cancellation": cancellation} if cancellation else {}
-    if tool == "shell" and set(args) <= {"command", "title", "timeout_seconds"} and isinstance(args.get("command"), str):
+    if tool == "shell" and set(args) <= {"command", "title", "timeout_seconds", "instance"} and isinstance(args.get("command"), str):
         if "title" in args and (not isinstance(args["title"], str) or not args["title"].strip()):
             return {"error": "invalid_tool_arguments"}
         request = {"op": "run", "command": args["command"]}
         if "timeout_seconds" in args:
             request["timeout_seconds"] = args["timeout_seconds"]
-        return service("shell", request, parent=parent, **options)
+        instance = args.get("instance", "default")
+        if not isinstance(instance, str):
+            return {"error": "invalid_tool_arguments"}
+        return service("shell" if instance == "default" else {"type": "shell", "instance": instance}, request, parent=parent, **options)
+    if tool == "instantiate" and set(args) == {"type", "instance"} and all(isinstance(x,str) for x in args.values()):
+        return rpc("instantiate", **args)
+    if tool == "destroy_instance" and set(args) == {"name"} and isinstance(args["name"], str):
+        return rpc("destroy_instance", **args)
     if tool == "definition" and set(args) <= {"name", "export"} and isinstance(args.get("name"), str):
         reply = rpc("design_definition", name=args["name"])
         if "export" in args and "ok" in reply:
@@ -97,7 +130,7 @@ def call_tool(tool, args, context, parent, cancellation=None):
         if not isinstance(target, str) or not isinstance(args["request"], dict):
             return {"error": "invalid_tool_arguments"}
         definition = context.get("containers", {}).get(target, {})
-        if target in ("auth", "llm", "shell") or ["dialogue", target] not in context.get("access", []) or not definition.get("protocol") or not definition.get("running"):
+        if definition.get("type", target.split("/", 1)[0]) in ("auth", "llm", "shell") or target not in context.get("available_services", []) or not definition.get("protocol") or not definition.get("running"):
             return {"error": "service_not_available_to_dialogue"}
         return service(target, args["request"], parent=parent, **options)
     if tool == "proposal_review" and set(args) == {"id"} and isinstance(args["id"], str):
@@ -153,7 +186,7 @@ def dialogue_turn(inputs, route, context, parent, conversation, *, effort=None, 
     while True:
         if cancellation:
             cancellation.check()
-        request = {"op": "responses", "route": route, "input": items, "conversation": conversation, "tools": TOOLS}
+        request = {"op": "responses", "route": route, "input": items, "conversation": conversation, "tools": TOOLS + [tool for tool in INSTANCE_TOOLS if tool["name"] in context.get("effective_privileges", [])]}
         if effort is not None:
             request["effort"] = effort
         options = {}
@@ -208,7 +241,8 @@ def dialogue_turn(inputs, route, context, parent, conversation, *, effort=None, 
                 cancellation.check()
             tool, args = call["name"], call["arguments"]
             titles = {"shell": "隔離されたシェルで実行", "definition": "コンテナ定義を取得",
-                      "propose": "構成変更を提案", "proposal_review": "提案レビューを確認", "service": "接続済みサービスを利用"}
+                      "propose": "構成変更を提案", "proposal_review": "提案レビューを確認", "service": "接続済みサービスを利用",
+                      "instantiate": "インスタンスを生成", "destroy_instance": "インスタンスを削除"}
             title = titles.get(tool, "ツール要求")
             if tool in ("shell", "propose") and isinstance(args.get("title"), str) and args["title"].strip():
                 title = args["title"]

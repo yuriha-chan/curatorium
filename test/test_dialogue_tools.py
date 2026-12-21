@@ -56,7 +56,7 @@ class DialogueToolsTest(unittest.TestCase):
             self.assertEqual(handle("dialogue", {**request, "timeout_seconds": 0}), {"error": "invalid_timeout"})
         with patch("dialogue_tools.service", return_value={"ok": True}) as service:
             self.assertEqual(call_tool("shell", {"command": "pwd", "timeout_seconds": 150}, {}, 4), {"ok": True})
-            service.assert_called_once_with("shell", {**request, "timeout_seconds": 150}, parent=4)
+            service.assert_called_once_with({"type":"shell","instance":"workspace"}, {**request, "timeout_seconds": 150}, parent=4)
 
     def test_shell_title_is_used_in_activity_not_service_request(self):
         title = "データを集計する"
@@ -73,11 +73,11 @@ class DialogueToolsTest(unittest.TestCase):
         ]
         with patch("dialogue_tools.service", side_effect=responses) as service, \
              patch("dialogue_tools.rpc", side_effect=[{"ok": 2}, {"ok": 3}, {"ok": 4}, {"ok": 5}]) as rpc:
-            answer = dialogue_turn([], {}, {}, 1, "conversation")
+            answer = dialogue_turn(lambda: [], {}, {}, 1, "conversation")
         self.assertEqual(answer["ok"]["text"], "done")
-        self.assertEqual(service.call_args_list[1].args, ("shell", {"op": "run", "command": "printf hello"}))
+        self.assertEqual(service.call_args_list[1].args, ({"type":"shell","instance":"workspace"}, {"op": "run", "command": "printf hello"}))
         self.assertEqual(service.call_args_list[1].kwargs, {"parent": 2})
-        self.assertEqual(service.call_args_list[2].args, ("shell", {"op": "run", "command": "sleep 1", "timeout_seconds": 0.2}))
+        self.assertEqual(service.call_args_list[2].args, ({"type":"shell","instance":"workspace"}, {"op": "run", "command": "sleep 1", "timeout_seconds": 0.2}))
         self.assertEqual(service.call_args_list[2].kwargs, {"parent": 4})
         self.assertEqual([x.kwargs for x in rpc.call_args_list], [
             {"title": title, "state": "start", "parent": 1},
@@ -91,7 +91,7 @@ class DialogueToolsTest(unittest.TestCase):
             self.assertEqual(call_tool("shell", {"command": "pwd", "title": ""}, {}, 1), {"error": "invalid_tool_arguments"})
             service.assert_not_called()
             self.assertEqual(call_tool("shell", {"command": "pwd"}, {}, 1), {"ok": True})
-            service.assert_called_once_with("shell", {"op": "run", "command": "pwd"}, parent=1)
+            service.assert_called_once_with({"type":"shell","instance":"workspace"}, {"op": "run", "command": "pwd"}, parent=1)
 
     def test_generic_service_cannot_reach_dedicated_auth(self):
         context = {"containers": {"auth": {"protocol": "test", "running": True}},

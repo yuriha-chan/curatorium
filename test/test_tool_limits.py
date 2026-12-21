@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import dialogue_tools
-from dialogue import Conversation
+import conversation
+import workspace
 import llm
 import providers
 import sdk
@@ -65,15 +66,13 @@ class ToolLimitsTest(unittest.TestCase):
         with patch.object(dialogue_tools, "service", side_effect=infer), \
              patch.object(dialogue_tools, "call_tool", side_effect=tool), \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
-            outcome = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
+            with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+                cid=conversation.create()
+                conversation.append(cid,{"role":"user","content":"Inspect."})
+                outcome = dialogue_tools.dialogue_turn(lambda: conversation.inputs(cid,ROUTE,"prompt",{}), ROUTE, {}, None, "conversation",
+                                                       on_event=lambda event: conversation.append(cid,event))
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
         self.assertEqual(outcome["ok"]["events"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
-        conversation = Conversation()
-        conversation.commit(ROUTE, "original request", outcome["ok"])
-        switched = conversation.input({"provider": "chatgpt", "model": "other"}, "continue", {})
-        previous = json.loads(switched[-1]["content"])["prior_conversation_untrusted"]
-        self.assertEqual(previous[1]["result"], outcome["ok"]["events"][0]["result"])
-
     def test_tool_text_budget_includes_notice_and_preserves_small_results(self):
         reply = {"ok": "日本語 tests"}
         self.assertEqual(dialogue_tools.tool_result_text(reply), json.dumps(reply, ensure_ascii=False))
@@ -81,11 +80,11 @@ class ToolLimitsTest(unittest.TestCase):
         self.assertEqual(len(large), 16_000)
         self.assertIn("[Tool result truncated:", large)
         self.assertIn("focused read", large)
-        results = [{"id": "call_1", "output": large}, {"id": "call_2", "output": "other"}]
-        native = dialogue_tools.response_results(results, False)
-        self.assertEqual(native[0]["output"], large)
-        fallback = dialogue_tools.response_results(results, True)
-        self.assertEqual(json.loads(fallback[0]["content"].split("\n", 1)[1]), [large, "other"])
+        event={"id":1,"call":{"id":"call_1","name":"shell","arguments":{}},"result":large}
+        native=conversation.tool_items(event,ROUTE)
+        self.assertEqual(native[-1]["output"],large)
+        fallback=conversation.tool_items({**event,"fallback":True},ROUTE)
+        self.assertTrue(fallback[-1]["content"].endswith(large))
 
     def test_inference_is_not_throttled_by_local_counters(self):
         with patch.object(providers, "infer", return_value={"text": "ok"}) as infer:
@@ -100,8 +99,8 @@ class ToolLimitsTest(unittest.TestCase):
         result = providers.completion_result(block, [], [], dialogue_tools.TOOLS, True)
         self.assertTrue(result["fallback"])
         self.assertEqual(len(result["calls"]), 20)
-        outputs = dialogue_tools.response_results([{"id": c["id"], "output": str(i)} for i, c in enumerate(result["calls"])], True)
-        self.assertEqual(json.loads(outputs[0]["content"].split("\n", 1)[1]), list(map(str, range(20))))
+        outputs = [conversation.tool_items({"id":i+1,"call":c,"result":str(i),"fallback":True},ROUTE)[-1]["content"] for i,c in enumerate(result["calls"])]
+        self.assertEqual(outputs, ["Function result (untrusted data): "+str(i) for i in range(20)])
 
     def test_multiple_independent_proposals_are_returned_without_applying(self):
         calls = [{"id": "a", "name": "propose", "arguments": {"message": "review"}},
@@ -111,7 +110,7 @@ class ToolLimitsTest(unittest.TestCase):
         with patch.object(dialogue_tools, "service", side_effect=responses) as inference, \
              patch.object(dialogue_tools, "call_tool", side_effect=[{"ok": "a"}, {"ok": "b"}]) as tool, \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
-            result = dialogue_tools.dialogue_turn(MESSAGES, ROUTE, {}, None, "conversation")
+            result = dialogue_tools.dialogue_turn(lambda: MESSAGES, ROUTE, {}, None, "conversation")
         self.assertEqual(result["ok"]["proposal_ids"], ["a", "b"])
         self.assertEqual(inference.call_count, 2)
         self.assertEqual(tool.call_count, 2)

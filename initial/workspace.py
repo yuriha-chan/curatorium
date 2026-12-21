@@ -133,6 +133,6 @@ def operation(request):
         if request["op"] == "workspace_put":
             write_file(path, base64.b64decode(request["data"], validate=True))
             return {"ok": True}
-    except (OSError, ValueError, TypeError, KeyError):
-        return {"error": "workspace_operation_failed"}
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return {"error": "workspace_operation_failed", "detail": str(exc)}
     return {"error": "unknown_operation"}

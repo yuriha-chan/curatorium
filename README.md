@@ -6,12 +6,11 @@
 
 このソースは開発用の実装であり、実運用の前に専用Linuxホストで統合検証を行うこと。カーネル、Podman、cgroup、SELinux/AppArmor、外部ネットワークポリシーを信頼境界とする。ホストの通常利用アカウントではなく専用の非rootアカウントを使用し、管理ソケットをTCP公開せず、サービス用の外向き通信についてもホスト及び内部ネットワーク宛てを遮断する。
 
-必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
+必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux（非特権user/mount namespace、openat2対応）、util-linux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
 
 専用アカウントのセッションで以下を実行する。最初に管理者がPython実行環境のイメージを検証し、ローカルに導入する。
 
 ```sh
-systemctl --user start podman.socket
 podman build -t curatorium-runtime -f initial/Containerfile initial
 mix local.hex --force
 mix local.rebar --force
@@ -73,18 +72,18 @@ LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in wi
 
 LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]}`、Responses推論 `{"op":"responses","input":[...],"tools":[...],"allow_tools":true}`、Chat Completions推論 `{"op":"chat_completions","messages":[...],"tools":[...],"allow_tools":true}` を提供する。toolsは任意で、各関数のname、description、parameters（JSON Schema）の配列である。明示的な推論APIの返値 `{"ok":{"text":"...","calls":[...],"history":[...],"fallback":false}}` は一回の推論に対応し、呼出し元がhistoryのモデル出力とツール結果を次回のinput/messagesへ追加する。Responsesの結果はfunction_call_outputのcall_id、Chat Completionsの結果はrole:toolのtool_call_idを使用する。ChatGPTプラン接続はResponsesのみ対応する。指定がなければ既定モデルを使用し、dialogueとrootはresolve_modelで確認したモデル参照を各呼出しのrouteに指定できる。LLMサービスは会話履歴を保持しない。
 
-対話コンテナは単一の会話識別子とモデル非依存のユーザー入力・応答・ツール結果を専用 /data/conversation.json に記録する。同じモデル・認証接続では現在のResponses出力項目を再送し、モデル切替・コンテナ再起動時には永続化された意味履歴から再構成する。別モデルに以前の暗号化推論やプロバイダー固有IDを送信しない。時間・回数・履歴量による自動破棄は行わない。
+対話コンテナは会話ごとの短い連番IDとモデル非依存の履歴、モデル選択、effort、直近の入力トークン使用量を専用 `/data/conversations.sqlite3` に記録する。各LLM呼出し直前に共有領域のコンテキスト定義を読み、選択された履歴及びファイル内容からResponses入力を再構成する。選択されたツール記録に属する暗号化推論は同一モデル・接続の場合だけ再送する。時間・回数・履歴量による自動破棄は行わない。
 
 TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run build` で配信JSを生成する。配布物にはコンパイル済みのJSを含む。
 
 
 構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。変更を構成管理画面から承認または直接適用できる。
 
-主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_PODMAN_SOCKET`、`CURATORIUM_BOOTSTRAP`。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
+主要な環境変数は `CURATORIUM_DATA`（既定はプロジェクト内data）、`CURATORIUM_RUN`（既定は $XDG_RUNTIME_DIR/curatorium）、`CURATORIUM_BOOTSTRAP`。bin/curatoriumはrootless Podmanのuser namespace内に専用mount namespaceを作り、同じ名前空間で専用のPodman RESTサービスと固定部分を起動する。systemdのpodman.socketを起動する必要はない。既存の外部管理socketをマウント処理には使用しない。管理CLIには必要に応じて `--run /path` をサブコマンドより前に指定する。runはUnix socketのパス長制約を満たす短いパスを使う。異なるインスタンスは別のdata/runを使う。
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。対話履歴はdialogueの専用 /data/conversation.json に自動保存し、ログインや再起動後に復元される。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。複数会話の履歴と各モデル・effort設定をdialogueの専用 /data/conversations.sqlite3 に自動保存し、ログインや再起動後に復元される。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
 
 構成管理では定義、起動・停止、privilege、サービス接続、メッセージ許可、スケジューラーを同じ変更セットに順番に追加できる。タイトルを指定し、一件の提案として提出するか、sudoを経て直接適用する。起動・停止だけの提案はレビュー不要で、それ以外は全体を一度レビューし、言語と分量を指定できる。別の保留提案は元の候補とレビューを保持する。現行headが変わった場合、構成変更フックで意味的な統合候補を同じスレッドに追加し、改めてレビューする。承認に待機時間はない。詳細APIのJSONは最終手段である。rootによる直接適用も構成・権限検証を経る。
 
@@ -149,7 +148,7 @@ root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の
 
 ## コンテナの種類・インスタンス・build
 
-管理画面では種類の定義、権限、ビルド設定を編集し、その下に論理インスタンスの起動状態・実行世代IDを表示する。instantiableな種類はインスタンスを生成・削除でき、個別privilege、サービス接続・メッセージACLを設定できる。defaultは種類名で、名前付きインスタンスは `shell/worker-a` のような形式で指定する。削除は専用データも除去する。shellの通常の対話からの呼出しはdefaultを再利用する。
+管理画面では種類の定義、権限、ビルド設定を編集し、その下に論理インスタンスの起動状態・実行世代IDを表示する。instantiableな種類はインスタンスを生成・削除でき、個別privilege、サービス接続・メッセージACLを設定できる。defaultは種類名で、名前付きインスタンスは `shell/worker-a` のような形式で指定する。削除は専用データも除去する。shellの初期インスタンスは context と workspace であり、対話からのshell呼出しでinstanceを省略するとworkspaceを使用する。
 
 buildを有効にした定義には、論理ランタイム名をFROMにしたContainerfile、コンテキストのテキストファイル、ビルド用HTTP(S) proxyの有無を設定する。承認後に自動ビルドし、成功時のイメージIDで起動する。管理画面から明示的に再ビルドできる。Podman/BuildahとOCI runtimeには最新のセキュリティ修正を適用し、ビルド中にホストの秘密情報や追加mountが注入されない設定を確認する。ビルドの出力はホスト側の `data/build/<job-id>/output.log` で確認できる。
 
@@ -176,7 +175,7 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 
 ## 共有ファイルと複数変更
 
-初期構成ではshellとdialogueにだけ共通の /shared（ホストの data/workspace）をマウントする。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からアップロード・ダウンロードできる。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
+初期構成ではdialogueに共有ルート /shared（ホストの data/workspace）をRWで割り当てる。shell/contextは /shared/context をRW、shell/workspaceは /shared/workspace をRW及び /shared/attachment をROで使用する。種類manifestのworkspaceは論理インスタンス名（または既定規則の "*"）から相対サブディレクトリとro/rwの対応表へのマップであり、空文字のパスは共有ルートである。ホスト側でopenat2によりシンボリックリンクを含まないマウント元を取得し、固定したディレクトリを共有領域外の一時bind mountにしてPodmanへ渡す。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からファイルを選択・アップロード・プレビュー・ダウンロードできる。アップロードはボタン押下で開始し、ファイル別に結果を表示する。チャットへの画像添付は /shared/attachment に保存し、Markdown画像参照を入力する。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
 
 
 ### Gitによる構成管理
@@ -219,3 +218,31 @@ bin/curatorium
 ### シークレット
 
 構成管理画面の「シークレット管理」で名前・値・利用主体を設定する。利用するタスク・サービスには通常のサービス接続としてsecretsへの許可も必要である。SDKでは `result(service("secrets", {"op":"get","name":"my-secret"}))` で取得する。利用主体は種類全体もしくは論理インスタンス名単位であり、シークレットサービス固有の内部データである。対話に値を渡したり、イベント・ソースコード・提案に値を記述したりしない。管理画面は値を返さない。
+
+### 送信コンテキストと動的表示
+
+会話IDが1の場合、`/shared/context/conversations/1/context.txt` が送信コンテキストを定義する。各行を記述順に展開する。例えば:
+
+```
+@/shared/context/AGENTS.md
+@/shared/context/conversations/1/summaries/summary1.md
+!messages[34-42]
+!messages[62-]
+!contextUsage
+```
+
+`!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。ツール呼出し及び結果は1記録である。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは共有領域の通常ファイルのみを許し、再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
+
+Markdownの `![説明](/shared/attachment/example.png)` はPNG、JPEG、GIF、WebPの画像入力となり、ツール結果にも使用できる。SVGはサニタイズした表示用画像として扱う。Mermaidは `mermaid` フェンス、動的コンポーネントは `widget` フェンスで参照する。
+
+```widget
+{"path":"/shared/workspace/widget.json","data":{"x":3}}
+```
+
+例えば定義ファイルは以下のように記述する。
+
+```json
+{"widgets":[{"type":"text","text":"二乗"},{"type":"range","id":"x","label":"x","min":0,"max":10,"step":1,"value":2},{"type":"output","label":"結果"}],"wasm":"/shared/workspace/square.wasm","export":"compute"}
+```
+
+数値入力（number、range、checkbox）の順に引数を渡し、WASMのcompute exportの数値結果（multi-valueなら複数のoutput）を表示する。WASMはimportsを持たない専用Workerで動作する。共有ファイルへの書込み、ネットワーク、dialogueへの送信を許さない。定義とWASMは表示のたび、実行完了イベント及びWebアップロード完了時に再取得され、保存済みメッセージ自体は参照のみを保持する。

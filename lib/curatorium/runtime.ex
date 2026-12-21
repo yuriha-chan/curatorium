@@ -24,6 +24,9 @@ defmodule Curatorium.Runtime do
     for dir <- [data, run], do: private_dir(dir)
     if byte_size(Path.join([run, String.duplicate("a", 32), "s"])) > 107,
       do: raise("CURATORIUM_RUN path too long")
+    unless System.get_env("CURATORIUM_MOUNT_HELPER") && File.regular?(System.fetch_env!("CURATORIUM_MOUNT_HELPER")),
+      do: raise("Curatorium requires bin/curatorium to initialize the rootless workspace mount namespace")
+    :ok = prepare_workspace(data)
     connection = case Podman.connect(socket) do
       {:ok, connection} -> connection
       {:error, reason} -> raise("rootless Podman REST API required (#{socket}): #{reason}")
@@ -58,10 +61,12 @@ defmodule Curatorium.Runtime do
             acc
           else
             GenServer.stop(pid)
+            release_workspace(runtime, generation)
             Map.delete(acc, key)
           end
         _ ->
           GenServer.stop(pid)
+          release_workspace(runtime, generation)
           Map.delete(acc, key)
       end
     end)
@@ -72,8 +77,11 @@ defmodule Curatorium.Runtime do
       installation = cfg["instance"]
       result = case Podman.inspect_container(runtime.podman, pod_name) do
         {:ok, 404, _} -> :ok
-        {:ok, 200, %{"Config" => %{"Labels" => %{"curatorium.instance" => ^installation, "curatorium.storage" => ^storage}}}} ->
-          with :ok <- current(runtime), do: Podman.remove(runtime.podman, pod_name)
+        {:ok, 200, %{"Config" => %{"Labels" => %{"curatorium.instance" => ^installation, "curatorium.storage" => ^storage, "curatorium.generation" => gen}}}} ->
+          with :ok <- current(runtime), :ok <- Podman.remove(runtime.podman, pod_name) do
+            release_workspace(runtime, gen)
+            :ok
+          end
         _ -> {:error, "instance_removal_failed"}
       end
       result = with :ok <- result, :ok <- current(runtime),
@@ -163,7 +171,7 @@ defmodule Curatorium.Runtime do
               not Map.has_key?(rt.gateways, {name, gen}) ->
             result = with :ok <- current(rt), do: Podman.remove(rt.podman, pod_name)
             case result do
-              :ok -> restart_if_launched(rt, instance, name, pod_name, d, false, proxy_entry)
+              :ok -> release_workspace(rt, gen); restart_if_launched(rt, instance, name, pod_name, d, false, proxy_entry)
               {:error, error} -> {error, rt}
             end
           state["Running"] -> ensure_running(rt, instance, name, pod_name, d, :running, proxy_entry)
@@ -182,6 +190,7 @@ defmodule Curatorium.Runtime do
       case GenServer.call(core, {:runtime_renew_generation, epoch, name, d["generation"]}, :infinity) do
         {:ok, id} ->
           if pid = rt.gateways[key], do: GenServer.stop(pid)
+          release_workspace(rt, d["generation"])
           rt = %{rt | gateways: Map.delete(rt.gateways, key), launched: MapSet.delete(rt.launched, key)}
           reconcile_container(rt, instance, name, Map.put(d, "generation", id), proxy_entry)
         {:error, reason} -> {reason, rt}
@@ -209,21 +218,22 @@ defmodule Curatorium.Runtime do
       :running -> :ok
       :created -> with :ok <- current(rt), do: Podman.start(rt.podman, pod_name)
       false ->
-        mounts = mounts(rt, name, d, ipc)
-        mounts = if proxy_entry do
-          # Only this fixed, statically linked adapter is executable. The code,
-          # data and IPC mounts retain their existing noexec policy.
-          mounts ++ [%{"source" => proxy_entry, "destination" => "/curatorium/proxy-entry",
-            "type" => "bind", "options" => ["bind", "ro", "nosuid", "nodev", "z"]}]
-        else
-          mounts
+        with {:ok, mounts} <- mounts(rt, name, d, ipc) do
+          mounts = if proxy_entry do
+            # Only this fixed, statically linked adapter is executable. The code,
+            # data and IPC mounts retain their existing noexec policy.
+            mounts ++ [%{"source" => proxy_entry, "destination" => "/curatorium/proxy-entry",
+              "type" => "bind", "options" => ["bind", "ro", "nosuid", "nodev", "z"]}]
+          else
+            mounts
+          end
+          with :ok <- current(rt),
+               :ok <- Podman.verify_image(rt.podman, d["manifest"]["image"]),
+               :ok <- current(rt),
+               :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts, proxy_entry != nil, Map.take(d, ~w(type instance storage))),
+               :ok <- current(rt),
+               :ok <- Podman.start(rt.podman, pod_name), do: :ok
         end
-        with :ok <- current(rt),
-             :ok <- Podman.verify_image(rt.podman, d["manifest"]["image"]),
-             :ok <- current(rt),
-             :ok <- Podman.create(rt.podman, pod_name, instance, generation, d["manifest"], mounts, proxy_entry != nil, Map.take(d, ~w(type instance storage))),
-             :ok <- current(rt),
-             :ok <- Podman.start(rt.podman, pod_name), do: :ok
     end
     rt = if result == :ok, do: %{rt | launched: MapSet.put(rt.launched, key)}, else: rt
     {if(result == :ok, do: "running", else: elem(result, 1)), rt}
@@ -245,17 +255,68 @@ defmodule Curatorium.Runtime do
     private = private_dir(Path.join([rt.data, "private", d["storage"]]))
     mounts = [bind(code, "/curatorium/code", "ro", "Z"), bind(ipc, "/curatorium/ipc", "ro", "Z"),
       bind(private, "/data", "rw", "Z")]
-    mounts = if m["workspace"] == true do
-      workspace = private_dir(Path.join(rt.data, "workspace"))
-      mounts ++ [bind(workspace, "/shared", "rw", "z")]
-    else
-      mounts
+    with {:ok, shared} <- stage_workspace(rt, d) do
+      mounts = mounts ++ shared
+      if m["endpoint"] do
+        endpoint = private_dir(Path.join(rt.run, m["endpoint"]))
+        {:ok, mounts ++ [bind(endpoint, "/curatorium/endpoint", "rw", "Z")]}
+      else
+        {:ok, mounts}
+      end
     end
-    if m["endpoint"] do
-      endpoint = private_dir(Path.join(rt.run, m["endpoint"]))
-      mounts ++ [bind(endpoint, "/curatorium/endpoint", "rw", "Z")]
+  end
+
+  defp prepare_workspace(data) do
+    # Only the host owns the workspace root; its child directories can be
+    # changed by dialogue. mkdir is nonrecursive and never traverses a child.
+    root = private_dir(Path.join(data, "workspace"))
+    for name <- ~w(context workspace attachment) do
+      case File.mkdir(Path.join(root, name)) do
+        :ok -> :ok
+        {:error, :eexist} -> :ok
+        error -> raise "workspace initialization failed: #{inspect(error)}"
+      end
+    end
+    :ok
+  end
+
+  defp stage_workspace(rt, d) do
+    rules = Policy.workspace_mounts(d)
+    if map_size(rules) == 0 do
+      {:ok, []}
     else
-      mounts
+      base = private_dir(Path.join([rt.run, "mounts", d["generation"]]))
+      helper = System.fetch_env!("CURATORIUM_MOUNT_HELPER")
+      Enum.reduce_while(Enum.sort(rules), {:ok, []}, fn {path, mode}, {:ok, acc} ->
+        source = if path == "", do: "workspace", else: "workspace/" <> path
+        dest = if path == "", do: "/shared", else: "/shared/" <> path
+        stage = Path.join(base, Base.encode16(:crypto.hash(:sha256, path), case: :lower))
+        result = case File.lstat(stage) do
+          {:error, :enoent} -> System.cmd(helper, ["stage", rt.data, source, stage], stderr_to_stdout: true)
+          {:ok, %File.Stat{type: :directory}} -> System.cmd("mountpoint", ["-q", stage], stderr_to_stdout: true)
+          _ -> {"invalid staging path", 1}
+        end
+        case result do
+          {_, 0} -> {:cont, {:ok, [bind(stage, dest, mode, "z") | acc]}}
+          {error, _} ->
+            require Logger
+            Logger.error("Workspace mount rejected: " <> error)
+            {:halt, {:error, "workspace_mount_rejected"}}
+        end
+      end)
+    end
+  end
+
+  defp release_workspace(rt, generation) do
+    if is_binary(generation) and Regex.match?(~r/\A[0-9a-f]{32}\z/, generation) do
+      dir = Path.join([rt.run, "mounts", generation])
+      case File.ls(dir) do
+        {:ok, names} ->
+          helper = System.fetch_env!("CURATORIUM_MOUNT_HELPER")
+          for name <- names, do: System.cmd(helper, ["release", Path.join(dir, name)], stderr_to_stdout: true)
+          File.rmdir(dir)
+        _ -> :ok
+      end
     end
   end
 

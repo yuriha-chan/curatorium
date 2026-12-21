@@ -754,7 +754,13 @@ def responses_completion(raw, tools=None, allow_tools=True):
                         raise InferenceError("invalid_provider_response")
             elif kind != "reasoning":
                 raise InferenceError("invalid_provider_response")
-        return completion_result("".join(text), calls, items, tools, allow_tools)
+        outcome = completion_result("".join(text), calls, items, tools, allow_tools)
+        usage = completed.get("usage")
+        if isinstance(usage, dict) and type(usage.get("input_tokens")) is int:
+            details = usage.get("input_tokens_details")
+            cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            outcome["usage"] = {"input_tokens": usage["input_tokens"], "cached_tokens": cached if type(cached) is int else None}
+        return outcome
     except InferenceError:
         raise
     except (ValueError, KeyError, TypeError, AttributeError):

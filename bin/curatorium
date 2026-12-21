@@ -6,12 +6,5 @@ cd "$(dirname "$0")/.."
 export CURATORIUM_DATA="${CURATORIUM_DATA:-$PWD/data}"
 export CURATORIUM_RUN="${CURATORIUM_RUN:-$XDG_RUNTIME_DIR/curatorium}"
 export CURATORIUM_BOOTSTRAP="${CURATORIUM_BOOTSTRAP:-$CURATORIUM_DATA/bootstrap.json}"
-export CURATORIUM_PODMAN_SOCKET="${CURATORIUM_PODMAN_SOCKET:-$XDG_RUNTIME_DIR/podman/podman.sock}"
 mkdir -p "$CURATORIUM_DATA" "$CURATORIUM_RUN"
-# A single host process owns the SQLite state and per-generation sockets.
-exec flock -n "$CURATORIUM_DATA/lock" flock -n "$CURATORIUM_RUN/lock" bash -c '
-  mix run --no-halt & framework=$!
-  python3 bin/bootstrap_status.py & bootstrap=$!
-  trap "kill $framework $bootstrap 2>/dev/null || true" INT TERM EXIT
-  wait "$framework"
-'
+exec flock -n "$CURATORIUM_DATA/lock" flock -n "$CURATORIUM_RUN/lock" podman unshare unshare --mount --propagation private bash bin/run_framework

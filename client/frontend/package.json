@@ -10,7 +10,9 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "dompurify": "^3.5.2",
     "highlight.js": "^11.13.0",
-    "markdown-it": "^15.1.1"
+    "markdown-it": "^15.1.1",
+    "mermaid": "^13.0.0"
   }
 }

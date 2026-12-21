@@ -15,8 +15,12 @@ Evaluate the complete ordered change set and combined effects. Framework guarant
   /curatorium/ipc. No Podman socket, host credentials or arbitrary host file mounts are granted. Rootless
   Podman uses a read-only root filesystem, private PID/IPC/UTS namespaces, drops all capabilities and
   sets no-new-privileges. An approved HTTP grant provides a public-only HTTP(S) proxy.
-- Shared storage is accessible only by explicitly enabled containers and is untrusted mutable data.
-  Approved manifest source is a snapshot, not executed directly from shared storage.
+- Shared storage access is the approved per-logical-instance path and ro/rw map in its type definition.
+  The framework resolves workspace sources using no-symlink, beneath-root directory descriptors and
+  private bind mount staging; container-controlled path replacement cannot redirect host mounts.
+  Shared contents are untrusted mutable data. Approved manifest source is a snapshot, not executed
+  directly from shared storage. The Web renders sanitized SVG and declarative widgets whose WASM
+  has no imports or file, network or dialogue-write capability.
 - Every proposed action is checked against current privileges and configuration; all changes are validated
   as a unit and committed together. Root can approve or directly apply under authenticated sudo and
   action-specific authority. Review is advisory, never an authorization mechanism.

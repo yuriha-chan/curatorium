@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import dialogue
+import conversation
 import dialogue_tools
 import providers
 import root
@@ -18,14 +19,62 @@ import workspace
 
 class DialogueWorkflowTest(unittest.TestCase):
     def test_persistent_history_across_sessions_and_clear(self):
-        with tempfile.TemporaryDirectory() as path, patch.object(dialogue, "HISTORY_FILE", Path(path, "conversation.json")), patch.object(dialogue, "STATE", None):
-            state = dialogue.Conversation([{"role": "user", "content": "hello"}, {"role": "assistant", "content": "reply"}])
-            state.save()
-            with patch.object(dialogue, "authenticate", side_effect=[{"session_id": "one"}, {"session_id": "two"}, {"session_id": "two"}, {"session_id": "two"}]):
-                self.assertEqual(dialogue.handle({"op": "history"})["ok"]["messages"], state.visible())
-                self.assertEqual(dialogue.handle({"op": "history"})["ok"]["messages"], state.visible())
-                self.assertEqual(dialogue.handle({"op": "clear_history"}), {"ok": True})
-                self.assertEqual(dialogue.handle({"op": "history"})["ok"]["messages"], [])
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), patch.object(workspace, "ROOT", path):
+            with patch.object(dialogue, "authenticate", return_value={"session_id": "one"}):
+                cid = dialogue.handle({"op": "conversations"})["ok"][0]["id"]
+                second = dialogue.handle({"op": "conversation_create"})["ok"]
+                conversation.append(cid, {"role": "user", "content": "hello"})
+                conversation.append(cid, {"role": "assistant", "content": "reply"})
+                req = {"op": "history", "conversation": cid}
+                self.assertEqual(len(dialogue.handle(req)["ok"]["messages"]), 2)
+                self.assertEqual(dialogue.handle({"op":"history","conversation":second})["ok"]["messages"], [])
+                dialogue.handle({"op":"conversation_settings", "conversation":cid,"selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
+                self.assertEqual(dialogue.handle(req)["ok"]["effort"], "high")
+                self.assertEqual(dialogue.handle({"op":"clear_history","conversation":cid}), {"ok":True})
+                self.assertEqual(dialogue.handle(req)["ok"]["messages"], [])
+                self.assertEqual(conversation.append(cid, {"role":"user","content":"next"}), 3)
+
+    def test_context_reload_usage_and_image_inputs(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            cid = conversation.create()
+            png = b"\x89PNG\r\n\x1a\nfixture"
+            workspace.write_file("attachment/sample.png",png)
+            conversation.append(cid, {"role":"user","content":"Inspect ![image](/shared/attachment/sample.png)"})
+            route={"provider":"chatgpt","model":"a","context":"session"}
+            observed=[]
+            def inference(target, request, **kwargs):
+                observed.append(request["input"])
+                if len(observed)==1:
+                    return {"ok":{"calls":[{"id":"call_1","name":"shell","arguments":{"command":"write context"}}],
+                                  "history":[],"fallback":False,"usage":{"input_tokens":32000,"cached_tokens":24000}}}
+                return {"ok":{"calls":[],"history":[],"text":"done","usage":{"input_tokens":100,"cached_tokens":None}}}
+            def rewrite(*args,**kwargs):
+                workspace.write_file("context/summary.md",b"Immutable summary")
+                workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[2-]\n!contextUsage\n")
+                return {"ok":"![image](/shared/attachment/sample.png)"}
+            with patch.object(dialogue_tools,"service",side_effect=inference), patch.object(dialogue_tools,"call_tool",side_effect=rewrite), patch.object(dialogue_tools,"rpc",return_value={"ok":1}):
+                answer=dialogue_tools.dialogue_turn(lambda:conversation.inputs(cid,route,"prompt",{}),route,{},None,str(cid),
+                                                      on_event=lambda event:conversation.append(cid,event),on_usage=lambda usage:conversation.usage(cid,usage))
+            self.assertEqual(answer["ok"]["text"],"done")
+            self.assertIn("input_image",json.dumps(observed[0]))
+            self.assertIn("Immutable summary",json.dumps(observed[1]))
+            self.assertNotIn("Inspect",json.dumps(observed[1]))
+            self.assertIn("input_image",json.dumps(observed[1]))
+            self.assertIn("24000",json.dumps(observed[1]))
+            self.assertEqual(conversation.preferences(cid)["usage"],{"input_tokens":100,"cached_tokens":None})
+            workspace.write_file(conversation.context_path(cid),b"@/data/secret")
+            with self.assertRaisesRegex(ValueError,"invalid_context_definition"):
+                conversation.inputs(cid,route,"prompt",{})
+
+    def test_upload_binary_and_report_failure(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):
+            req={"op":"workspace_put","path":"attachment/data.bin","data":"AGFiYw=="}
+            self.assertEqual(workspace.operation(req),{"ok":True})
+            self.assertEqual(workspace.operation({"op":"workspace_get","path":req["path"]})["ok"]["data"],req["data"])
+            Path(path,"alias").symlink_to("/tmp")
+            denied=workspace.operation({**req,"path":"alias/data.bin"})
+            self.assertEqual(denied["error"],"workspace_operation_failed")
+            self.assertTrue(denied["detail"])
 
     def test_workspace_exports_and_snapshots_sources(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace, "ROOT", path):
@@ -50,7 +99,7 @@ class DialogueWorkflowTest(unittest.TestCase):
         received = []
         lines = [b'data: {"type":"response.output_text.delta","delta":"one"}\n',
                  b'data: {"type":"response.output_text.delta","delta":" two"}\n',
-                 b'data: {"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"one two"}]}]}}\n']
+                 b'data: {"type":"response.completed","response":{"usage":{"input_tokens":32000,"input_tokens_details":{"cached_tokens":24000}},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"one two"}]}]}}\n']
         def http(method, url, data, headers, **options):
             request.update(json.loads(data))
             for line in lines: options["on_line"](line)
@@ -61,6 +110,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                                      effort="high",on_text=received.append)
         self.assertEqual(received,["one"," two"])
         self.assertEqual(result["text"],"one two")
+        self.assertEqual(result["usage"],{"input_tokens":32000,"cached_tokens":24000})
         self.assertEqual(request["reasoning"],{"effort":"high"})
         with patch.object(providers,"public_http",return_value=(200,"text/html",b"<html>overloaded</html>")):
             with self.assertRaisesRegex(providers.InferenceError,"invalid_provider_response"):

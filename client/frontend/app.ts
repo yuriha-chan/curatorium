@@ -1,8 +1,13 @@
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js";
+import {renderVisuals, refreshWidgets, previewFile} from "./visuals";
 
 const markdown = new MarkdownIt({html:false, linkify:true, breaks:true, highlight:(code, language) =>
   language && hljs.getLanguage(language) ? hljs.highlight(code, {language, ignoreIllegals:true}).value : ""});
+markdown.renderer.rules.image = (tokens, idx) => {
+  const token = tokens[idx], src = String(token.attrGet("src") ?? ""), alt = markdown.utils.escapeHtml(token.content);
+  return src.startsWith("/shared/") ? '<span class="inline-image" data-shared-image="' + markdown.utils.escapeHtml(src) + '">' + alt + '</span>' : alt;
+};
 type Reply = Record<string, any>;
 type ExecutionEvent = {id: number; at: number; actor: string; kind: string; title: string|null; state: string; parent: number|null; related: string|null};
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -93,7 +98,7 @@ const errorLabels: Record<string, string> = {
 };
 function explain(err: unknown) {
   const s = err instanceof Error ? err.message : String(err);
-  return errorLabels[s] ?? s;
+  return (errorLabels[s] ?? s) + (err instanceof Error && typeof (err as any).detail === "string" ? "：" + (err as any).detail : "");
 }
 function providerError(result: Reply|string) {
   const code = typeof result === "string" ? result : result.error;
@@ -104,12 +109,14 @@ function providerError(result: Reply|string) {
 }
 async function request(path: string, body?: Reply) {
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  const result = await r.json();
+  const raw = await r.text();
+  let result:Reply;
+  try { result = JSON.parse(raw); } catch {throw new Error("HTTP " + r.status + "：" + raw);}
   if (!r.ok || result.error) {
     const code = result.error ?? "request_failed";
     if (Number.isInteger(result.status)) throw new Error(providerError(result));
     if (typeof code === "object") throw Object.assign(new Error(JSON.stringify(code)),{detail:code});
-    throw new Error(code);
+    throw Object.assign(new Error(code), {detail:result.detail});
   }
   return result.ok;
 }
@@ -165,6 +172,9 @@ let eventsBefore: number|null = null;
 let activeRequest: string|null = null;
 let chatAbort: AbortController|null = null;
 let historyGeneration = 0;
+let conversationId:number|null = null;
+let settingsQueue:Promise<unknown> = Promise.resolve();
+let settingsGeneration=0;
 let chatCatalogGeneration = 0, providerCatalogGeneration = 0;
 const titles: Record<string, string> = {dialogue: "対話", activity: "実行イベント", admin: "構成管理", workspace:"共有ファイル", providers: "LLM接続"};
 let pendingCallback = "";
@@ -236,7 +246,7 @@ async function refreshSession() {
     el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren();
     el("containers").replaceChildren(); el("configuration").replaceChildren(); el("proposals-list").replaceChildren();
     auditGeneration++; el("audit-log").replaceChildren(); el("audit-log").hidden = true; el<HTMLTextAreaElement>("proposal-json").value = "";
-    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; eventsBefore = null; el("older-events").hidden = true; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
+    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; eventsBefore = null; el("older-events").hidden = true; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("workspace-preview").replaceChildren(); el("workspace-preview").hidden=true; el("conversation-select").replaceChildren(); conversationId=null; el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
   }
 }
 const labels: Record<string,string> = {change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", task_rolled_back:"タスク構成を復元", activity:"タスクの進行", change_applied:"構成変更を直接適用"};
@@ -289,10 +299,9 @@ async function refreshEvents() {
   s.onopen = () => {el("stream-status").textContent = "リアルタイム更新中";};
   s.onmessage = ev => {
     const item: ExecutionEvent = JSON.parse(ev.data);
-    if (!events.some(e => e.id === item.id)) {events.push(item); renderEvents();}
+    if (!events.some(e => e.id === item.id)) {events.push(item); renderEvents();if(item.state==="done"||item.state==="error")refreshWidgets(el("messages"),readShared);}
     if (activeRequest && !chatAbort && item.actor === "dialogue") {
-      if (["start","progress"].includes(item.state) && item.title) el("chat-activity").textContent = item.title;
-      if (["done","error"].includes(item.state)) void refreshHistory().catch(() => {});
+      if (["start","progress","done","error"].includes(item.state)) void refreshHistory().catch(() => {});
     }
   };
   s.addEventListener("denied", e => {
@@ -330,19 +339,31 @@ function fitViewport() {
 window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("resize", fitViewport);
 fitViewport();
-function renderMarkdown(target: HTMLElement, content: string) {
+async function readShared(path:string) {
+  const data = await request("/api/chat",{op:"workspace_get",path:path.slice(8)});
+  return Uint8Array.from(atob(data.data), c=>c.charCodeAt(0));
+}
+function renderMarkdown(target: HTMLElement, content: string, rich=true) {
   target.innerHTML = markdown.render(content);
   for (const link of target.querySelectorAll<HTMLAnchorElement>("a")) {
     link.rel = "noopener noreferrer"; link.target = "_blank";
+    const path = link.getAttribute("href") ?? "";
+    if(path.startsWith("/shared/")) {
+      link.addEventListener("click",async e=>{e.preventDefault();try{await switchView("workspace");await showPreview(path.slice(8));}catch(err){notice(explain(err),true);}});
+    }
   }
+  if(rich) renderVisuals(target,readShared);
 }
-function pushMessage(role: "user"|"assistant"|"error", content: string, proposals: string[] = []) {
+function pushMessage(role: "user"|"assistant"|"error", content: string, proposals: string[] = [], id?:number) {
   el("messages").querySelector(".empty-chat")?.remove();
   const row = node("div", "", "message " + role);
   const bubble = node("div", "", "bubble");
-  if (role === "assistant") renderMarkdown(bubble, content);
-  else bubble.textContent = role === "error" ? explain(content) : content;
-  row.append(node("span", role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー", "message-role"), bubble);
+  if (role === "assistant" || role === "user") renderMarkdown(bubble,content);
+  else bubble.textContent = explain(content);
+  const header=node("div","","message-heading");
+  header.append(node("span", (role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー") + (id ? " · "+id : ""), "message-role"));
+  if(role!=="error") header.append(button("コピー",async()=>{await navigator.clipboard.writeText(content);},"quiet"));
+  row.append(header,bubble);
   for (const id of proposals) {
     row.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
   }
@@ -351,25 +372,62 @@ function pushMessage(role: "user"|"assistant"|"error", content: string, proposal
 }
 function setChatBusy(busy: boolean) {
   el("stop-chat").hidden = !busy;
-  el<HTMLButtonElement>("send-chat").disabled = busy;
-  el<HTMLButtonElement>("clear-history").disabled = busy;
+  for(const id of ["send-chat","clear-history"]) el<HTMLButtonElement>(id).disabled=busy;
+  for(const id of ["conversation-select","conversation-create"]) el<HTMLButtonElement>(id).disabled=busy && chatAbort!==null;
   el("chat-activity").hidden = !busy;
-  if (busy) el("chat-activity").textContent = "応答を作成中";
+  if (busy) el("chat-activity").textContent = "思考中";
+}
+function setUsage(usage:Reply|null) {
+  const fmt=(v:number)=>v>=1000 ? Number((v/1000).toFixed(1))+"K":String(v);
+  el("context-usage").textContent = usage && Number.isInteger(usage.input_tokens) ?
+    "（"+fmt(usage.input_tokens)+(Number.isInteger(usage.cached_tokens)?" / キャッシュ済み "+fmt(usage.cached_tokens):" / キャッシュ済み 不明")+"）":"";
+}
+function setModel(selection:Reply|null) {
+  const select=el<HTMLSelectElement>("chat-model"), selected=selection?JSON.stringify({provider:selection.provider,model:selection.model}):"";
+  if(selected && !Array.from(select.options).some(o=>o.value===selected)) select.append(new Option(selection!.model,selected));
+  select.value=selected;
+}
+async function refreshConversations() {
+  const rows=await request("/api/chat",{op:"conversations"});
+  const select=el<HTMLSelectElement>("conversation-select");
+  if(!rows.some((r:Reply)=>r.id===conversationId)) {
+    const stored=Number(localStorage.getItem("curatorium-conversation"));
+    conversationId=rows.some((r:Reply)=>r.id===stored)?stored:rows[0].id;
+  }
+  select.replaceChildren(...rows.map((r:Reply)=>new Option(r.id+" · "+(r.title||"新規会話"),String(r.id))));
+  select.value=String(conversationId);
+  localStorage.setItem("curatorium-conversation",String(conversationId));
 }
 async function refreshHistory() {
   const generation = ++historyGeneration;
-  const history = await request("/api/chat", {op:"history"});
-  if (!authenticated || generation !== historyGeneration || chatAbort) return;
+  await settingsQueue.catch(()=>{});
+  await refreshConversations();
+  const cid=conversationId, preferenceGeneration=settingsGeneration;
+  const history = await request("/api/chat", {op:"history",conversation:cid});
+  if (!authenticated || generation !== historyGeneration || chatAbort || cid!==conversationId) return;
   activeRequest = history.active ?? null;
   setChatBusy(!!activeRequest);
+  if(activeRequest&&history.activity)el("chat-activity").textContent=history.activity;
+  if(preferenceGeneration===settingsGeneration) {setModel(history.selection);el<HTMLSelectElement>("chat-effort").value=history.effort??"";}
+  setUsage(history.usage);
   el("messages").replaceChildren();
   for (const message of history.messages ?? []) {
-    pushMessage(message.role, message.content, message.proposal_ids ?? (message.proposal_id ? [message.proposal_id] : []));
+    pushMessage(message.role, message.content+(message.detail?"："+message.detail:""), message.proposal_ids ?? [],message.id);
   }
   if (!el("messages").children.length) {
     const empty = node("div", "", "empty-chat"); empty.append(node("p", "メッセージを入力して対話を開始する。")); el("messages").append(empty);
   }
 }
+action("conversation-create",async()=>{conversationId=await request("/api/chat",{op:"conversation_create"});await refreshHistory();});
+el<HTMLSelectElement>("conversation-select").addEventListener("change",()=>{conversationId=Number(value("conversation-select"));void refreshHistory().catch(err=>notice(explain(err),true));});
+async function saveConversationSettings() {
+  if(conversationId===null)return;
+  settingsGeneration++;
+  const payload={op:"conversation_settings",conversation:conversationId,selection:value("chat-model")?JSON.parse(value("chat-model")):null,effort:value("chat-effort")||null};
+  settingsQueue=settingsQueue.catch(()=>{}).then(()=>request("/api/chat",payload));
+  await settingsQueue;
+}
+for(const id of ["chat-model","chat-effort"]) el(id).addEventListener("change",()=>{void saveConversationSettings().catch(err=>notice(explain(err),true));});
 function pretty(data: unknown) { return JSON.stringify(data, null, 2); }
 function localTime(value: number) { return new Date(value * 1000).toLocaleString(); }
 function button(label: string, fn: () => Promise<void>, cls = "secondary") {
@@ -449,7 +507,7 @@ const selectorLabel = (s: Reply) => s.instance ? address(s.type,s.instance) : s.
 function manifestView(m: Reply) {
   const div = node("div", "", "config-section");
   div.append(facts([["名前", m.name], ["種類", kindLabel(m.kind)], ["ランタイム", m.runtime],
-    ["外部IPネットワーク", onOff(m.network)], ["共有領域（RPC）", onOff(m.shared)], ["共同作業領域 /shared", onOff(m.workspace ?? false)],
+    ["外部IPネットワーク", onOff(m.network)], ["共有領域（RPC）", onOff(m.shared)], ["共同作業領域 /shared", Object.entries(m.workspace ?? {}).map(([instance,mounts])=>instance+": "+Object.entries(mounts as Reply).map(([path,mode])=>"/shared"+(path?"/"+path:"")+" ("+mode+")").join(", ")).join("; ")||"なし"],
     ["エンドポイント", endpointNames[m.endpoint ?? ""] ?? m.endpoint],
     ["接続イベントの記録", onOff(m.trace_connections ?? true)], ["インスタンス化", onOff(m.instantiable ?? false)]]),
     node("h4", "起動コマンド（引数順）"), textList(m.command, "なし", true),
@@ -589,7 +647,7 @@ function definitionEditor(status: Reply, definition?: Reply) {
   const manifest: Reply = definition?.manifest ?? {name:"", kind:"task", runtime:"", command:[], files:{}, security:"", network:false, shared:false, endpoint:null};
   const name = textInput(manifest.name); name.readOnly = !!definition; name.pattern = "[a-z][a-z0-9\\-]*";
   const kind = selectInput(["task","service"], manifest.kind, kindLabel);
-  const image = selectInput(status.runtimes ?? [], manifest.runtime ?? (status.runtimes ?? [])[0] ?? "");
+  const image = selectInput(status.runtimes ?? [], manifest.runtime || (status.runtimes ?? [])[0] || "");
 
   const args = node("div", "", "config-section");
   function addArgument(v = "") {
@@ -615,7 +673,16 @@ function definitionEditor(status: Reply, definition?: Reply) {
   const protocol = area(manifest.protocol ?? "");
   const network = check("外部IPネットワーク", manifest.network);
   const shared = check("共有領域（RPC）", manifest.shared);
-  const workspaceMount = check("共同作業領域 /shared", manifest.workspace ?? false);
+  const workspaceMount = node("div","","form");
+  const mountRows:{row:HTMLElement,instance:HTMLInputElement,path:HTMLInputElement,mode:HTMLSelectElement}[]=[];
+  function mountRow(instance="default",subpath="",access="rw") {
+    const row=node("div","","config-fields"), i=node("input"), p=node("input"), mode=node("select");
+    i.value=instance;p.value=subpath;p.placeholder="空欄は共有領域ルート";mode.append(new Option("読書き","rw"),new Option("読取のみ","ro"));mode.value=access;
+    row.append(field("論理インスタンス",i),field("共有サブディレクトリ",p),field("アクセス",mode),button("削除",async()=>row.remove(),"quiet"));
+    mountRows.push({row,instance:i,path:p,mode});workspaceMount.append(row);
+  }
+  workspaceMount.append(node("h4","共同作業領域 /shared"),button("マウントを追加",async()=>mountRow()));
+  for(const [instance,mounts] of Object.entries(manifest.workspace??{})) for(const [path,mode] of Object.entries(mounts as Reply)) mountRow(instance,path,mode);
   const trace = check("接続イベントを記録", manifest.trace_connections ?? true);
   const endpoint = selectInput(Object.keys(endpointNames), manifest.endpoint ?? "", v => endpointNames[v]); endpoint.required = false;
   const upload = node("input"); upload.type = "file"; upload.multiple = true;
@@ -670,8 +737,6 @@ function definitionEditor(status: Reply, definition?: Reply) {
     if (root) kind.value = "task";
     network.input.disabled = kind.value === "task";
     if (network.input.disabled) network.input.checked = false;
-    workspaceMount.label.hidden = !["shell","dialogue"].includes(name.value);
-    if (workspaceMount.label.hidden) workspaceMount.input.checked = false;
     shared.input.disabled = root;
     if (root) shared.input.checked = false;
     protocolField.hidden = kind.value !== "service";
@@ -689,9 +754,9 @@ function definitionEditor(status: Reply, definition?: Reply) {
   updateKind();
   const grid = node("div", "", "config-fields");
   grid.append(field("名前", name), field("種類", kind), field("ランタイム", image), field("エンドポイント", endpoint));
-  const switches = node("div", "", "config-checks"); switches.append(network.label, shared.label, workspaceMount.label, trace.label,instantiable.label,build.label);
+  const switches = node("div", "", "config-checks"); switches.append(network.label, shared.label, trace.label,instantiable.label,build.label);
   editor(definition ? manifest.name + " の定義を編集" : "コンテナを追加", [
-    grid, switches, buildSection, node("h4", "起動コマンド"), node("p", "実行ファイルと各引数を順に入力する。"),
+    grid, switches, workspaceMount, buildSection, node("h4", "起動コマンド"), node("p", "実行ファイルと各引数を順に入力する。"),
     args, button("引数を追加", async () => addArgument()), node("h4", "ソースファイル"),
     field("テキストファイルを選択して追加・置換（コンテナ名.md はセキュリティ文書）", upload),
     files, button("ファイルを手入力で追加", async () => { const entry = addFile(); fileEntries.push(entry); entry.detail.open = true; entry.fileName.focus(); }),
@@ -715,7 +780,12 @@ function definitionEditor(status: Reply, definition?: Reply) {
       next.build={containerfile:containerfile.value,context:Object.fromEntries(entries.map(e=>[e.name.value,e.value.value])),network:buildNetwork.input.checked};
     } else delete next.build;
     if (manifest.trace_connections !== undefined || !trace.input.checked) next.trace_connections = trace.input.checked;
-    if (manifest.workspace !== undefined || workspaceMount.input.checked) next.workspace = workspaceMount.input.checked;
+    const mounts:Record<string,Record<string,string>>=Object.create(null);
+    for(const row of mountRows.filter(r=>r.row.isConnected)){
+      const i=row.instance.value,p=row.path.value;if(!i)throw new Error("論理インスタンスを指定する。");
+      mounts[i]??=Object.create(null);if(Object.hasOwn(mounts[i],p))throw new Error("共有パスが重複している。");mounts[i][p]=row.mode.value;
+    }
+    if(Object.keys(mounts).length||manifest.workspace!==undefined)next.workspace=mounts;else delete next.workspace;
     if (kind.value === "service" && protocol.value.trim()) next.protocol = protocol.value;
     else delete next.protocol;
     if (definition && !definition.draft) {
@@ -1115,7 +1185,7 @@ async function loadChatModels() {
   for (const m of data.models) {
     select.append(new Option((providerNames[m.provider] ?? m.provider) + " / " + m.name, JSON.stringify({provider:m.provider, model:m.model})));
   }
-  if (Array.from(select.options).some(o => o.value === previous)) select.value = previous;
+  if (previous) setModel(JSON.parse(previous));
   const failed = Object.entries(data.errors ?? {});
   if (failed.length && view === "dialogue") {
     notice(failed.map(([p, error]) => (providerNames[p] ?? p) + ": " + providerError(error as Reply|string)).join(" / "), true);
@@ -1124,7 +1194,9 @@ async function loadChatModels() {
 action("load-chat-models", loadChatModels);
 el("chat-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (activeRequest) return;
+  if (activeRequest || conversationId===null) return;
+  await settingsQueue.catch(()=>{});
+  if (activeRequest || conversationId===null) return;
   const input = el<HTMLTextAreaElement>("chat-input"), content = input.value.trim();
   if (!content) return;
   const selected = value("chat-model"), selection = selected ? JSON.parse(selected) : null;
@@ -1138,7 +1210,7 @@ el("chat-form").addEventListener("submit", async event => {
   let text = "", terminal = false;
   try {
     const response = await fetch("/api/chat", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({text:content, selection, effort:value("chat-effort") || null, request_id:activeRequest, stream:true}), signal:own.signal});
+      body:JSON.stringify({conversation:conversationId,text:content, selection, effort:value("chat-effort") || null, request_id:activeRequest, stream:true}), signal:own.signal});
     if (!response.ok || !response.body) throw new Error("request_failed");
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let buffer = "";
@@ -1152,16 +1224,17 @@ el("chat-form").addEventListener("submit", async event => {
         const item = JSON.parse(line);
         if (!authenticated || chatAbort !== own) return;
         if (item.event === "activity") el("chat-activity").textContent = item.title;
+        if (item.event === "usage") setUsage(item.usage);
         if (item.event === "text" || item.event === "delta") {
           text = item.event === "text" ? item.text : text + item.text;
           bubble.parentElement!.hidden = !text;
-          renderMarkdown(bubble,text); scrollMessages();
+          renderMarkdown(bubble,text,false); scrollMessages();
         }
         if (item.event === "result") {
           terminal = true;
-          if (item.response.error) throw new Error(item.response.error);
+          if (item.response.error) throw Object.assign(new Error(item.response.error),{detail:item.response.detail});
           const answer = item.response.ok;
-          text = answer.text;
+          text = answer.text;setUsage(answer.usage);
           bubble.parentElement!.hidden = false; renderMarkdown(bubble,text);
           if (!selection && answer.model) el<HTMLSelectElement>("chat-model").options[0].text = "既定: " + answer.model.model;
           for (const id of answer.proposal_ids ?? []) bubble.parentElement!.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
@@ -1184,15 +1257,22 @@ el("chat-form").addEventListener("submit", async event => {
 });
 action("stop-chat", async () => {
   if (!activeRequest) return;
-  try {await request("/api/chat", {op:"cancel", request_id:activeRequest}); el("chat-activity").textContent = "中断中";}
+  try {await request("/api/chat", {op:"cancel", conversation:conversationId, request_id:activeRequest}); }
   catch (err) {if (chatAbort) chatAbort.abort(); else throw err;}
   if (!chatAbort) {activeRequest = null; setChatBusy(false); await refreshHistory();}
 });
 action("clear-history", async () => {
   if (!confirm("対話履歴を消去するか。")) return;
-  await request("/api/chat", {op:"clear_history"}); await refreshHistory();
+  await request("/api/chat", {op:"clear_history",conversation:conversationId}); await refreshHistory();
 });
 let workspacePath = "";
+async function showPreview(path:string) {
+  const target=el("workspace-preview");target.hidden=false;
+  const panel=node("div","","preview-panel"), body=node("div");
+  panel.append(node("strong","/shared/"+path),button("閉じる",async()=>{target.hidden=true;target.replaceChildren();},"quiet"),body);
+  target.replaceChildren(panel);body.textContent="読み込み中";
+  try {previewFile(body,await readShared("/shared/"+path),path);}catch(err){body.textContent=explain(err);}
+}
 async function refreshWorkspace() {
   const rows = await request("/api/chat", {op:"workspace_list", path:workspacePath});
   const list = el("workspace-files"); list.replaceChildren();
@@ -1202,14 +1282,13 @@ async function refreshWorkspace() {
     const path = workspacePath ? workspacePath + "/" + entry.name : entry.name;
     const row = node("div", "", "container-row");
     row.append(node("span", entry.name + (entry.directory ? "/" : " · " + entry.size.toLocaleString() + " B")));
-    row.append(entry.directory ? button("開く", async () => {workspacePath = path; await refreshWorkspace();}) :
-      button("ダウンロード", async () => {
-        const data = await request("/api/chat", {op:"workspace_get", path});
-        const bytes = Uint8Array.from(atob(data.data), c => c.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], {type:"application/octet-stream"}));
-        const link = node("a"); link.href = url; link.download = data.name; document.body.append(link); link.click(); link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-      }));
+    if(entry.directory) row.append(button("開く",async()=>{workspacePath=path;await refreshWorkspace();}));
+    else row.append(button("表示",async()=>showPreview(path)),button("ダウンロード",async()=>{
+      const bytes=await readShared("/shared/"+path);
+      const url=URL.createObjectURL(new Blob([bytes], {type:"application/octet-stream"}));
+      const link=node("a");link.href=url;link.download=entry.name;document.body.append(link);link.click();link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),0);
+    }));
     list.append(row);
   }
   if (!rows.length) list.append(node("p", "ファイルはない。"));
@@ -1219,21 +1298,38 @@ el("workspace-up").addEventListener("click", () => {
   workspacePath = workspacePath.split("/").slice(0,-1).join("/");
   void refreshWorkspace().catch(err => notice(explain(err),true));
 });
-el<HTMLInputElement>("workspace-upload").addEventListener("change", async event => {
-  const input = event.target as HTMLInputElement, files = Array.from(input.files ?? []), path = workspacePath;
-  input.disabled = true;
-  try {
-    for (const file of files) {
-      const data = await new Promise<string>((resolve,reject) => {
-        const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",",2)[1]);
-        reader.onerror = reject; reader.readAsDataURL(file);
-      });
-      await request("/api/chat", {op:"workspace_put", path:path ? path + "/" + file.name : file.name, data});
+function uploadControl(inputId:string,buttonId:string,statusId:string,location:()=>string,attachment=false) {
+  const input=el<HTMLInputElement>(inputId), submit=el<HTMLButtonElement>(buttonId), status=el(statusId);
+  input.addEventListener("change",()=>{
+    const files=Array.from(input.files??[]);submit.disabled=!files.length;
+    status.replaceChildren(...files.map(f=>node("div",f.name+" · "+f.size.toLocaleString()+" B")));
+  });
+  submit.addEventListener("click",async()=>{
+    const files=Array.from(input.files??[]), path=location();input.disabled=true;submit.disabled=true;status.replaceChildren();
+    for(const file of files) {
+      const item=node("div",file.name+"：転送中");status.append(item);
+      try {
+        const data=await new Promise<string>((resolve,reject)=>{
+          const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",",2)[1]);reader.onerror=()=>reject(reader.error??new Error("ファイルを読み込めない。"));reader.readAsDataURL(file);
+        });
+        const name=attachment?crypto.randomUUID()+"-"+encodeURIComponent(file.name).replace(/[()]/g,c=>c==="("?"%28":"%29"):file.name;
+        const full=path?path+"/"+name:name;
+        await request("/api/chat",{op:"workspace_put",path:full,data});
+        item.textContent=file.name+"：アップロード完了";
+        if(attachment){
+          const compose=el<HTMLTextAreaElement>("chat-input");
+          const ref="/shared/"+full;
+          compose.value+=(compose.value?"\n":"")+(/\.(png|jpe?g|gif|webp)$/i.test(file.name)?"!["+file.name.replace(/[\[\]]/g,"")+"]("+ref+")":ref);
+        }
+      }catch(err){item.textContent=file.name+"：失敗 — "+explain(err);item.classList.add("error");}
     }
-    await refreshWorkspace();
-  } catch (err) {notice(explain(err),true);}
-  finally {input.value = ""; input.disabled = false;}
-});
+    input.disabled=false;input.value="";submit.disabled=true;
+    if(!attachment) await refreshWorkspace().catch(err=>status.append(node("p",explain(err))));
+    refreshWidgets(el("messages"),readShared);
+  });
+}
+uploadControl("workspace-upload","workspace-upload-submit","upload-status",()=>workspacePath);
+uploadControl("chat-attachment","chat-attachment-submit","attachment-status",()=>"attachment",true);
 action("refresh-admin", refreshAdmin);
 action("define-container", async () => definitionEditor(draftStatus(await admin("status"))));
 action("close-admin-detail", async () => { el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren(); });

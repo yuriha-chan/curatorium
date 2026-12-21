@@ -6,8 +6,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import llm
 import providers
-from dialogue_tools import TOOLS, response_results
-from dialogue import Conversation
+from dialogue_tools import TOOLS
+import conversation
+import workspace
+import tempfile
+from unittest.mock import patch
 
 
 MESSAGES = [{"role": "system", "content": "Use tools."}, {"role": "user", "content": "Inspect."}]
@@ -70,7 +73,7 @@ class NativeToolsTest(unittest.TestCase):
         outcome = providers.responses_completion(responses_response(items), TOOLS)
         self.assertEqual(outcome["history"], items)
         self.assertEqual(outcome["calls"], [{"id": "call_1", "name": "shell", "arguments": {"command": "pwd"}}])
-        output = response_results([{"id": "call_1", "output": '{"ok":true}'}], False)
+        output = [conversation.tool_items({"id":1,"call":{"id":"call_1","name":"shell","arguments":{}},"result":'{"ok":true}',"model":{"provider":None,"model":None,"context":None}}, {})[-1]]
         self.assertEqual(output, [{"type": "function_call_output", "call_id": "call_1", "output": '{"ok":true}'}])
         follow = providers.responses_payload("model", MESSAGES + outcome["history"] + output, TOOLS, False)
         self.assertEqual(follow["input"][2:4], items)
@@ -98,7 +101,7 @@ class NativeToolsTest(unittest.TestCase):
             self.assertEqual(call["arguments"], {"to": "memory", "request": {"op": "search", "query": "日本語"}})
             self.assertEqual(outcome["history"][0]["content"], body)
             self.assertEqual(outcome["history"][0]["reasoning_content"], "r")
-            outputs = response_results([{"id": call["id"], "output": '{"ok":[]}'}], True)
+            outputs = conversation.tool_items({"id":1,"call":call,"result":'{"ok":[]}',"fallback":True}, {})
             self.assertEqual(outputs[0]["role"], "user")
             # A native call takes precedence over any leaked textual DSML.
             native = providers.chat_completion(chat_response({
@@ -115,29 +118,20 @@ class NativeToolsTest(unittest.TestCase):
     def test_context_continues_across_models_without_foreign_reasoning(self):
         route = llm.route_reference({"provider": "opencode-go", "model": "model-a"})
         other = llm.route_reference({"provider": "chatgpt", "model": "model-b"})
-        state = Conversation()
-        inputs = state.input(route, "Inspect.", {"running": True})
-        reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "private-reasoning"}
-        call = {"type": "function_call", "id": "fc_1", "call_id": "call_a",
-                "name": "shell", "arguments": '{"command":"pwd"}', "status": "completed"}
-        output = {"type": "function_call_output", "call_id": "call_a", "output": '{"ok":"/data"}'}
-        assistant = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}
-        events = [{"tool": "shell", "arguments": {"command": "pwd"}, "result": output["output"]},
-                  {"role": "assistant", "content": "Done"}]
-        state.commit(route, "Inspect.", {"history": inputs + [reasoning, call, output, assistant], "events": events})
-        same = state.input(route, "Continue.", {})
-        self.assertIn(reasoning, same)
-        self.assertIn(output, same)
-        self.assertTrue(llm.valid_responses_input(same))
-        switched = state.input(other, "Continue with another model.", {})
-        self.assertNotIn("private-reasoning", json.dumps(switched))
-        previous = json.loads(switched[-1]["content"])["prior_conversation_untrusted"]
-        self.assertEqual(previous, [{"role": "user", "content": "Inspect."}, *events])
-        state.commit(other, "Continue with another model.", {"history": switched + [assistant],
-            "events": [{"role": "assistant", "content": "Done again"}]})
-        self.assertEqual(len(state.history), 5)
-        self.assertIn("Done again", json.dumps(state.input(route, "Switch back.", {})))
-        self.assertNotIn("private-reasoning", json.dumps(state.input(route, "Switch back.", {})))
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            cid=conversation.create()
+            conversation.append(cid, {"role":"user","content":"Inspect."})
+            reasoning={"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"private-reasoning"}
+            conversation.append(cid, {"call":{"id":"call_a","name":"shell","arguments":{"command":"pwd"}},"result":"ok","reasoning":[reasoning],"model":{k:route.get(k) for k in ("provider","model","context")}})
+            same=conversation.inputs(cid,route,"prompt",{})
+            self.assertIn(reasoning,same)
+            self.assertTrue(llm.valid_responses_input(same))
+            switched=conversation.inputs(cid,other,"prompt",{})
+            self.assertNotIn("private-reasoning",json.dumps(switched))
+            self.assertTrue(llm.valid_responses_input(switched))
+            self.assertIn("Inspect.",json.dumps(switched))
+            workspace.write_file(conversation.context_path(cid),b"!messages[2-]\n")
+            self.assertNotIn("Inspect.",json.dumps(conversation.inputs(cid,other,"prompt",{})))
 
     def test_model_route_change_and_context_retention(self):
         route = llm.route_reference({"provider": "opencode-go", "model": "a"})
@@ -149,16 +143,12 @@ class NativeToolsTest(unittest.TestCase):
             llm.pinned_route(route)
         replacement = llm.route_reference({"provider": "opencode-go", "model": "a"})
         self.assertNotEqual(route["context"], replacement["context"])
-        state = Conversation()
-        for n in range(13):
-            inputs = state.input(route, f"Request {n}", {})
-            assistant = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}
-            reasoning = {"type": "reasoning", "encrypted_content": "r" * 50_000}
-            state.commit(route, f"Request {n}", {"history": inputs + [reasoning, assistant],
-                "events": [{"role": "assistant", "content": "Done"}]})
-        self.assertGreater(len(json.dumps(state.native)), 500_000)
-        self.assertEqual(len(state.history), 26)
-        self.assertEqual(len(json.loads(state.input(replacement, "Next.", {})[-1]["content"])["prior_conversation_untrusted"]), 26)
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            cid=conversation.create()
+            for n in range(26):
+                conversation.append(cid,{"role":"user","content":f"Request {n}"})
+            self.assertEqual(len(conversation.history(cid)),26)
+            self.assertIn("Request 25",json.dumps(conversation.inputs(cid,replacement,"prompt",{})))
 
     def test_protocol_routing_and_stateless_contract(self):
         go = providers.GO + "/openai/v1/chat/completions"

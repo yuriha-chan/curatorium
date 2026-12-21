@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export CURATORIUM_PODMAN_SOCKET="$CURATORIUM_RUN/podman-$$.sock"
+export CURATORIUM_MOUNT_HELPER="$CURATORIUM_RUN/workspace-mount-$$"
+cc -O2 -Wall -Wextra -Werror priv/workspace_mount.c -o "$CURATORIUM_MOUNT_HELPER"
+podman system service --time=0 "unix://$CURATORIUM_PODMAN_SOCKET" &
+podman_pid=$!
+framework=
+bootstrap=
+cleanup() {
+  [ -z "$framework" ] || kill "$framework" 2>/dev/null || true
+  [ -z "$bootstrap" ] || kill "$bootstrap" 2>/dev/null || true
+  [ -z "$framework" ] || wait "$framework" 2>/dev/null || true
+  [ -z "$bootstrap" ] || wait "$bootstrap" 2>/dev/null || true
+  kill "$podman_pid" 2>/dev/null || true
+  wait "$podman_pid" 2>/dev/null || true
+  rm -f "$CURATORIUM_PODMAN_SOCKET" "$CURATORIUM_MOUNT_HELPER"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+while [ ! -S "$CURATORIUM_PODMAN_SOCKET" ]; do
+  kill -0 "$podman_pid" 2>/dev/null || { echo "Curatorium Podman service exited" >&2; exit 1; }
+  sleep 0.1
+done
+# Fail closed if the REST endpoint is in a different mount namespace.
+python3 - "$CURATORIUM_PODMAN_SOCKET" <<'PY'
+import os, socket, struct, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.connect(sys.argv[1])
+    pid, uid, gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if os.stat(f"/proc/{pid}/ns/mnt").st_ino != os.stat("/proc/self/ns/mnt").st_ino:
+        raise SystemExit("Podman REST service must share Curatorium's rootless mount namespace")
+PY
+mix run --no-halt & framework=$!
+python3 bin/bootstrap_status.py & bootstrap=$!
+wait "$framework"

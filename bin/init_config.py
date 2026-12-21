@@ -27,7 +27,7 @@ def main():
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
-        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py"], False, "user"),
+        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py", "conversation.py"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
@@ -41,7 +41,7 @@ def main():
             "name": name, "kind": kind, "runtime": "python", "command": ["python3", "/curatorium/code/" + script],
             "files": {f: (ROOT / "initial" / f).read_text() for f in [script, *files]},
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
-            "network": network, "shared": False, "endpoint": endpoint, **({"workspace": True} if name in ("shell", "dialogue") else {})
+            "network": network, "shared": False, "endpoint": endpoint, **({"workspace": {"default": {"": "rw"}}} if name == "dialogue" else {"workspace": {"context": {"context": "rw"}, "workspace": {"workspace": "rw", "attachment": "ro"}}} if name == "shell" else {})
         })
     for manifest in manifests:
         if manifest["name"] == "shell":
@@ -63,6 +63,8 @@ def main():
         {"action": "privilege", "name": "integrator", "privileges": ["proposal:merge"]},
         {"action": "hooks", "targets": ["integrator"]},
     ])
+    changes.extend([{"action": "instantiate", "type": "shell", "instance": name} for name in ("context", "workspace")])
+    changes.append({"action": "destroy_instance", "name": "shell"})
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     runtime_path = Path(os.environ.get("CURATORIUM_RUNTIMES") or args.output.parent / "runtimes.json")

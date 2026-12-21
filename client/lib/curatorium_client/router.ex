@@ -31,9 +31,16 @@ defmodule CuratoriumClient.Router do
       |> put_resp_header("referrer-policy", "no-referrer")
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("x-frame-options", "DENY")
-      |> put_resp_header("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+      |> put_resp_header("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
       |> fetch_cookies()
     route(conn)
+  end
+
+  defp route(%{method: "GET", request_path: "/widget-worker.js"} = conn) do
+    conn
+    |> put_resp_header("content-security-policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'")
+    |> put_resp_content_type("text/javascript; charset=utf-8")
+    |> send_file(200, Path.join(static_dir(), "widget-worker.js"))
   end
 
   defp route(%{method: "GET", request_path: path} = conn) when path in ["/", "/app.js", "/style.css"] do
@@ -126,9 +133,12 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"op" => op} = payload)
-      when op in ["models", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put"] do
+      when op in ["models", "conversations", "conversation_create", "conversation_settings", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put"] do
     keys = case op do
-      "cancel" -> ["request_id"]
+      "cancel" -> ["request_id", "conversation"]
+      "history" -> ["conversation"]
+      "clear_history" -> ["conversation"]
+      "conversation_settings" -> ["conversation", "selection", "effort"]
       "workspace_list" -> ["path"]
       "workspace_get" -> ["path"]
       "workspace_put" -> ["path", "data"]
@@ -138,7 +148,7 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"stream" => true} = payload) do
-    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream"]) |> Map.put("op", "chat"))
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream", "conversation"]) |> Map.put("op", "chat"))
     conn = conn |> put_resp_content_type("application/x-ndjson") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
     case IPC.stream(:dialogue, request, conn, fn current, frame ->
       chunk(current, Jason.encode!(frame) <> "\n")
@@ -154,7 +164,7 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", payload) do
-    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id"]) |> Map.put("op", "chat"))
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "conversation"]) |> Map.put("op", "chat"))
     json(conn, IPC.request(:dialogue, request))
   end
 

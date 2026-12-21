@@ -44,9 +44,9 @@
       </section>
       <section id="dialogue-view" class="workspace-view" hidden>
         <div class="chat-card panel">
-          <div class="chat-model-row"><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><select id="chat-effort" aria-label="推論effort"><option value="">effort: 既定</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select><button id="load-chat-models" class="quiet" type="button">更新</button><button id="clear-history" class="quiet" type="button">履歴消去</button></div>
+          <div class="chat-model-row"><select id="conversation-select" aria-label="会話"></select><button id="conversation-create" type="button" class="quiet">新規会話</button><span id="context-usage" class="context-usage"></span><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><select id="chat-effort" aria-label="推論effort"><option value="">effort: 既定</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select><button id="load-chat-models" class="quiet" type="button">更新</button><button id="clear-history" class="quiet" type="button">履歴消去</button></div>
           <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><p>メッセージを入力して対話を開始する。</p></div></div>
-          <div id="chat-activity" class="chat-activity" role="status" hidden></div>
+          <div id="attachment-row" class="attachment-row"><label class="attachment-picker">添付<input id="chat-attachment" type="file" multiple></label><button id="chat-attachment-submit" type="button" class="quiet" disabled>アップロード</button><span id="attachment-status" role="status"></span></div><div id="chat-activity" class="chat-activity" role="status" hidden></div>
           <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="stop-chat" class="secondary" type="button" hidden>中断</button><button id="send-chat" class="primary" type="submit">送信</button></form>
         </div>
       </section>
@@ -68,7 +68,7 @@
       <section id="workspace-view" class="workspace-view" hidden>
         <div class="panel"><div class="panel-heading"><h2>共有ファイル</h2><button class="secondary" id="refresh-workspace">更新</button></div>
           <div class="content form"><div class="action-row"><button id="workspace-up" class="secondary">親フォルダー</button><strong id="workspace-path">/shared</strong></div>
-          <label>ファイルをアップロード<input id="workspace-upload" type="file" multiple></label><div id="workspace-files"></div></div>
+          <label>ファイルを選択<input id="workspace-upload" type="file" multiple></label><div id="upload-status" role="status"></div><button id="workspace-upload-submit" class="primary" disabled>アップロード</button><div id="workspace-files"></div><div id="workspace-preview" hidden></div></div>
         </div>
       </section>
       <section id="providers-view" class="workspace-view" hidden>

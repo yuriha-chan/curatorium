@@ -41,6 +41,9 @@ with sync_playwright() as p:
                 frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
+            elif q["op"]=="conversations": result=[{"id":1,"title":"Conversation"}]
+            elif q["op"]=="conversation_create": result=1
+            elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
             elif q["op"]=="clear_history": history["messages"]=[]; result=True
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
@@ -246,13 +249,14 @@ with sync_playwright() as p:
         page.get_by_role('button',name='ダウンロード').click()
     assert download.value.suggested_filename=='sample.txt'
     page.locator('#workspace-upload').set_input_files({"name":"upload.bin","mimeType":"application/octet-stream","buffer":b"\x00abc"})
+    page.locator("#workspace-upload-submit").click()
     expect(page.locator('#workspace-files')).to_contain_text('upload.bin')
     assert files["upload.bin"]==b"\x00abc"
     page.locator('[data-view=dialogue]').click()
     expect(page.locator('#stop-chat')).to_be_visible()
     page.locator('#stop-chat').click()
     expect(page.locator('#stop-chat')).not_to_be_visible()
-    assert posted[-1]=={"op":"cancel","request_id":"another-generation"}
+    assert posted[-1]=={"op":"cancel","conversation":1,"request_id":"another-generation"}
     print('Browser UI verified:' ,len(posted),'writes; desktop and mobile; no raw JSON needed')
     assert not errors,errors
     browser.close()

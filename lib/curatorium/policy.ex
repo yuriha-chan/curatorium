@@ -82,14 +82,37 @@ defmodule Curatorium.Policy do
       is_boolean(Map.get(m, "instantiable", false)) and
       (not Map.get(m, "instantiable", false) or (m["endpoint"] == nil and m["name"] not in ~w(root auth dialogue))) and
       (not Map.has_key?(m, "build") or Curatorium.Build.recipe?(m)) and (m["name"] != "http" or m["build"]["network"] != true) and
-      is_boolean(m["shared"]) and is_boolean(Map.get(m, "workspace", false)) and
-      (not Map.get(m, "workspace", false) or m["name"] in ["shell", "dialogue"]) and m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
+      is_boolean(m["shared"]) and workspace?(Map.get(m, "workspace", %{})) and
+       m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
       (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
       (m["endpoint"] != "user" or (m["name"] == "dialogue" and m["kind"] == "task")) and
       (m["endpoint"] != "auth" or (m["name"] == "auth" and m["kind"] == "service" and not m["shared"] and not m["network"]))
   end
   def manifest?(_), do: false
+
+  def workspace?(workspace) when is_map(workspace) do
+    Enum.all?(workspace, fn {instance, mounts} ->
+      (instance == "*" or name?(instance)) and is_map(mounts) and
+        Enum.all?(mounts, fn {path, mode} -> workspace_path?(path) and mode in ~w(ro rw) end) and
+        not Enum.any?(Map.keys(mounts), fn path ->
+          Enum.any?(Map.keys(mounts), fn other -> path != other and
+            (path == "" or String.starts_with?(other, path <> "/")) end)
+        end)
+    end)
+  end
+  def workspace?(_), do: false
+  defp workspace_path?(""), do: true
+  defp workspace_path?(path) when is_binary(path) do
+    String.valid?(path) and not String.contains?(path, <<0>>) and
+      Enum.all?(String.split(path, "/"), &(&1 not in ["", ".", ".."]))
+  end
+  defp workspace_path?(_), do: false
+
+  def workspace_mounts(d) do
+    rules = Map.get(d["manifest"], "workspace", %{})
+    Map.get(rules, d["instance"], Map.get(rules, "*", %{}))
+  end
 
   def task_snapshot(cfg, name) do
     case cfg["types"][name] do

@@ -9,14 +9,18 @@
 </head>
 <body>
   <div class="page">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="メニュー">
       <nav id="navigation" hidden>
-        <button class="nav-button selected" data-view="dialogue"><span class="nav-icon">◈</span>対話</button>
-        <button class="nav-button" data-view="activity"><span class="nav-icon">≡</span>実行イベント</button>
-        <button class="nav-button" data-view="admin"><span class="nav-icon">▣</span>構成管理</button>
-        <button class="nav-button" data-view="workspace"><span class="nav-icon">▤</span>共有</button>
-        <button class="nav-button" data-view="providers"><span class="nav-icon">↗</span>LLM接続</button>
+        <button class="nav-button selected" data-view="dialogue"><span class="nav-icon" data-icon="message" aria-hidden="true"></span>対話</button>
+        <button class="nav-button" data-view="activity"><span class="nav-icon" data-icon="activity" aria-hidden="true"></span>実行イベント</button>
+        <button class="nav-button" data-view="admin"><span class="nav-icon" data-icon="settings" aria-hidden="true"></span>構成管理</button>
+        <button class="nav-button" data-view="workspace"><span class="nav-icon" data-icon="folder" aria-hidden="true"></span>共有</button>
+        <button class="nav-button" data-view="providers"><span class="nav-icon" data-icon="link" aria-hidden="true"></span>LLM接続</button>
       </nav>
+      <section id="conversations-panel" class="conversations-panel" hidden>
+        <div class="conversation-heading"><span>会話</span><button id="conversation-create" type="button" class="icon-button" data-icon="plus" aria-label="新規会話" title="新規会話"></button></div>
+        <div id="conversation-list" aria-label="会話一覧"></div>
+      </section>
       <details class="account-menu" id="account-menu" hidden>
         <summary aria-label="アカウントメニュー"><span class="account-label">アカウント</span><span class="account-icon" aria-hidden="true">⋯</span></summary>
         <div id="account-actions">
@@ -27,8 +31,9 @@
         </div>
       </details>
     </aside>
+    <button id="sidebar-backdrop" class="sidebar-backdrop" aria-label="メニューを閉じる" hidden></button>
     <main class="main">
-      <header class="topbar"><h1 id="page-title">接続</h1><span class="status-pill" id="session-status">未認証</span></header>
+      <header class="topbar"><button id="menu-toggle" class="icon-button menu-toggle" data-icon="menu" aria-label="メニュー" aria-controls="sidebar" aria-expanded="false" hidden></button><h1 id="page-title">接続</h1><span class="status-pill" id="session-status">未認証</span></header>
       <div id="notice" role="status" aria-live="polite" hidden></div>
       <section id="login-view" class="login-view">
         <div class="login-card">
@@ -44,39 +49,43 @@
       </section>
       <section id="dialogue-view" class="workspace-view" hidden>
         <div class="chat-card panel">
-          <div class="chat-model-row"><select id="conversation-select" aria-label="会話"></select><button id="conversation-create" type="button" class="quiet">新規会話</button><span id="context-usage" class="context-usage"></span><label class="sr-only" for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><select id="chat-effort" aria-label="推論effort"><option value="">effort: 既定</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select><button id="load-chat-models" class="quiet" type="button">更新</button><button id="clear-history" class="quiet" type="button">履歴消去</button></div>
+          <div class="chat-model-row"><span id="selected-model">既定のモデル</span><span id="context-usage" class="context-usage"></span><button id="chat-settings-open" type="button" class="icon-button" data-icon="settings" aria-label="会話設定" title="会話設定"></button></div>
+          <dialog id="chat-settings" aria-labelledby="chat-settings-title"><div class="dialog-heading"><h2 id="chat-settings-title">会話設定</h2><button id="chat-settings-close" type="button" class="icon-button" data-icon="close" aria-label="閉じる"></button></div><div class="form"><label for="chat-model">会話モデル</label><select id="chat-model"><option value="">既定のモデル</option></select><label for="chat-effort">推論 effort</label><select id="chat-effort" aria-label="推論effort"><option value="">effort: 既定</option><option value="none">none</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select><button id="load-chat-models" class="quiet" type="button" data-icon="refresh" aria-label="更新" title="更新"></button><button id="clear-history" class="quiet danger" type="button">履歴消去</button></div></dialog>
           <div id="messages" class="messages" aria-live="polite"><div class="empty-chat"><p>メッセージを入力して対話を開始する。</p></div></div>
-          <div id="attachment-row" class="attachment-row"><label class="attachment-picker">添付<input id="chat-attachment" type="file" multiple></label><button id="chat-attachment-submit" type="button" class="quiet" disabled>アップロード</button><span id="attachment-status" role="status"></span></div><div id="chat-activity" class="chat-activity" role="status" hidden></div>
-          <form id="chat-form" class="composer"><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…" required></textarea><button id="stop-chat" class="secondary" type="button" hidden>中断</button><button id="send-chat" class="primary" type="submit">送信</button></form>
+          <div id="attachment-status" class="attachment-status" aria-live="polite" hidden></div>
+          <div id="chat-activity" class="chat-activity" role="status" hidden></div>
+          <form id="chat-form" class="composer"><input id="chat-attachment" type="file" multiple hidden><button id="chat-attachment-open" type="button" class="icon-button" data-icon="plus" aria-label="ファイルを添付" title="ファイルを添付"></button><label class="sr-only" for="chat-input">メッセージ</label><textarea id="chat-input" rows="2" placeholder="メッセージを入力…"></textarea><button id="stop-chat" class="secondary icon-button" data-icon="stop" type="button" aria-label="中断" title="中断" hidden></button><button id="send-chat" class="primary icon-button" data-icon="send" type="submit" aria-label="送信" title="送信"></button></form>
         </div>
       </section>
-      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events">更新</button></div><div id="full-event-tree" class="event-tree"></div><button id="older-events" class="secondary" hidden>過去のイベントを取得</button></div></section>
+      <section id="activity-view" class="workspace-view" hidden><div class="panel full-events"><div class="panel-heading"><p id="stream-status">接続待機</p><button class="secondary" id="refresh-all-events" data-icon="refresh" aria-label="更新" title="更新"></button></div><div id="full-event-tree" class="event-tree"></div><button id="older-events" class="secondary" hidden>過去のイベントを取得</button></div></section>
       <section id="admin-view" class="workspace-view" hidden>
+        <nav class="section-tabs" aria-label="構成管理の項目"><button type="button" data-admin-tab="containers" class="selected">コンテナ</button><button type="button" data-admin-tab="connections">接続・スケジュール</button><button type="button" data-admin-tab="proposals">提案</button><button type="button" data-admin-tab="audit">監査</button><button type="button" data-admin-tab="advanced">詳細操作</button></nav>
         <div class="admin-grid">
-          <div class="panel wide"><div class="panel-heading"><h2>コンテナ</h2><div class="action-row"><button class="secondary" id="refresh-admin">更新</button><button class="primary" id="define-container">コンテナを追加</button></div></div><div id="containers" class="content"></div></div>
+          <div class="panel wide" data-admin-section="containers"><div class="panel-heading"><h2>コンテナ</h2><div class="action-row"><button class="secondary" id="refresh-admin" data-icon="refresh" aria-label="更新" title="更新"></button><button class="primary" id="define-container">コンテナを追加</button></div></div><div id="containers" class="content"></div></div>
           <div class="panel wide" id="draft-panel" hidden><div class="panel-heading"><h2>変更セット</h2><button class="quiet" id="clear-draft">クリア</button></div>
             <div class="content form"><label>タイトル<input id="draft-title"></label><div id="draft-changes" class="form"></div>
               <div class="action-row"><button id="apply-draft" class="primary">直接適用</button><button id="propose-draft" class="secondary">提案を登録</button></div></div>
           </div>
           <div id="admin-detail-panel" class="panel wide" hidden><div class="panel-heading"><h2 id="admin-detail-title"></h2><button class="quiet" id="close-admin-detail">閉じる</button></div><div id="proposal-detail" class="content form"></div></div>
-          <div class="panel wide"><div class="panel-heading"><h2>接続・メッセージ・スケジューラー</h2></div><div id="configuration" class="content configuration-sections"></div></div>
-          <div class="panel wide"><div class="panel-heading"><h2>構成変更の提案</h2></div><div id="proposals-list" class="content"></div></div>
-          <div class="panel wide"><div class="panel-heading"><h2>監査記録</h2><button id="show-audit" class="secondary">取得</button></div><div id="audit-log" class="content" hidden></div></div>
-          <details class="panel wide advanced-config"><summary>詳細操作（JSONによる提案）</summary><form id="proposal-form" class="content form"><label>変更要求（JSON）<textarea id="proposal-json" rows="7" spellcheck="false" required></textarea></label><button class="primary" type="submit">提案を登録</button></form></details>
+          <div class="panel wide" data-admin-section="connections" hidden><div class="panel-heading"><h2>接続・メッセージ・スケジューラー</h2></div><div id="configuration" class="content configuration-sections"></div></div>
+          <div class="panel wide" data-admin-section="proposals" hidden><div class="panel-heading"><h2>構成変更の提案</h2></div><div id="proposals-list" class="content"></div></div>
+          <div class="panel wide" data-admin-section="audit" hidden><div class="panel-heading"><h2>監査記録</h2><button id="show-audit" class="secondary">取得</button></div><div id="audit-log" class="content" hidden></div></div>
+          <details class="panel wide advanced-config" data-admin-section="advanced" hidden><summary>詳細操作（JSONによる提案）</summary><form id="proposal-form" class="content form"><label>変更要求（JSON）<textarea id="proposal-json" rows="7" spellcheck="false" required></textarea></label><button class="primary" type="submit">提案を登録</button></form></details>
         </div>
       </section>
       <section id="workspace-view" class="workspace-view" hidden>
-        <div class="panel"><div class="panel-heading"><h2>共有ファイル</h2><button class="secondary" id="refresh-workspace">更新</button></div>
+        <div class="panel"><div class="panel-heading"><h2>共有ファイル</h2><button class="secondary" id="refresh-workspace" data-icon="refresh" aria-label="更新" title="更新"></button></div>
           <div class="content form"><div class="action-row"><button id="workspace-up" class="secondary">親フォルダー</button><strong id="workspace-path">/shared</strong></div>
-          <label>ファイルを選択<input id="workspace-upload" type="file" multiple></label><div id="upload-status" role="status"></div><button id="workspace-upload-submit" class="primary" disabled>アップロード</button><div id="workspace-files"></div><div id="workspace-preview" hidden></div></div>
+          <details class="upload-panel"><summary>ファイルをアップロード</summary><div class="form"><label>ファイルを選択<input id="workspace-upload" type="file" multiple></label><div id="upload-status" role="status"></div><div class="action-row"><button id="workspace-upload-submit" class="primary" disabled>アップロード</button><button id="workspace-upload-cancel" class="secondary" type="button" hidden>中止</button></div></div></details><div id="workspace-files"></div><div id="workspace-preview" hidden></div></div>
         </div>
       </section>
       <section id="providers-view" class="workspace-view" hidden>
+        <nav class="section-tabs" aria-label="LLM接続の項目"><button type="button" data-provider-tab="chatgpt">ChatGPT</button><button type="button" data-provider-tab="go">OpenCode Go</button><button type="button" data-provider-tab="compatible">APIトークン</button><button type="button" data-provider-tab="models">利用モデル</button></nav>
         <div class="provider-grid">
-          <div class="panel provider"><div class="panel-heading"><div><h2>ChatGPT / Codex</h2><p>ChatGPTプランのモデルアクセス</p></div><span id="chatgpt-state" class="badge">未接続</span></div>
-            <div class="content form"><p>公式のChatGPT OAuthで認証し、LLMサービスにモデル利用権限を登録する。</p><button id="oauth-start" class="primary" data-oai-siwc-button>Continue with ChatGPT</button><a id="oauth-link" href="#" target="_blank" rel="noopener noreferrer" hidden>認証ページを開く ↗</a><form id="callback-form" class="form"><p>認証後にブラウザが接続できない場合は、アドレス欄のURL全体（code、state、初回はclient_idを含む）をコピーして、ここに貼り付ける。127.0.0.1 はOpenAI指定のコールバックである。</p><label>コールバックURL（手動入力）<input id="callback-url" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…"></label><button class="secondary" type="submit">認証を完了</button></form><button class="quiet danger" data-disconnect="chatgpt">接続を解除</button></div>
+          <div class="panel wide provider" data-provider-section="chatgpt"><div class="panel-heading"><div><h2>ChatGPT / Codex</h2><p>ChatGPTプランのモデルアクセス</p></div><span id="chatgpt-state" class="badge">未接続</span></div>
+            <div class="content form"><p>ChatGPTアカウントでログインし、Curatoriumから契約プランのモデルを利用できるようにする。</p><button id="oauth-start" class="primary" data-oai-siwc-button>Continue with ChatGPT</button><a id="oauth-link" href="#" target="_blank" rel="noopener noreferrer" hidden>認証ページを開く ↗</a><form id="callback-form" class="form"><p>認証後に接続できない場合は、ブラウザのアドレス欄をコピーしてここに貼り付け、認証を完了する。</p><label>認証後のアドレス<input id="callback-url" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="認証後のアドレスを貼り付ける"></label><button class="secondary" type="submit">認証を完了</button></form><button class="quiet danger" data-disconnect="chatgpt">接続を解除</button></div>
           </div>
-          <div class="panel provider"><div class="panel-heading"><div><h2>OpenCode Go</h2><p>サブスクリプションの推論API</p></div><span id="go-state" class="badge">未接続</span></div>
+          <div class="panel wide provider" data-provider-section="go" hidden><div class="panel-heading"><div><h2>OpenCode Go</h2><p>サブスクリプションの推論API</p></div><span id="go-state" class="badge">未接続</span></div>
             <div class="content form">
               <p>ブラウザで認証し、Goの契約があるワークスペースを選択する。</p>
               <button id="go-oauth-start" type="button" class="primary">OpenCode Goでログイン</button>
@@ -90,8 +99,8 @@
               <button class="quiet danger" data-disconnect="opencode-go">接続を解除</button>
             </div>
           </div>
-          <div class="panel wide"><div class="panel-heading"><div><h2>利用モデル</h2><p id="active-model">未選択</p></div><button id="refresh-providers" class="secondary">更新</button></div><form id="model-form" class="content model-form"><label>プロバイダー<select id="provider-select"><option value="chatgpt">ChatGPT / Codex</option><option value="opencode-go">OpenCode Go</option></select></label><button id="load-models" type="button" class="secondary">モデルを取得</button><label>モデル<select id="model-select" required><option value="">モデルを取得する</option></select></label><button class="primary" type="submit">使用するモデルを設定</button></form></div>
-          <div class="panel wide"><div class="panel-heading"><div><h2>APIトークン</h2><p>OpenAI互換エンドポイント</p></div></div><form id="api-form" class="content form"><label>エンドポイント<input id="api-endpoint" type="url" required placeholder="https://api.example.com/v1/responses"></label><label>モデル<input id="api-model" required></label><label>トークン<input id="api-token" type="password" required autocomplete="off"></label><button class="secondary" type="submit">トークンを登録</button></form></div>
+          <div class="panel wide" data-provider-section="models" hidden><div class="panel-heading"><div><h2>利用モデル</h2><p id="active-model">未選択</p></div><button id="refresh-providers" class="secondary" data-icon="refresh" aria-label="更新" title="更新"></button></div><form id="model-form" class="content model-form"><label>プロバイダー<select id="provider-select"><option value="chatgpt">ChatGPT / Codex</option><option value="opencode-go">OpenCode Go</option></select></label><button id="load-models" type="button" class="secondary">モデルを取得</button><label>モデル<select id="model-select" required><option value="">モデルを取得する</option></select></label><button class="primary" type="submit">使用するモデルを設定</button></form></div>
+          <div class="panel wide" data-provider-section="compatible" hidden><div class="panel-heading"><div><h2>APIトークン</h2><p>OpenAI互換エンドポイント</p></div></div><form id="api-form" class="content form"><label>エンドポイント<input id="api-endpoint" type="url" required placeholder="https://api.example.com/v1/responses"></label><label>モデル<input id="api-model" required></label><label>トークン<input id="api-token" type="password" required autocomplete="off"></label><button class="secondary" type="submit">トークンを登録</button></form></div>
         </div>
       </section>
     </main>

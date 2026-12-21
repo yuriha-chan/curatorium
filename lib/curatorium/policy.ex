@@ -239,7 +239,7 @@ defmodule Curatorium.Policy do
   end
   def apply_change(cfg, %{"action" => "destroy_instance", "name" => key} = c) when map_size(c) == 2 do
     d = cfg["containers"][key]
-    if d && cfg["types"][d["type"]]["manifest"]["instantiable"] == true and
+    if is_map(d) and cfg["types"][d["type"]]["manifest"]["instantiable"] == true and
        key not in cfg["hooks"] and !(cfg["scheduler"] && (cfg["scheduler"]["decider"] == key or key in cfg["scheduler"]["targets"])) do
       cfg = put_in(cfg, ["retired", d["storage"]], d)
       cfg = update_in(cfg["containers"], &Map.delete(&1, key))

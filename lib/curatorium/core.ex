@@ -431,7 +431,7 @@ defmodule Curatorium.Core do
       {ok(if(p, do: Map.update!(p,"changes",fn changes ->
         Enum.map(changes,fn c ->
           m = c["manifest"]
-          if m && (m["name"] in ~w(root auth llm secrets) or m["endpoint"] != nil) and name != "root" do
+          if is_map(m) and (m["name"] in ~w(root auth llm secrets) or m["endpoint"] != nil) and name != "root" do
             put_in(c,["manifest"],Map.drop(m,~w(files build)))
           else
             c

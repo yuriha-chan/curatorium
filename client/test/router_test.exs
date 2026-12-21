@@ -25,6 +25,31 @@ defmodule CuratoriumClient.RouterTest do
     end
   end
 
+  test "Cowboy accepts a request body arriving in multiple network writes" do
+    {:ok, _} = Application.ensure_all_started(:plug_cowboy)
+    ref = make_ref()
+    {:ok, _} = Plug.Cowboy.http(Router, [], ref: ref, port: 0, ip: {127,0,0,1})
+    on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+    {:ok, socket} = :gen_tcp.connect({127,0,0,1}, :ranch.get_port(ref), [:binary, active: false])
+    body = Jason.encode!(%{"op" => "unknown", "data" => String.duplicate("a", 1_100_000)})
+    :ok = :gen_tcp.send(socket, "POST /api/auth HTTP/1.1\r\nHost: curatorium.example\r\nOrigin: https://curatorium.example\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n")
+    Process.sleep(100)
+    <<first::binary-size(12), rest::binary>> = body
+    :ok = :gen_tcp.send(socket, first)
+    Process.sleep(100)
+    :ok = :gen_tcp.send(socket, rest)
+    response = receive_all(socket, [])
+    assert response =~ "HTTP/1.1 400"
+    assert response =~ ~s({"error":"unknown_operation"})
+  end
+
+  defp receive_all(socket, chunks) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, chunk} -> receive_all(socket, [chunk | chunks])
+      {:error, :closed} -> IO.iodata_to_binary(Enum.reverse(chunks))
+    end
+  end
+
   test "loopback callback forwards to the configured origin in a fragment" do
     c = Callback.call(conn(:get, "/auth/callback?code=test&state=state"), [])
     assert c.status == 303

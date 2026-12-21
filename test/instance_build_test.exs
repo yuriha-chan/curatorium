@@ -27,6 +27,7 @@ defmodule Curatorium.InstanceBuildTest do
   end
   test "instances inherit live type grants; instance prohibitions win and data identity is independent" do
     cfg = setup_instances()
+    assert {:error, _} = Policy.apply_change(cfg, %{"action" => "destroy_instance", "name" => "missing"})
     assert Policy.privileged?(cfg, "worker/a", "instantiate")
     assert Policy.allowed?(cfg, "access", "worker/a", "shell/b")
     assert Policy.allowed?(cfg, "messages", "worker/a", "shell/b")

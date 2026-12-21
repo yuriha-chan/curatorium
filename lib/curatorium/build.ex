@@ -1,7 +1,7 @@
 defmodule Curatorium.Build do
   alias Curatorium.{Gateway, Podman, Runtime}
 
-  def recipe?(%{"image" => image, "build" => %{"containerfile" => source, "context" => context, "network" => network} = recipe}) do
+  def recipe?(%{"runtime" => image, "build" => %{"containerfile" => source, "context" => context, "network" => network} = recipe}) do
     map_size(recipe) == 3 and is_binary(source) and is_map(context) and is_boolean(network) and
       Enum.all?(context, fn {path, content} -> safe_path?(path) and is_binary(content) end) and
       match?({:ok, _}, containerfile(source, image, network))
@@ -10,7 +10,7 @@ defmodule Curatorium.Build do
 
   defp safe_path?(path) when is_binary(path) do
     Enum.all?(String.split(path, "/"), fn part ->
-      part not in [".", ".."] and Regex.match?(~r/\A[a-zA-Z0-9._-]+\z/, part)
+      part not in [".", ".."] and String.downcase(part) != ".git" and Regex.match?(~r/\A[a-zA-Z0-9._-]+\z/, part)
     end)
   end
   defp safe_path?(_), do: false
@@ -69,7 +69,7 @@ defmodule Curatorium.Build do
 
   defp add_stage(base, name, image, state) do
     stages = if state.current, do: [state.current | state.stages], else: state.stages
-    if Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, base) and
+    if Curatorium.Policy.name?(base) and
        (state.bases != [] or base == image) and (name == nil or name not in stages) do
       text = "FROM " <> base <> if(name, do: " AS " <> name, else: "")
       {:ok, %{state | bases: [base | state.bases], stages: stages, current: name, lines: [text | state.lines]}}
@@ -138,14 +138,15 @@ defmodule Curatorium.Build do
     end
   end
 
-  def run(type, revision, manifest) do
+  def run(type, revision, manifest, runtimes) do
     recipe = manifest["build"]
     dir = Runtime.private_dir(Path.join([Runtime.data_dir(), "build", revision]))
     ipc = Runtime.private_dir(Path.join(Runtime.run_dir(), revision))
     context = Runtime.private_dir(Path.join(dir, "context"))
     try do
       with {:ok, connection} <- Podman.connect(Runtime.socket_path()),
-           {:ok, source, bases} <- compile(recipe["containerfile"], manifest["image"], recipe["network"]),
+           {:ok, source, bases} <- compile(recipe["containerfile"], manifest["runtime"], recipe["network"]),
+           {:ok, source, bases} <- resolve_bases(source, bases, runtimes),
            :ok <- verify_bases(connection, bases) do
         for {path, content} <- recipe["context"] do
           file = Path.join(context, path)
@@ -164,6 +165,24 @@ defmodule Curatorium.Build do
     end
   rescue
     error -> {:error, "build_failed: " <> Exception.message(error)}
+  end
+
+  def runtime_names(manifest) do
+    if b = manifest["build"] do
+      {:ok, _, names} = compile(b["containerfile"], manifest["runtime"], b["network"])
+      names
+    else
+      [manifest["runtime"]]
+    end
+  end
+
+  def resolve_bases(source, bases, runtimes) do
+    if Enum.all?(bases, &Map.has_key?(runtimes, &1)) do
+      resolved = Regex.replace(~r/^FROM ([a-z][a-z0-9-]*)(?= |$)/m, source, fn _, name -> "FROM " <> Map.fetch!(runtimes,name) end)
+      {:ok, resolved, Enum.map(bases, &Map.fetch!(runtimes,&1))}
+    else
+      {:error, "runtime_not_available"}
+    end
   end
 
   defp verify_bases(connection, bases) do

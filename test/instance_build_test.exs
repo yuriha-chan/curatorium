@@ -3,7 +3,7 @@ defmodule Curatorium.InstanceBuildTest do
   alias Curatorium.{Build, Core, Policy, Runtime, Store}
   @image "sha256:" <> String.duplicate("a", 64)
   defp manifest(name, kind, instantiable) do
-    %{"name" => name, "kind" => kind, "image" => @image, "command" => ["python3"],
+    %{"name" => name, "kind" => kind, "runtime" => "python", "command" => ["python3"],
       "files" => %{"main.py" => "pass"}, "security" => "test", "network" => false,
       "shared" => false, "endpoint" => nil, "instantiable" => instantiable}
   end
@@ -56,7 +56,7 @@ defmodule Curatorium.InstanceBuildTest do
     cfg = setup_instances()
     db = Store.open(":memory:")
     Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
-    initial = %{db: db, cfg: cfg, epoch: 0, runtime: %{status: %{}}, offers: %{}, waiting: %{}, relays: %{}}
+    initial = Curatorium.TestConfig.state(db,cfg,0)
     rpc = fn s, actor, request ->
       Core.handle_call({:rpc, {actor, s.cfg["containers"][actor]["generation"]}, request}, nil, s)
     end
@@ -75,27 +75,27 @@ defmodule Curatorium.InstanceBuildTest do
   end
 
   test "approved build recipe uses pinned bases, rewrites RUN for the isolated proxy and rejects remote fetching instructions" do
-    source = "FROM " <> @image <> "\nCOPY requirements.txt /tmp/requirements.txt\nRUN pip install -r /tmp/requirements.txt"
+    source = "FROM " <> "python" <> "\nCOPY requirements.txt /tmp/requirements.txt\nRUN pip install -r /tmp/requirements.txt"
     m = manifest("worker", "task", true) |> Map.put("build", %{"containerfile" => source, "context" => %{"requirements.txt" => "requests"}, "network" => true})
     assert Policy.manifest?(m)
-    assert {:ok, file} = Build.containerfile(source, @image, true)
+    assert {:ok, file} = Build.containerfile(source, "python", true)
     assert file =~ ~s(RUN ["/curatorium/proxy-entry","/bin/sh","-c","pip install)
-    for invalid <- ["FROM python:latest", "FROM " <> @image <> "\nADD https://example.com/a /a",
-      "FROM " <> @image <> "\nCOPY --from=python:latest /a /a", "FROM " <> @image <> "\nRUN --network=host echo hi"] do
-      assert {:error, _} = Build.containerfile(invalid, @image, true)
+    for invalid <- ["FROM python:latest", "FROM " <> "python" <> "\nADD https://example.com/a /a",
+      "FROM " <> "python" <> "\nCOPY --from=python:latest /a /a", "FROM " <> "python" <> "\nRUN --network=host echo hi"] do
+      assert {:error, _} = Build.containerfile(invalid, "python", true)
     end
-    stages = "FROM " <> @image <> " AS compile\nRUN echo hi\nFROM " <> @image <> "\nCOPY --from=compile /tmp/a /tmp/a"
-    assert {:ok, compiled} = Build.containerfile(stages, @image, false)
+    stages = "FROM " <> "python" <> " AS compile\nRUN echo hi\nFROM " <> "python" <> "\nCOPY --from=compile /tmp/a /tmp/a"
+    assert {:ok, compiled} = Build.containerfile(stages, "python", false)
     assert compiled =~ ~s(COPY --from=compile ["/tmp/a","/tmp/a"])
     cfg = define(Policy.empty(), m)
     assert cfg["types"]["worker"]["manifest"] == m
     cfg = change(cfg, %{"action" => "instantiate", "type" => "worker", "instance" => "a"})
     assert Policy.container(cfg, "worker/a")["revision"] == cfg["types"]["worker"]["revision"]
     d = Policy.container(cfg, "worker/a")
-    assert {%{"running" => false}, "building"} = Runtime.effective_definition(d, %{})
-    assert {%{"running" => false}, "build_failed"} = Runtime.effective_definition(d, %{d["revision"] => %{"error" => "build_failed"}})
+    assert {%{"running" => false}, "building"} = Runtime.effective_definition(d, %{}, %{"python"=>@image})
+    assert {%{"running" => false}, "build_failed"} = Runtime.effective_definition(d, %{d["revision"] => %{"error" => "build_failed"}}, %{"python"=>@image})
     image = "sha256:" <> String.duplicate("b", 64)
-    assert {%{"running" => true, "manifest" => %{"image" => ^image}}, nil} = Runtime.effective_definition(d, %{d["revision"] => %{"image" => image}})
+    assert {%{"running" => true, "manifest" => %{"image" => ^image}}, nil} = Runtime.effective_definition(d, %{d["revision"] => %{"image" => image}}, %{"python"=>@image})
     rebuilt = change(cfg, %{"action" => "build", "name" => "worker"})
     refute rebuilt["types"]["worker"]["revision"] == cfg["types"]["worker"]["revision"]
     refute Policy.identity(rebuilt, "worker/a") == Policy.identity(cfg, "worker/a")

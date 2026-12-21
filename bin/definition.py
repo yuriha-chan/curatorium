@@ -3,7 +3,6 @@
 import argparse
 import json
 import re
-import subprocess
 from pathlib import Path
 
 
@@ -11,7 +10,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", required=True)
     parser.add_argument("--kind", choices=("task", "service"), required=True)
-    parser.add_argument("--image", required=True)
+    parser.add_argument("--runtime", required=True, help="logical infrastructure runtime name")
     parser.add_argument("--code", required=True, type=Path)
     parser.add_argument("--security", required=True, type=Path)
     parser.add_argument("--network", action="store_true")
@@ -22,15 +21,14 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("command", nargs="+")
     args = parser.parse_args()
-    image = subprocess.check_output(["podman", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
-    if not image.startswith("sha256:"):
-        image = "sha256:" + image
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", args.runtime):
+        parser.error("invalid logical runtime name")
     files = {}
     for path in sorted(args.code.iterdir()):
         if not path.is_file() or path.is_symlink() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", path.name):
             raise SystemExit("code directory must contain only regular text files with simple names")
         files[path.name] = path.read_text()
-    manifest = {"name": args.name, "kind": args.kind, "image": image, "command": args.command,
+    manifest = {"name": args.name, "kind": args.kind, "runtime": args.runtime, "command": args.command,
                 "files": files, "security": args.security.read_text(), "network": args.network,
                 "shared": args.shared, "endpoint": args.endpoint}
     if args.workspace:

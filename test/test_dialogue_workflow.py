@@ -67,7 +67,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 providers.infer("compatible","model","dialogue",[{"role":"user","content":"x"}],credential=credential)
 
     def test_review_whole_set_with_security_premises_and_preferences(self):
-        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "changes": [
+        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "changes": [
             {"action": "state", "name": "worker", "running": True},
             {"action": "access", "from": "worker", "to": "llm", "allow": True}]}
         def rpc(op, **fields):

@@ -1,13 +1,13 @@
 defmodule Curatorium.Policy do
-  @actions ~w(define state privilege access message_access scheduler build instantiate destroy_instance instance_privilege instance_access instance_message_access)
-  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream instantiate destroy_instance)
+  @actions ~w(define state privilege access message_access scheduler build instantiate destroy_instance instance_privilege instance_access instance_message_access hooks)
+  @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream instantiate destroy_instance discussion:read discussion:comment discussion:amend proposal:merge remote:read remote:import remote:propose)
   def privileges, do: @privileges
   def actions, do: @actions
   def name?(name), do: is_binary(name) and byte_size(name) <= 255 and Regex.match?(~r/\A[a-z][a-z0-9-]*\z/, name)
   def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/, name)
   def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
   def empty, do: %{"types" => %{}, "containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [],
-    "instance_access" => [], "instance_messages" => [], "retired" => %{}, "scheduler" => nil}
+    "instance_access" => [], "instance_messages" => [], "retired" => %{}, "scheduler" => nil, "hooks" => []}
 
   def address(type, "default"), do: type
   def address(type, instance), do: type <> "/" <> instance
@@ -47,7 +47,7 @@ defmodule Curatorium.Policy do
   end
   defp selector?(_, _), do: false
   defp delegable?(p), do: p in @privileges and
-    (String.starts_with?(p, "propose:") or p in ~w(inspect:design events:read events:stream instantiate destroy_instance))
+    (String.starts_with?(p, "propose:") or p in ~w(inspect:design events:read events:stream instantiate destroy_instance discussion:read discussion:comment discussion:amend proposal:merge remote:read remote:import remote:propose))
   defp new_instance(type, instance, running), do: %{"type" => type, "instance" => instance,
     "generation" => token(), "storage" => token(), "running" => running, "allow_privileges" => [], "deny_privileges" => []}
   defp renew_instances(cfg, type) do
@@ -69,9 +69,9 @@ defmodule Curatorium.Policy do
 
   def manifest?(m) when is_map(m) do
     Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "instantiable", "build"])) |> Enum.sort() ==
-      Enum.sort(~w(name kind image command files security network shared endpoint)) and
+      Enum.sort(~w(name kind runtime command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
-      is_binary(m["image"]) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, m["image"]) and
+      name?(m["runtime"]) and
       is_list(m["command"]) and m["command"] != [] and
       Enum.all?(m["command"], &(is_binary(&1) and &1 != "" and not String.contains?(&1, <<0>>))) and
       is_map(m["files"]) and map_size(m["files"]) > 0 and
@@ -217,7 +217,7 @@ defmodule Curatorium.Policy do
   def apply_change(cfg, %{"action" => "destroy_instance", "name" => key} = c) when map_size(c) == 2 do
     d = cfg["containers"][key]
     if d && cfg["types"][d["type"]]["manifest"]["instantiable"] == true and
-       !(cfg["scheduler"] && (cfg["scheduler"]["decider"] == key or key in cfg["scheduler"]["targets"])) do
+       key not in cfg["hooks"] and !(cfg["scheduler"] && (cfg["scheduler"]["decider"] == key or key in cfg["scheduler"]["targets"])) do
       cfg = put_in(cfg, ["retired", d["storage"]], d)
       cfg = update_in(cfg["containers"], &Map.delete(&1, key))
       cfg = Enum.reduce(~w(instance_access instance_messages), cfg, fn field, acc ->
@@ -259,6 +259,13 @@ defmodule Curatorium.Policy do
       {:ok, Map.put(cfg, "scheduler", s)}
     else
       {:error, "invalid_schedule"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "hooks", "targets" => targets} = c) when map_size(c) == 2 do
+    if is_list(targets) and Enum.all?(targets, &match?(%{"manifest" => %{"kind" => "task"}}, container(cfg, &1))) do
+      {:ok, Map.put(cfg, "hooks", Enum.sort(Enum.uniq(targets)))}
+    else
+      {:error, "invalid_hooks"}
     end
   end
   def apply_change(_, _), do: {:error, "invalid_change"}

@@ -66,7 +66,7 @@ defmodule Curatorium.EventsTest do
   end
 
   test "event reading and streaming privileges are distinct" do
-    manifest = %{"name" => "dialogue", "kind" => "task", "image" => "sha256:" <> String.duplicate("a", 64),
+    manifest = %{"name" => "dialogue", "kind" => "task", "runtime" => "python",
       "command" => ["python3", "/curatorium/code/main.py"], "files" => %{"main.py" => "pass"},
       "security" => "Read events.", "network" => false, "shared" => false, "endpoint" => "user"}
     {:ok, cfg} = Policy.apply_change(Policy.empty(), %{"action" => "define", "manifest" => manifest})

@@ -14,13 +14,31 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL, document TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS builds (revision TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS task_revisions (
-      name TEXT NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL, document TEXT NOT NULL,
+      name TEXT NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL, commit_hash TEXT NOT NULL, running INTEGER NOT NULL,
       PRIMARY KEY(name,epoch)
     );
+    CREATE TABLE IF NOT EXISTS config_head (id INTEGER PRIMARY KEY CHECK(id=1), commit_hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS proposals (
-      id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, actor TEXT NOT NULL,
-      change TEXT NOT NULL, review TEXT, status TEXT NOT NULL,
-      created INTEGER NOT NULL, decided INTEGER, title TEXT NOT NULL, actor_storage TEXT NOT NULL
+      id TEXT PRIMARY KEY, actor TEXT NOT NULL, actor_storage TEXT NOT NULL, title TEXT NOT NULL,
+      status TEXT NOT NULL, created INTEGER NOT NULL, decided INTEGER, latest TEXT NOT NULL, selected TEXT
+    );
+    CREATE TABLE IF NOT EXISTS proposal_versions (
+      thread TEXT NOT NULL REFERENCES proposals(id), commit_hash TEXT NOT NULL, base_hash TEXT NOT NULL,
+      actor TEXT NOT NULL, actor_storage TEXT NOT NULL, created INTEGER NOT NULL, epoch INTEGER NOT NULL,
+      operations TEXT NOT NULL, reservations TEXT NOT NULL, bindings TEXT NOT NULL,
+      PRIMARY KEY(thread,commit_hash)
+    );
+    CREATE TABLE IF NOT EXISTS proposal_reviews (
+      id INTEGER PRIMARY KEY, thread TEXT NOT NULL, commit_hash TEXT NOT NULL, epoch INTEGER NOT NULL,
+      actor TEXT NOT NULL, at INTEGER NOT NULL, review TEXT NOT NULL,
+      FOREIGN KEY(thread,commit_hash) REFERENCES proposal_versions(thread,commit_hash)
+    );
+    CREATE TABLE IF NOT EXISTS proposal_comments (
+      id INTEGER PRIMARY KEY, thread TEXT NOT NULL REFERENCES proposals(id), commit_hash TEXT,
+      actor TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS remotes (
+      name TEXT PRIMARY KEY, url TEXT NOT NULL, ref TEXT NOT NULL, registration TEXT NOT NULL, commit_hash TEXT
     );
     CREATE TABLE IF NOT EXISTS audit (
       id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
@@ -74,24 +92,30 @@ defmodule Curatorium.Store do
     end
   end
 
-  def record_task_revisions(db, epoch, cfg) do
+  def record_task_revisions(db, epoch, cfg, repo, head, before \\ nil) do
     for name <- Map.keys(cfg["types"]),
         snapshot = Curatorium.Policy.task_snapshot(cfg, name), snapshot != nil do
-      previous = case query(db, "SELECT document FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 1", [name]) do
-        [[doc]] -> Jason.decode!(doc)
-        [] -> nil
+      previous = if before do
+        Curatorium.Policy.task_snapshot(before,name)
+      else
+        case query(db, "SELECT commit_hash,running FROM task_revisions WHERE name=? ORDER BY epoch DESC LIMIT 1", [name]) do
+          [[hash,running]] -> Curatorium.Snapshot.task_snapshot(Curatorium.ConfigGit.read(repo,hash),name,running==1)
+          [] -> nil
+        end
       end
       if previous != snapshot do
-        query(db, "INSERT INTO task_revisions(name,epoch,at,document) VALUES(?,?,?,?)",
-          [name, epoch, System.system_time(:second), Jason.encode!(snapshot)])
+        query(db, "INSERT INTO task_revisions(name,epoch,at,commit_hash,running) VALUES(?,?,?,?,?)",
+          [name, epoch, System.system_time(:second),head,if(snapshot["running"],do: 1,else: 0)])
       end
     end
     :ok
   end
 
-  def task_revision(db, name, epoch) do
-    case query(db, "SELECT at,document FROM task_revisions WHERE name=? AND epoch=?", [name, epoch]) do
-      [[at, doc]] -> %{"epoch" => epoch, "at" => at, "snapshot" => Jason.decode!(doc)}
+  def task_revision(db, repo, name, epoch) do
+    case query(db, "SELECT at,commit_hash,running FROM task_revisions WHERE name=? AND epoch=?", [name, epoch]) do
+      [[at, hash, running]] ->
+        %{"epoch" => epoch, "at" => at, "commit"=>hash,
+          "snapshot" => Curatorium.Snapshot.task_snapshot(Curatorium.ConfigGit.read(repo,hash),name,running==1)}
       [] -> nil
     end
   end

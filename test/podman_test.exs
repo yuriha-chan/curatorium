@@ -16,7 +16,7 @@ defmodule Curatorium.PodmanTest do
 
   test "HTTP service grant installs a loopback proxy without changing the container network" do
     cfg = Enum.reduce(~w(shell worker dialogue http llm), Curatorium.Policy.empty(), fn name, cfg ->
-      m = %{"name" => name, "kind" => if(name in ~w(http llm), do: "service", else: "task"), "image" => "sha256:" <> String.duplicate("a", 64), "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "test", "network" => false, "shared" => false, "endpoint" => nil}
+      m = %{"name" => name, "kind" => if(name in ~w(http llm), do: "service", else: "task"), "runtime" => "python", "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "test", "network" => false, "shared" => false, "endpoint" => nil}
       {:ok, cfg} = Curatorium.Policy.apply_change(cfg, %{"action" => "define", "manifest" => m})
       cfg
     end)

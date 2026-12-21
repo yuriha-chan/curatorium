@@ -30,6 +30,7 @@ def main():
     for op in ["proposal", "review", "approve", "reject"]:
         p = sub.add_parser(op)
         p.add_argument("id")
+        p.add_argument("--commit")
     for op in ("definition", "task-history"):
         p = sub.add_parser(op)
         p.add_argument("name")
@@ -39,6 +40,7 @@ def main():
         p.add_argument("revision", type=int)
     p = sub.add_parser("propose")
     p.add_argument("file", type=Path)
+    p.add_argument("--thread")
     p = sub.add_parser("credential-set")
     p.add_argument("--endpoint", required=True)
     p.add_argument("--model", required=True)
@@ -60,7 +62,7 @@ def main():
         response = authorized(admin, {"op": "credential_set", "endpoint": args.endpoint, "model": args.model, "token": token})
     elif op == "propose":
         changes = json.loads(args.file.read_text())
-        response = authorized(admin, {"op": "propose", "changes": changes if isinstance(changes, list) else [changes]})
+        response = authorized(admin, {"op": "propose", "changes": changes if isinstance(changes, list) else [changes], "thread": args.thread})
     elif op == "rollback-task":
         preview = result(authorized(admin, {"op": "task_revision", "name": args.name, "revision": args.revision}))
         print(json.dumps(preview, ensure_ascii=False, indent=2))
@@ -69,7 +71,7 @@ def main():
         response = authorized(admin, {"op": "rollback_task", "name": args.name, "revision": args.revision,
                                       "expected_epoch": preview["current_epoch"]})
     elif op in ("approve", "reject"):
-        proposal = result(authorized(admin, {"op": "proposal", "id": args.id}))
+        proposal = result(authorized(admin, {"op": "proposal", "id": args.id, "commit": args.commit}))
         if not proposal or proposal["status"] != "pending":
             raise SystemExit("proposal is not pending")
         print(json.dumps(proposal, ensure_ascii=False, indent=2))
@@ -77,13 +79,14 @@ def main():
             raise SystemExit("cancelled")
         review = proposal["review"]
         digest = hashlib.sha256(review.encode()).hexdigest() if isinstance(review, str) else None
-        response = authorized(admin, {"op": "decide", "id": args.id, "approve": op == "approve", "review_digest": digest, "expected_epoch": proposal["epoch"]})
+        response = authorized(admin, {"op": "decide", "id": args.id, "commit": proposal["commit"], "approve": op == "approve", "review_digest": digest, "expected_epoch": proposal["epoch"]})
     else:
         request = {"op": op.replace("-", "_")}
         if op == "audit":
             request.update(before=args.before, limit=args.limit)
         if hasattr(args, "id"):
             request["id"] = args.id
+            request["commit"] = args.commit
         if hasattr(args, "name"):
             request["name"] = args.name
         if hasattr(args, "revision"):

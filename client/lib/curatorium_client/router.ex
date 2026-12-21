@@ -10,9 +10,13 @@ defmodule CuratoriumClient.Router do
     "login_finish" => ["id", "credential"], "sudo_begin" => [], "sudo_finish" => ["id", "credential"]
   }
   @admin %{
-    "status" => [], "proposals" => [], "audit" => ["before", "limit"], "definition" => ["name"], "proposal" => ["id"],
+    "status" => [], "proposals" => [], "audit" => ["before", "limit"], "definition" => ["name"], "proposal" => ["id", "commit"],
     "task_history" => ["name"], "task_revision" => ["name", "revision"], "rollback_task" => ["name", "revision", "expected_epoch"],
-    "propose" => ["changes", "title", "expected_epoch"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "language", "length"], "decide" => ["id", "approve", "review_digest", "expected_epoch"],
+    "propose" => ["changes", "title", "expected_epoch", "thread", "message"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "commit", "language", "length"], "decide" => ["id", "commit", "approve", "review_digest", "expected_epoch"],
+    "remotes" => [], "remote_register" => ["name", "url", "ref"], "remote_remove" => ["name"],
+    "remote_fetch" => ["name"], "remote_files" => ["name", "path"], "remote_propose" => ["name", "resolutions"],
+    "merge_proposal" => ["id", "commit", "resolutions"], "thread_comment" => ["id", "commit", "body"],
+    "secret_list" => [], "secret_set" => ["name", "value", "consumers"], "secret_consumers" => ["name", "consumers"], "secret_delete" => ["name"],
     "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
     "go_connect" => ["key"], "go_oauth_begin" => [], "go_oauth_poll" => ["id"], "go_oauth_cancel" => ["id"], "credential_set" => ["endpoint", "model", "token"],

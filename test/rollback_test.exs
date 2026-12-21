@@ -3,7 +3,7 @@ defmodule Curatorium.RollbackTest do
   alias Curatorium.{Core, Policy, Store}
 
   defp define(cfg, name, kind, endpoint \\ nil) do
-    manifest = %{"name" => name, "kind" => kind, "image" => "sha256:" <> String.duplicate("a", 64),
+    manifest = %{"name" => name, "kind" => kind, "runtime" => "python",
       "command" => ["python3", "/curatorium/code/main.py"], "files" => %{"main.py" => "print('ok')"},
       "security" => "Isolated.", "network" => false, "shared" => false, "endpoint" => endpoint}
     change(cfg, %{"action" => "define", "manifest" => manifest})
@@ -36,8 +36,10 @@ defmodule Curatorium.RollbackTest do
     expected = Policy.task_snapshot(cfg, "dialogue")
     Store.transaction(db, fn ->
       Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
-      Store.record_task_revisions(db, 0, cfg)
+      :ok
     end)
+    original = Curatorium.TestConfig.state(db,cfg,0)
+    Store.record_task_revisions(db,0,cfg,original.repo,original.head)
     broken = put_in(expected["manifest"], ["files", "main.py"], "raise RuntimeError('broken')")
     cfg = cfg
       |> change(%{"action" => "define", "manifest" => broken})
@@ -48,13 +50,15 @@ defmodule Curatorium.RollbackTest do
       |> change(%{"action" => "access", "from" => "other", "to" => "storage", "allow" => true})
     Store.transaction(db, fn ->
       Store.query(db, "UPDATE config SET epoch=1,document=? WHERE id=1", [Jason.encode!(cfg)])
-      Store.record_task_revisions(db, 1, cfg)
-      Store.query(db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title,actor_storage) VALUES(?,?,?,?,?,?,?,?)",
-        ["pending", 1, "root", "[]", "pending", 0, "Invalid change", cfg["containers"]["root"]["storage"]])
+      :ok
+
     end)
     :ok = Exqlite.Sqlite3.close(db)
     db = Store.open(path)
-    state = %{db: db, epoch: 1, cfg: cfg, offers: %{}, relays: %{}, runtime: %{status: %{}}}
+    head = Curatorium.ConfigGit.commit(original.repo,Curatorium.Snapshot.files(cfg),[original.head],"broken")
+    Store.query(db,"UPDATE config_head SET commit_hash=? WHERE id=1",[head])
+    Store.record_task_revisions(db,1,cfg,original.repo,head,original.cfg)
+    state = %{original|db: db,cfg: cfg,epoch: 1,head: head}
     request = %{"op" => "rollback_task", "name" => "dialogue", "revision" => 0, "expected_epoch" => 1}
     assert {:reply, %{"error" => "denied"}, ^state} = rpc(state, "other", request)
     assert {:reply, %{"error" => "stale_rollback_preview"}, ^state} =
@@ -67,9 +71,8 @@ defmodule Curatorium.RollbackTest do
     assert restored.cfg["containers"]["other"] == cfg["containers"]["other"]
     assert ["other", "storage"] in restored.cfg["access"]
     assert [[2]] == Store.query(db, "SELECT epoch FROM config")
-    assert [["stale"]] == Store.query(db, "SELECT status FROM proposals WHERE id='pending'")
-    assert [["task_rolled_back"]] == Store.query(db, "SELECT event FROM audit")
-    assert %{"snapshot" => ^expected} = Store.task_revision(db, "dialogue", 2)
+    assert [["task_rolled_back"]] == Store.query(db, "SELECT event FROM audit WHERE event='task_rolled_back'")
+    assert %{"snapshot" => ^expected} = Store.task_revision(db, restored.repo, "dialogue", 2)
     assert_receive :reconcile
     :ok = Exqlite.Sqlite3.close(db)
   end

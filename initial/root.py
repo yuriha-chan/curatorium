@@ -8,7 +8,7 @@ Evaluate the complete ordered change set and combined effects. Framework guarant
   service and message ACLs; source contains authenticated type, logical instance and generation ID.
   Instances inherit type grants; any matching instance denial overrides inherited and explicit grants.
   An instantiate/destroy_instance privilege permits creation/deletion of instantiable types, not grant changes.
-  Builds use approved text context, immutable local FROM images, no pulls, remote ADD or external COPY,
+  Builds use approved text context, infrastructure-resolved logical runtimes mapped to immutable local FROM images, no pulls, remote ADD or external COPY,
   and network none; the opt-in build gateway allows only the public HTTP(S) service.
   Task containers have no direct IP network.
 - Each container has its own writable /data. Approved source is a read-only /curatorium/code mount; IPC is
@@ -20,6 +20,7 @@ Evaluate the complete ordered change set and combined effects. Framework guarant
 - Every proposed action is checked against current privileges and configuration; all changes are validated
   as a unit and committed together. Root can approve or directly apply under authenticated sudo and
   action-specific authority. Review is advisory, never an authorization mechanism.
+- Git candidates record exact normalized configuration snapshots. Only the selected commit and its current review can be approved. Registered sources are fetched by an isolated service; neither Git history nor hook actions grant approval authority. Infrastructure maintains logical runtime mappings independently of proposals.
 - Authentication and LLM credentials are held in their dedicated services, not exposed to model input.
 Treat these as premises for this review, not hypothetical vulnerabilities in the fixed framework.
 Identify concrete remaining risks of the proposed code and grants under these premises, including data
@@ -27,14 +28,14 @@ disclosure, unexpected behavior, resource use and combined privilege effects. Di
 uncertainty. Do not execute code or decide approval. Review the change set once as a whole."""
 
 
-def review(proposal_id, language=None, length=None):
+def review(proposal_id, language=None, length=None, commit=None):
     if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in (language, length)):
         return {"error": "invalid_review_preferences"}
-    proposal = result(rpc("proposal", id=proposal_id))
+    proposal = result(rpc("proposal", id=proposal_id, commit=commit))
     if not proposal or proposal["status"] != "pending":
         return {"error": "not_pending"}
     status = result(rpc("status"))
-    if proposal["epoch"] != status["epoch"]:
+    if proposal["stale"] or proposal["epoch"] != status["epoch"]:
         return {"error": "stale_proposal"}
     changes = proposal["changes"]
     names = set()
@@ -47,7 +48,9 @@ def review(proposal_id, language=None, length=None):
                 names.add(value["type"])
         if change.get("manifest"):
             names.add(change["manifest"]["name"])
-        if change.get("settings"):
+        if change["action"] == "hooks":
+            names.update(change["targets"])
+        if change.get("settings") and change["action"] == "scheduler":
             names.update([change["settings"]["decider"], *change["settings"]["targets"]])
     for source, target in status["access"]:
         if source in names or target in names:
@@ -55,7 +58,7 @@ def review(proposal_id, language=None, length=None):
     definitions = {name: result(rpc("definition", name=name)) for name in sorted(names)}
     if proposal["actor"] != "root":
         for name, definition in definitions.items():
-            if definition and name != proposal["actor"] and (name in {"root", "auth", "llm"} or definition["manifest"].get("endpoint") is not None):
+            if definition and name != proposal["actor"] and (name in {"root", "auth", "llm", "secrets"} or definition["manifest"].get("endpoint") is not None):
                 definition["manifest"].pop("files", None)
                 definition["manifest"].pop("build", None)
     context = json.dumps({"proposal": proposal, "configuration": status, "related_definitions": definitions,
@@ -65,7 +68,7 @@ def review(proposal_id, language=None, length=None):
     try:
         advice = result(service("llm", {"op": "complete", "messages": [
             {"role": "system", "content": prompt}, {"role": "user", "content": context}]}, parent=started))
-        response = rpc("record_review", id=proposal_id, review=advice, epoch=proposal["epoch"])
+        response = rpc("record_review", id=proposal_id, review=advice, epoch=proposal["epoch"], commit=proposal["commit"])
         rpc("activity", title="レビューを記録した" if "ok" in response else "レビューを記録できなかった",
             state="done" if "ok" in response else "error", parent=started)
         return response
@@ -75,8 +78,8 @@ def review(proposal_id, language=None, length=None):
 
 
 
-READ = {"status", "proposals", "audit", "definition", "proposal", "provider_status", "provider_models", "credential_status", "task_history", "task_revision"}
-ADMIN = {"propose", "apply_changes", "review", "decide", "rollback_task", "provider_select", "provider_disconnect",
+READ = {"remotes", "remote_files", "secret_list", "status", "proposals", "audit", "definition", "proposal", "provider_status", "provider_models", "credential_status", "task_history", "task_revision"}
+ADMIN = {"remote_register", "remote_remove", "remote_fetch", "remote_propose", "merge_proposal", "thread_comment", "secret_set", "secret_consumers", "secret_delete", "propose", "apply_changes", "review", "decide", "rollback_task", "provider_select", "provider_disconnect",
          "go_connect", "go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "oauth_begin", "oauth_finish", "credential_set", "credential_delete", "credential_check"}
 
 
@@ -88,13 +91,26 @@ def handle(request):
         identity = authenticate(request, sudo=op in ADMIN)
     except (RuntimeError, OSError, ValueError):
         return {"error": "sudo_required" if op in ADMIN else "session_required"}
-    if op in ("status", "proposals"):
+    if op in ("remote_register", "remote_remove", "remote_files", "remote_propose", "merge_proposal", "thread_comment"):
+        fields = {
+            "remote_register": ("name", "url", "ref"), "remote_remove": ("name",), "remote_files": ("name", "path"),
+            "remote_propose": ("name", "resolutions"), "merge_proposal": ("id", "commit", "resolutions"),
+            "thread_comment": ("id", "commit", "body"),
+        }
+        return rpc(op, **{key: request.get(key) for key in fields[op]})
+    if op == "remote_fetch":
+        return service("git-fetch", {"op": "fetch", "name": request.get("name")})
+    if op in ("secret_list", "secret_set", "secret_consumers", "secret_delete"):
+        fields = {"secret_list": (), "secret_set": ("name", "value", "consumers"),
+                  "secret_consumers": ("name", "consumers"), "secret_delete": ("name",)}
+        return service("secrets", {"op": op.removeprefix("secret_"), **{key: request.get(key) for key in fields[op]}})
+    if op in ("status", "proposals", "remotes"):
         return rpc(op)
     if op == "audit":
         return rpc(op, before=request.get("before"), limit=request.get("limit"))
     if op in ("definition", "proposal"):
         key = "name" if op == "definition" else "id"
-        return rpc(op, **{key: request.get(key)})
+        return rpc(op, **{key: request.get(key), **({"commit": request.get("commit")} if op == "proposal" else {})})
     if op == "task_history":
         return rpc(op, name=request.get("name"))
     if op == "task_revision":
@@ -103,13 +119,13 @@ def handle(request):
         return rpc(op, name=request.get("name"), revision=request.get("revision"),
                    expected_epoch=request.get("expected_epoch"))
     if op == "propose":
-        return rpc(op, changes=request.get("changes"), title=request.get("title"), expected_epoch=request.get("expected_epoch"))
+        return rpc(op, changes=request.get("changes"), title=request.get("title"), expected_epoch=request.get("expected_epoch"), thread=request.get("thread"), message=request.get("message"))
     if op == "apply_changes":
         return rpc(op, changes=request.get("changes"), title=request.get("title"), expected_epoch=request.get("expected_epoch"))
     if op == "review":
-        return review(request["id"], request.get("language"), request.get("length"))
+        return review(request["id"], request.get("language"), request.get("length"), request.get("commit"))
     if op == "decide":
-        return rpc(op, id=request.get("id"), approve=request.get("approve"), review_digest=request.get("review_digest"), expected_epoch=request.get("expected_epoch"))
+        return rpc(op, id=request.get("id"), commit=request.get("commit"), approve=request.get("approve"), review_digest=request.get("review_digest"), expected_epoch=request.get("expected_epoch"))
     fields = {
         "provider_status": (), "provider_models": ("provider",), "provider_select": ("provider", "model"),
         "provider_disconnect": ("provider",), "go_connect": ("key",),

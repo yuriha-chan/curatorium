@@ -3,7 +3,7 @@ defmodule Curatorium.PolicyTest do
   alias Curatorium.Policy
 
   defp manifest(name, kind) do
-    %{"name" => name, "kind" => kind, "image" => "sha256:" <> String.duplicate("a", 64),
+    %{"name" => name, "kind" => kind, "runtime" => "python",
       "command" => ["python3", "/curatorium/code/main.py"], "files" => %{"main.py" => "print('hello')"},
       "security" => "No credential access.", "network" => false, "shared" => false, "endpoint" => nil}
   end

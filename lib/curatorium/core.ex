@@ -1,21 +1,53 @@
 defmodule Curatorium.Core do
   use GenServer
-  alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build}
+  alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build, ConfigGit, Snapshot}
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   def init(_) do
     db = Store.open(Path.join(Runtime.data_dir(), "curatorium.sqlite3"))
     {epoch, cfg} = load_config(db)
+    repo = ConfigGit.open(Path.join(Runtime.data_dir(), "config.git"))
+    head = case Store.query(db, "SELECT commit_hash FROM config_head WHERE id=1") do
+      [[head]] ->
+        true = ConfigGit.read(repo, head) == Snapshot.files(cfg)
+        head
+      [] ->
+        parents = case {System.get_env("CURATORIUM_INITIAL_BUNDLE"), System.get_env("CURATORIUM_INITIAL_COMMIT")} do
+          {nil,nil} -> []
+          {bundle,id} when is_binary(bundle) and is_binary(id) ->
+            :ok = ConfigGit.import(repo,File.read!(bundle),id)
+            # The trusted host bootstrap may differ only in its deployment origin.
+            distributed = ConfigGit.read(repo,id)
+            local = Snapshot.files(cfg)
+            origin_path = "containers/auth/src/auth_config.json"
+            true = Map.delete(distributed,origin_path) == Map.delete(local,origin_path)
+            [id]
+          _ -> raise "both initial bundle and commit must be provided"
+        end
+        head = ConfigGit.commit(repo, Snapshot.files(cfg), parents, "Initial configuration")
+        Store.query(db, "INSERT INTO config_head VALUES(1,?)", [head])
+        head
+    end
+    ConfigGit.publish(repo, head)
+    bindings = Runtime.runtimes()
+    cfg = Enum.reduce(cfg["types"], cfg, fn {name, d}, acc ->
+      names = Build.runtime_names(d["manifest"])
+      if Map.take(cfg["runtime_bindings"] || %{}, names) != Map.take(bindings, names) do
+        put_in(acc, ["types", name, "revision"], Policy.token())
+      else
+        acc
+      end
+    end) |> Map.put("runtime_bindings", bindings)
     cfg = update_in(cfg["containers"], fn containers ->
       Map.new(containers, fn {name, d} -> {name, if(d["running"], do: Map.put(d, "generation", Policy.token()), else: d)} end)
     end)
     Store.transaction(db, fn ->
       Store.query(db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
-      Store.record_task_revisions(db, epoch, cfg)
+      Store.record_task_revisions(db, epoch, cfg, repo, head)
     end)
     results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(db, "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
-    state = %{db: db, epoch: epoch, cfg: cfg, build_jobs: %{}, build_results: results, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
+    state = %{db: db, repo: repo, head: head, epoch: epoch, cfg: cfg, build_jobs: %{}, build_results: results, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
     send(self(), :tick)
     {:ok, state}
   end
@@ -34,13 +66,12 @@ defmodule Curatorium.Core do
         true = Policy.active?(cfg, "root")
         {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
         cfg = Enum.reduce(input["changes"], cfg, fn c, acc ->
-          true = c["action"] in ["access", "message_access", "scheduler", "privilege"]
+          true = c["action"] in ["access", "message_access", "scheduler", "privilege", "hooks"]
           {:ok, acc} = Policy.apply_change(acc, c)
           acc
         end)
         Store.transaction(db, fn ->
           Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
-          Store.record_task_revisions(db, 0, cfg)
         Store.audit(db, "$host", "bootstrap", %{"instance" => cfg["instance"]})
         end)
         {0, cfg}
@@ -55,6 +86,24 @@ defmodule Curatorium.Core do
     case s.cfg["containers"][name] do
       %{"running" => true, "generation" => ^generation} -> true
       _ -> false
+    end
+  end
+
+  def handle_call({:rpc,{name,_}=actor,%{"op"=>"remote_import","name"=>n,"registration"=>registration,"commit"=>id,"bundle"=>encoded}},from,s)
+      when is_binary(n) and is_binary(encoded) do
+    if actor?(s,actor) and Policy.privileged?(s.cfg,name,"remote:import") and ConfigGit.oid?(id) and
+       Store.query(s.db,"SELECT registration FROM remotes WHERE name=?",[n]) == [[registration]] do
+      core = self()
+      {:ok,_} = Task.Supervisor.start_child(Curatorium.BuildSupervisor,fn ->
+        result = case Base.decode64(encoded) do
+          {:ok,bundle} -> ConfigGit.import(s.repo,bundle,id)
+          _ -> {:error,"invalid_remote_bundle"}
+        end
+        send(core,{:remote_import_finished,actor,from,n,registration,id,result})
+      end)
+      {:noreply,s}
+    else
+      {:reply,err("remote_import_denied"),s}
     end
   end
 
@@ -89,6 +138,19 @@ defmodule Curatorium.Core do
     else
       {:reply, {:error, "reconciling"}, s}
     end
+  end
+
+  def handle_info({:remote_import_finished,{name,_}=actor,from,n,registration,id,result},s) do
+    response = if result==:ok and actor?(s,actor) and Policy.privileged?(s.cfg,name,"remote:import") and
+       Store.query(s.db,"SELECT registration FROM remotes WHERE name=?",[n]) == [[registration]] do
+      Store.query(s.db,"UPDATE remotes SET commit_hash=? WHERE name=? AND registration=?",[id,n,registration])
+      Store.audit(s.db,name,"remote_fetched",%{"name"=>n,"commit"=>id})
+      ok(id)
+    else
+      err("remote_import_failed")
+    end
+    GenServer.reply(from,response)
+    {:noreply,s}
   end
 
   def handle_info(:tick, s) do
@@ -160,7 +222,7 @@ defmodule Curatorium.Core do
       if manifest["build"] && not Map.has_key?(acc.build_results, revision) &&
          not Enum.any?(acc.build_jobs, fn {_, j} -> j.revision == revision end) do
         id = Policy.token()
-        task = Task.Supervisor.async_nolink(Curatorium.BuildSupervisor, fn -> Build.run(type, id, manifest) end)
+        task = Task.Supervisor.async_nolink(Curatorium.BuildSupervisor, fn -> Build.run(type, id, manifest, s.cfg["runtime_bindings"]) end)
         event = Store.event(acc.db, type, "activity", "イメージをビルド: " <> type, "start", nil, revision)
         job = %{type: type, revision: revision, id: id, network: manifest["build"]["network"], event: event}
         put_in(acc.build_jobs[task.ref], job)
@@ -325,18 +387,22 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "propose"} = request) do
     changes = request["changes"]
     title = request["title"] || "構成変更"
+    thread = request["thread"]
     with true <- is_binary(title) and String.trim(title) != "",
          true <- request["expected_epoch"] == nil or request["expected_epoch"] == s.epoch,
+         true <- request["message"] == nil or is_binary(request["message"]),
+         true <- thread == nil or (can_participate?(s,name,thread,"discussion:amend") and pending?(s,thread)),
+         true <- is_list(changes) and Enum.all?(changes, &(is_map(&1) and not Map.has_key?(&1,"implicit_cleanup"))),
          true <- authorized_changes?(s, name, changes, "propose:"),
-         {:ok, _} <- Policy.apply_changes(s.cfg, changes) do
-      id = Policy.token()
-      Store.transaction(s.db, fn ->
-        Store.query(s.db, "INSERT INTO proposals(id,epoch,actor,change,status,created,title,actor_storage) VALUES(?,?,?,?,'pending',?,?,?)",
-          [id, s.epoch, name, Jason.encode!(changes), now(), title, s.cfg["containers"][name]["storage"]])
-        Store.audit(s.db, name, "proposed", %{"id" => id, "title" => title})
-        Store.event(s.db, name, "change_proposed", title, "done", own_parent(s, name, request["parent"]), id)
-      end)
-      {ok(id), s}
+         {:ok, cfg} <- Policy.apply_changes(s.cfg, changes),
+         ops = Snapshot.operations(changes),
+         reservations = Snapshot.reservation(s.cfg,cfg),
+         bindings = Snapshot.bindings(s.cfg,ops),
+         files = Snapshot.files(cfg),
+         {:ok, preview} <- Snapshot.transition(s.cfg,files,ops,reservations,bindings),
+         semantic = Snapshot.changes(s.cfg,preview,ops),
+         true <- authorized_changes?(s,name,semantic,"propose:") do
+      save_candidate(s,name,thread,title,files,[s.head],ops,reservations,bindings,request["parent"],nil,request["message"])
     else
       {:error, reason} -> {err(reason), s}
       _ -> {err("proposal_denied"), s}
@@ -347,8 +413,10 @@ defmodule Curatorium.Core do
     title = request["title"] || "管理者による構成変更"
     with true <- name == "root" and is_binary(title) and String.trim(title) != "",
          true <- request["expected_epoch"] == s.epoch,
+         true <- is_list(changes) and Enum.all?(changes, &(is_map(&1) and not Map.has_key?(&1,"implicit_cleanup"))),
          true <- authorized_changes?(s, name, changes, "approve:"),
-         {:ok, cfg} <- Policy.apply_changes(s.cfg, changes) do
+         {:ok, cfg} <- Policy.apply_changes(s.cfg, changes),
+         true <- ConfigGit.valid_files?(Snapshot.files(cfg)) do
       apply_configuration(s, name, cfg, changes, title, nil)
     else
       {:error, reason} -> {err(reason), s}
@@ -356,25 +424,119 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "proposal_review", "id" => id}) when is_binary(id) do
-    case proposal(s, id) do
-      %{"actor" => ^name, "actor_storage" => storage} = p when storage != nil ->
-        if s.cfg["containers"][name]["storage"] == storage do
-        {ok(Map.take(p, ["id", "title", "status", "review", "epoch", "review_required"])), s}
-        else
-          {err("denied"), s}
-        end
-      _ -> {err("denied"), s}
+  defp rpc(s, name, %{"op" => "proposal_review", "id" => id} = request) when is_binary(id) do
+    if can_participate?(s,name,id,"discussion:read") do
+      p = proposal(s,id,request["commit"])
+      # Non-root participants receive discussion/review and metadata, not protected source.
+      {ok(if(p, do: Map.update!(p,"changes",fn changes ->
+        Enum.map(changes,fn c ->
+          m = c["manifest"]
+          if m && (m["name"] in ~w(root auth llm secrets) or m["endpoint"] != nil) and name != "root" do
+            put_in(c,["manifest"],Map.drop(m,~w(files build)))
+          else
+            c
+          end
+        end)
+      end))), s}
+    else
+      {err("denied"),s}
+    end
+  end
+
+  defp rpc(s,name,%{"op"=>"thread_comment","id"=>id,"body"=>body}=request)
+       when is_binary(id) and is_binary(body) and byte_size(body)>0 do
+    commit = request["commit"]
+    if can_participate?(s,name,id,"discussion:comment") and (commit == nil or proposal(s,id,commit) != nil) do
+      comment(s,id,commit,name,body)
+      {ok(),s}
+    else
+      {err("denied"),s}
+    end
+  end
+
+  defp rpc(s,name,%{"op"=>"pending_threads"}) do
+    if Policy.privileged?(s.cfg,name,"proposal:merge") or Policy.privileged?(s.cfg,name,"discussion:read") do
+      rows = Store.query(s.db,"SELECT p.id,p.title,p.latest,v.base_hash FROM proposals p JOIN proposal_versions v ON p.id=v.thread AND p.latest=v.commit_hash WHERE p.status='pending'")
+      {ok(Enum.map(rows,fn [id,title,commit,base] -> %{"id"=>id,"title"=>title,"commit"=>commit,"base"=>base,"stale"=>base != s.head} end)),s}
+    else
+      {err("denied"),s}
+    end
+  end
+
+  defp rpc(s,name,%{"op"=>"merge_proposal","id"=>id}=request) do
+    p = proposal(s,id,request["commit"])
+    if is_map(request["resolutions"] || %{}) && p && p["status"]=="pending" && (Policy.privileged?(s.cfg,name,"proposal:merge") or can_participate?(s,name,id,"discussion:amend")) do
+      merge_candidate(s,name,p,request["resolutions"] || %{})
+    else
+      {err("denied"),s}
+    end
+  end
+
+  defp rpc(s,name,%{"op"=>"remotes"}) do
+    if name=="root" or Policy.privileged?(s.cfg,name,"remote:read") do
+      {ok(Enum.map(Store.query(s.db,"SELECT name,url,ref,registration,commit_hash FROM remotes ORDER BY name"),fn [n,url,ref,registration,commit] ->
+        %{"name"=>n,"url"=>url,"ref"=>ref,"registration"=>registration,"commit"=>commit}
+      end)),s}
+    else
+      {err("denied"),s}
+    end
+  end
+  defp rpc(s,name,%{"op"=>"remote_register","name"=>n,"url"=>url,"ref"=>ref}) do
+    if name=="root" and Policy.name?(n) and valid_remote?(url,ref) do
+      Store.query(s.db,"INSERT INTO remotes VALUES(?,?,?,?,NULL) ON CONFLICT(name) DO UPDATE SET url=excluded.url,ref=excluded.ref,registration=excluded.registration,commit_hash=NULL",[n,url,ref,Policy.token()])
+      Store.audit(s.db,name,"remote_registered",%{"name"=>n,"url"=>url,"ref"=>ref})
+      {ok(),s}
+    else
+      {err("invalid_remote_or_denied"),s}
+    end
+  end
+  defp rpc(s,name,%{"op"=>"remote_remove","name"=>n}) when is_binary(n) do
+    if name=="root" do
+      Store.query(s.db,"DELETE FROM remotes WHERE name=?",[n])
+      Store.audit(s.db,name,"remote_removed",%{"name"=>n})
+      {ok(),s}
+    else
+      {err("denied"),s}
+    end
+  end
+  defp rpc(s,name,%{"op"=>"remote_files","name"=>n}=request) when is_binary(n) do
+    with true <- name=="root" or Policy.privileged?(s.cfg,name,"remote:read"),
+         [[id]] when is_binary(id) <- Store.query(s.db,"SELECT commit_hash FROM remotes WHERE name=?",[n]) do
+      files = ConfigGit.read(s.repo,id)
+      case request["path"] do
+        nil -> {ok(Enum.sort(Map.keys(files))),s}
+        path when is_binary(path) -> {ok(files[path]),s}
+        _ -> {err("invalid_path"),s}
+      end
+    else
+      _ -> {err("remote_read_denied"),s}
+    end
+  end
+  defp rpc(s,name,%{"op"=>"remote_propose","name"=>n}=request) when is_binary(n) do
+    with true <- is_map(request["resolutions"] || %{}),
+         true <- name=="root" or Policy.privileged?(s.cfg,name,"remote:propose"),
+         [[id]] when is_binary(id) <- Store.query(s.db,"SELECT commit_hash FROM remotes WHERE name=?",[n]),
+         base = ConfigGit.merge_base(s.repo,s.head,id),
+         {:ok, incoming} <- Snapshot.normalize(ConfigGit.read(s.repo,id)),
+         {:ok, old} <- Snapshot.normalize(ConfigGit.read(s.repo,base)),
+         {:ok, files} <- Snapshot.merge(old,Snapshot.files(s.cfg),incoming,request["resolutions"] || %{}),
+         {:ok, preview, reservations} <- remote_preview(s.cfg,files),
+         changes = Snapshot.changes(s.cfg,preview,[]),
+         true <- authorized_changes?(s,name,changes,"propose:") or changes==[] do
+      save_candidate(s,name, nil, "Remote: " <> n,files,[s.head,id],[],reservations,%{},request["parent"])
+    else
+      {:error,e} -> {err(e),s}
+      _ -> {err("remote_proposal_denied"),s}
     end
   end
 
   defp rpc(s, name, %{"op" => "design_context"}) do
     if Policy.privileged?(s.cfg, name, "inspect:design") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d, ~w(running type instance generation allow_privileges deny_privileges)), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint protocol instantiable)))}
+        {n, Map.merge(Map.take(d, ~w(running type instance generation allow_privileges deny_privileges)), Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint protocol instantiable)))}
       end)
       proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
-      {ok(%{"epoch" => s.epoch, "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
         "effective_privileges" => Enum.filter(Policy.privileges(), &Policy.privileged?(s.cfg, name, &1)),
@@ -390,7 +552,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "design_definition", "name" => target}) when is_binary(target) do
     definition = Policy.container(s.cfg, target) || s.cfg["types"][target]
     if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil and
-       (target == name or (definition["manifest"]["endpoint"] == nil and definition["manifest"]["name"] not in ["root", "auth", "llm"])) do
+       (target == name or (definition["manifest"]["endpoint"] == nil and definition["manifest"]["name"] not in ["root", "auth", "llm", "secrets"])) do
       {ok(definition), s}
     else
       {err("denied"), s}
@@ -400,9 +562,9 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind image network shared workspace endpoint instantiable)))}
+        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint instantiable)))}
       end)
-      {ok(%{"epoch" => s.epoch, "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"]}), s}
@@ -417,8 +579,8 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "task_history", "name" => target}) when is_binary(target) do
     if root_privilege?(s, name, "inspect") and Policy.task_snapshot(s.cfg, target) != nil do
-      rows = Store.query(s.db, "SELECT epoch,at FROM task_revisions WHERE name=? ORDER BY epoch DESC", [target])
-      {ok(%{"epoch" => s.epoch, "revisions" => Enum.map(rows, fn [epoch, at] -> %{"epoch" => epoch, "at" => at} end)}), s}
+      rows = Store.query(s.db, "SELECT epoch,at,commit_hash FROM task_revisions WHERE name=? ORDER BY epoch DESC", [target])
+      {ok(%{"epoch" => s.epoch, "revisions" => Enum.map(rows, fn [epoch, at, hash] -> %{"epoch" => epoch, "at" => at, "commit"=>hash} end)}), s}
     else
       {err("denied_or_not_task"), s}
     end
@@ -427,7 +589,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "task_revision", "name" => target, "revision" => revision})
       when is_binary(target) and is_integer(revision) and revision >= 0 and revision <= 9_223_372_036_854_775_807 do
     if root_privilege?(s, name, "inspect") and Policy.task_snapshot(s.cfg, target) != nil do
-      case Store.task_revision(s.db, target, revision) do
+      case Store.task_revision(s.db, s.repo, target, revision) do
         nil -> {err("revision_not_found"), s}
         item -> {ok(Map.merge(item, %{"current_epoch" => s.epoch, "current" => Policy.task_snapshot(s.cfg, target)})), s}
       end
@@ -442,7 +604,7 @@ defmodule Curatorium.Core do
       Enum.all?(~w(define state privilege access message_access), &root_privilege?(s, name, "approve:" <> &1))
     if authorized do
       if expected == s.epoch do
-        case Store.task_revision(s.db, target, revision) do
+        case Store.task_revision(s.db, s.repo, target, revision) do
           nil -> {err("revision_not_found"), s}
           %{"snapshot" => snapshot} ->
             case Policy.restore_task(s.cfg, target, snapshot) do
@@ -460,17 +622,17 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "proposals"}) do
     if root_privilege?(s, name, "inspect") do
-      rows = Store.query(s.db, "SELECT id,epoch,actor,status,created,decided,title FROM proposals ORDER BY created DESC")
-      {ok(Enum.map(rows, fn [id, epoch, actor, status, created, decided, title] ->
-        %{"title" => title, "id" => id, "epoch" => epoch, "actor" => actor, "status" => status, "created" => created, "decided" => decided}
+      rows = Store.query(s.db, "SELECT id,actor,status,created,decided,title,latest FROM proposals ORDER BY created DESC")
+      {ok(Enum.map(rows, fn [id, actor, status, created, decided, title, commit] ->
+        %{"title" => title, "id" => id, "actor" => actor, "status" => status, "created" => created, "decided" => decided, "commit"=>commit}
       end)), s}
     else
       {err("denied"), s}
     end
   end
 
-  defp rpc(s, name, %{"op" => "proposal", "id" => id}) when is_binary(id) do
-    if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id)), s}, else: {err("denied"), s}
+  defp rpc(s, name, %{"op" => "proposal", "id" => id}=request) when is_binary(id) do
+    if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id, request["commit"])), s}, else: {err("denied"), s}
   end
 
   defp rpc(s, name, %{"op" => "audit"} = request) do
@@ -481,14 +643,13 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "record_review", "id" => id, "review" => review} = request)
-      when is_binary(id) and is_binary(review) and byte_size(review) > 0 do
-    p = proposal(s, id)
-    if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["epoch"] == s.epoch and request["epoch"] == s.epoch do
+  defp rpc(s, name, %{"op" => "record_review", "id" => id, "commit"=>commit, "review" => review} = request)
+      when is_binary(id) and is_binary(commit) and is_binary(review) and byte_size(review) > 0 do
+    p = proposal(s, id, commit)
+    if root_privilege?(s, name, "review") and p != nil and p["status"] == "pending" and p["base"] == s.head and request["epoch"] == s.epoch do
       Store.transaction(s.db, fn ->
-        Store.query(s.db, "UPDATE proposals SET review=? WHERE id=? AND status='pending' AND epoch=?",
-          [review, id, s.epoch])
-        Store.audit(s.db, name, "review_recorded", %{"id" => id})
+        Store.query(s.db,"INSERT INTO proposal_reviews(thread,commit_hash,epoch,actor,at,review) VALUES(?,?,?,?,?,?)",[id,commit,s.epoch,name,now(),review])
+        Store.audit(s.db, name, "review_recorded", %{"id" => id,"commit"=>commit})
       end)
       {ok(), s}
     else
@@ -496,13 +657,12 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "decide", "id" => id, "approve" => approve} = request)
-      when is_binary(id) and is_boolean(approve) do
-    p = proposal(s, id)
-    if p && p["status"] == "pending" && name == "root" &&
-      authorized_changes?(s, name, p["changes"], "approve:") &&
-      (not approve or (request["expected_epoch"] == s.epoch and p["epoch"] == s.epoch and
-        (not p["review_required"] or matching_review?(p, request)))) do
+  defp rpc(s, name, %{"op" => "decide", "id" => id, "commit"=>commit, "approve" => approve} = request)
+      when is_binary(id) and is_binary(commit) and is_boolean(approve) do
+    p = proposal(s, id, commit)
+    if p && p["status"] == "pending" && name == "root" && Policy.privileged?(s.cfg,name,"inspect") &&
+      (not approve or (request["expected_epoch"] == s.epoch and p["base"] == s.head and
+        (not p["review_required"] or (p["review_epoch"]==s.epoch and matching_review?(p, request))))) do
       decide(s, name, p, approve)
     else
       {err("decision_denied"), s}
@@ -551,14 +711,14 @@ defmodule Curatorium.Core do
     Map.new(s.cfg["types"], fn {type, d} ->
       result = Map.get(Map.get(s, :build_results, %{}), d["revision"])
       state = cond do
-        d["manifest"]["build"] == nil -> "ready"
+        d["manifest"]["build"] == nil -> if(s.cfg["runtime_bindings"][d["manifest"]["runtime"]], do: "ready", else: "runtime_not_available")
         result && result["image"] -> "ready"
         result -> "build_failed"
         true -> "building"
       end
-      {type, Map.merge(Map.take(d["manifest"], ~w(kind image network shared workspace endpoint instantiable protocol)),
+      {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint instantiable protocol)),
         %{"revision" => d["revision"], "build_status" => state, "build_result" => result,
-          "has_build" => d["manifest"]["build"] != nil})}
+          "resolved_image" => s.cfg["runtime_bindings"][d["manifest"]["runtime"]], "has_build" => d["manifest"]["build"] != nil})}
     end)
   end
 
@@ -581,91 +741,171 @@ defmodule Curatorium.Core do
 
   defp authorized_changes?(s, name, changes, prefix) when is_list(changes) and changes != [] do
     Enum.all?(changes, fn
+      %{"action" => action,"implicit_cleanup"=>true} when action in ~w(instance_privilege instance_access instance_message_access) ->
+        Policy.privileged?(s.cfg,name,prefix <> "destroy_instance")
       %{"action" => action} -> action in Policy.actions() and Policy.privileged?(s.cfg, name, prefix <> action)
       _ -> false
     end)
   end
   defp authorized_changes?(_, _, _, _), do: false
 
-  defp proposal(s, id) do
-    case Store.query(s.db, "SELECT id,epoch,actor,change,review,status,created,decided,title,actor_storage FROM proposals WHERE id=?", [id]) do
-      [[id, epoch, actor, change, review, status, created, decided, title, actor_storage]] ->
-        changes = Jason.decode!(change)
-        %{"id" => id, "epoch" => epoch, "actor" => actor, "changes" => changes,
-          "actor_storage" => actor_storage, "title" => title, "review_required" => Policy.review_required?(changes),
-          "review" => review, "status" => status, "created" => created, "decided" => decided}
-      [] -> nil
+  defp pending?(s,id), do: Store.query(s.db,"SELECT status FROM proposals WHERE id=?",[id]) == [["pending"]]
+  defp can_participate?(s,name,id,privilege) when is_binary(id) do
+    case Store.query(s.db,"SELECT actor,actor_storage FROM proposals WHERE id=?",[id]) do
+      [[actor,storage]] -> name=="root" or Policy.privileged?(s.cfg,name,privilege) or
+        (actor==name and s.cfg["containers"][name]["storage"]==storage)
+      _ -> false
+    end
+  end
+  defp can_participate?(_,_,_,_), do: false
+
+  defp comment(s,id,commit,actor,body) do
+    Store.query(s.db,"INSERT INTO proposal_comments(thread,commit_hash,actor,at,body) VALUES(?,?,?,?,?)",[id,commit,actor,now(),body])
+  end
+
+  defp proposal(s,id,requested) do
+    with [[actor,storage,title,status,created,decided,latest,selected]] <- Store.query(s.db,"SELECT actor,actor_storage,title,status,created,decided,latest,selected FROM proposals WHERE id=?",[id]),
+         commit = requested || selected || latest,
+         [[base,author,author_storage,epoch,ops,reservations,bindings]] <- Store.query(s.db,"SELECT base_hash,actor,actor_storage,epoch,operations,reservations,bindings FROM proposal_versions WHERE thread=? AND commit_hash=?",[id,commit]) do
+      ops = Jason.decode!(ops)
+      base_files = if base==s.head, do: Snapshot.files(s.cfg), else: ConfigGit.read(s.repo,base)
+      changes = Snapshot.diff(base_files,ConfigGit.read(s.repo,commit),ops)
+      versions = for [hash,b,a,at] <- Store.query(s.db,"SELECT commit_hash,base_hash,actor,created FROM proposal_versions WHERE thread=? ORDER BY rowid",[id]),
+        do: %{"commit"=>hash,"base"=>b,"actor"=>a,"created"=>at}
+      comments = for [hash,a,at,body] <- Store.query(s.db,"SELECT commit_hash,actor,at,body FROM proposal_comments WHERE thread=? ORDER BY id",[id]),
+        do: %{"commit"=>hash,"actor"=>a,"at"=>at,"body"=>body}
+      reviews = for [a,at,e,r] <- Store.query(s.db,"SELECT actor,at,epoch,review FROM proposal_reviews WHERE thread=? AND commit_hash=? ORDER BY id",[id,commit]),
+        do: %{"actor"=>a,"at"=>at,"epoch"=>e,"review"=>r}
+      last = List.last(reviews) || %{}
+      %{"id"=>id,"actor"=>author,"actor_storage"=>author_storage,"thread_actor"=>actor,"thread_storage"=>storage,"title"=>title,
+        "status"=>status,"created"=>created,"decided"=>decided,"commit"=>commit,"latest"=>latest,"selected"=>selected,"base"=>base,
+        "head"=>s.head,"stale"=>base != s.head,"epoch"=>s.epoch,"created_epoch"=>epoch,"changes"=>changes,
+        "operations"=>ops,"reservations"=>Jason.decode!(reservations),"bindings"=>Jason.decode!(bindings),
+        "review_required"=>Policy.review_required?(changes) or changes==[],"review"=>last["review"],"review_epoch"=>last["epoch"],
+        "versions"=>versions,"comments"=>comments,"reviews"=>reviews}
+    else
+      _ -> nil
+    end
+  end
+
+  defp save_candidate(s,name,thread,title,files,parents,ops,reservations,bindings,parent,author \\ nil,message \\ nil) do
+    author = author || name
+    id = thread || Policy.token()
+    commit = ConfigGit.commit(s.repo,files,parents,title <> "
+" <> Snapshot.json(%{"operations"=>ops,"reservations"=>reservations,"bindings"=>bindings}))
+    Store.transaction(s.db,fn ->
+      unless thread do
+        Store.query(s.db,"INSERT INTO proposals(id,actor,actor_storage,title,status,created,latest) VALUES(?,?,?,?,'pending',?,?)",
+          [id,name,s.cfg["containers"][name]["storage"],title,now(),commit])
+      end
+      Store.query(s.db,"INSERT INTO proposal_versions VALUES(?,?,?,?,?,?,?,?,?,?)",[id,commit,s.head,author,s.cfg["containers"][author]["storage"],now(),s.epoch,
+        Jason.encode!(ops),Jason.encode!(reservations),Jason.encode!(bindings)])
+      Store.query(s.db,"UPDATE proposals SET latest=? WHERE id=?",[commit,id])
+      if author != name, do: comment(s,id,commit,name,"統合候補を追加")
+      if is_binary(message) and String.trim(message) != "", do: comment(s,id,commit,name,message)
+      Store.audit(s.db,name,"proposed",%{"id"=>id,"commit"=>commit,"title"=>title})
+      Store.event(s.db,name,"change_proposed",title,"done",own_parent(s,name,parent),id)
+    end)
+    {ok(id),s}
+  end
+
+  defp merge_candidate(s,name,p,resolutions) do
+    if p["base"]==s.head do
+      {ok(p["id"]),s}
+    else
+      with true <- s.cfg["containers"][p["actor"]]["storage"] == p["actor_storage"],
+           {:ok, files} <- Snapshot.merge(ConfigGit.read(s.repo,p["base"]),Snapshot.files(s.cfg),ConfigGit.read(s.repo,p["commit"]),resolutions),
+           {:ok, preview} <- Snapshot.transition(s.cfg,files,p["operations"],p["reservations"],p["bindings"]),
+           changes = Snapshot.changes(s.cfg,preview,p["operations"]),
+           true <- authorized_changes?(s,p["actor"],changes,"propose:") or changes==[] do
+        save_candidate(s,name,p["id"],p["title"],files,[s.head,p["commit"]],p["operations"],p["reservations"],p["bindings"],nil,p["actor"])
+      else
+        {:error,reason} ->
+          comment(s,p["id"],p["commit"],name,Jason.encode!(%{"merge_conflict"=>reason,"head"=>s.head}))
+          {err(reason),s}
+        _ -> {err("merge_denied"),s}
+      end
+    end
+  end
+
+  defp valid_remote?(url,ref) when is_binary(url) and is_binary(ref) do
+    uri = URI.parse(url)
+    uri.scheme=="https" and is_binary(uri.host) and uri.userinfo==nil and uri.fragment==nil and uri.query==nil and
+      uri.port==443 and Regex.match?(~r/\Arefs\/heads\/[A-Za-z0-9][A-Za-z0-9._\/-]*\z/,ref) and not String.contains?(ref,["..","//","@{"])
+  end
+  defp valid_remote?(_, _), do: false
+
+  defp remote_preview(cfg,files) do
+    # New registrations are assigned locally, not imported from the publisher.
+    with {:ok, next} <- Snapshot.transition(cfg,files,[],%{},%{}) do
+      {:ok,next,Snapshot.reservation(cfg,next)}
     end
   end
 
   defp decide(s, name, p, false) do
     Store.transaction(s.db, fn ->
-      Store.query(s.db, "UPDATE proposals SET status='rejected',decided=? WHERE id=?", [now(), p["id"]])
-      Store.audit(s.db, name, "rejected", %{"id" => p["id"]})
+      Store.query(s.db, "UPDATE proposals SET status='rejected',decided=?,selected=? WHERE id=?", [now(),p["commit"],p["id"]])
+      Store.audit(s.db, name, "rejected", %{"id" => p["id"],"commit"=>p["commit"]})
       Store.event(s.db, name, "change_rejected", p["title"], "done", nil, p["id"])
     end)
     {ok(), s}
   end
 
   defp decide(s, name, p, true) do
-    with true <- authorized_changes?(s, p["actor"], p["changes"], "propose:"),
-         {:ok, cfg} <- Policy.apply_changes(s.cfg, p["changes"]) do
-      apply_configuration(s, name, cfg, p["changes"], p["title"], p["id"])
+    with true <- s.cfg["containers"][p["actor"]]["storage"] == p["actor_storage"],
+         {:ok,cfg} <- Snapshot.transition(s.cfg,ConfigGit.read(s.repo,p["commit"]),p["operations"],p["reservations"],p["bindings"]),
+         changes = Snapshot.changes(s.cfg,cfg,p["operations"]),
+         true <- (authorized_changes?(s,p["actor"],changes,"propose:") and authorized_changes?(s,name,changes,"approve:")) or changes==[],
+         true <- changes == p["changes"] do
+      apply_configuration(s,name,cfg,changes,p["title"],p["id"],p["commit"])
     else
       _ -> {err("approval_requires_current_review_authorization"), s}
     end
   end
 
-  defp apply_configuration(s, actor, cfg, changes, title, proposal_id) do
+  defp apply_configuration(s, actor, cfg, changes, title, proposal_id, candidate \\ nil) do
     epoch = s.epoch + 1
+    files = Snapshot.files(cfg)
+    # A merge commit with no tree changes still records the accepted distribution ancestor.
+    merge = candidate != nil and length(ConfigGit.parents(s.repo,candidate)) > 1
+    head = cond do
+      files == Snapshot.files(s.cfg) and not merge -> s.head
+      candidate -> candidate
+      true -> ConfigGit.commit(s.repo,files,[s.head],title)
+    end
     Store.transaction(s.db, fn ->
       Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
-      Store.record_task_revisions(s.db, epoch, cfg)
+      Store.query(s.db,"UPDATE config_head SET commit_hash=? WHERE id=1",[head])
+      Store.record_task_revisions(s.db, epoch, cfg, s.repo, head, s.cfg)
       if proposal_id do
-        Store.query(s.db, "UPDATE proposals SET status='approved',decided=? WHERE id=?", [now(), proposal_id])
+        Store.query(s.db, "UPDATE proposals SET status='approved',decided=?,selected=? WHERE id=?", [now(),candidate,proposal_id])
       end
-      rebase_pending(s, cfg, epoch)
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
       Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
       prune_messages(s, cfg)
+      if head != s.head do
+        next = %{s|cfg: cfg}
+        for target <- cfg["hooks"], Policy.active?(cfg,target), do: enqueue(next,"$hook",target,%{"type"=>"configuration_changed","head"=>head})
+      end
       Store.audit(s.db, actor, if(proposal_id, do: "approved", else: "applied_directly"),
-        %{"id" => proposal_id, "epoch" => epoch, "title" => title, "changes" => Enum.map(changes, & &1["action"])})
+        %{"id" => proposal_id, "epoch" => epoch, "head"=>head,"title" => title, "changes" => Enum.map(changes, & &1["action"])})
       Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id)
     end)
-    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), configuration_committed(s, cfg, epoch)}
-  end
-
-  defp rebase_pending(s, cfg, epoch) do
-    current = %{s | cfg: cfg}
-    for [id, actor, document] <- Store.query(s.db, "SELECT id,actor,change FROM proposals WHERE status='pending'") do
-      changes = Jason.decode!(document)
-      if s.cfg["containers"][actor]["storage"] == cfg["containers"][actor]["storage"] and authorized_changes?(current, actor, changes, "propose:") and match?({:ok, _}, Policy.apply_changes(cfg, changes)) do
-        Store.query(s.db, "UPDATE proposals SET epoch=?,review=NULL WHERE id=?", [epoch, id])
-      else
-        Store.query(s.db, "UPDATE proposals SET status='stale',decided=? WHERE id=?", [now(), id])
-      end
-    end
+    if head != s.head, do: ConfigGit.publish(s.repo,head)
+    {ok(%{"epoch" => epoch, "head"=>head,"runtime" => "reconciling"}), configuration_committed(%{s|head: head}, cfg, epoch)}
   end
 
   defp rollback_task(s, actor, target, revision, cfg) do
-    epoch = s.epoch + 1
-    Store.transaction(s.db, fn ->
-      Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
-      Store.record_task_revisions(s.db, epoch, cfg)
-      rebase_pending(s, cfg, epoch)
-      Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
-      Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
-      prune_messages(s, cfg)
-      Store.audit(s.db, actor, "task_rolled_back", %{"name" => target, "revision" => revision, "epoch" => epoch})
-      Store.event(s.db, actor, "task_rolled_back", nil, "done", nil, target)
-    end)
-    {ok(%{"epoch" => epoch, "runtime" => "reconciling"}), configuration_committed(s, cfg, epoch)}
+    {reply,next} = apply_configuration(s,actor,cfg,Snapshot.changes(s.cfg,cfg,[]),"Rollback #{target} to #{revision}",nil)
+    Store.audit(s.db,actor,"task_rolled_back",%{"name"=>target,"revision"=>revision,"epoch"=>next.epoch})
+    Store.event(s.db,actor,"task_rolled_back",nil,"done",nil,target)
+    {reply,next}
   end
 
   defp prune_messages(s, cfg) do
     for [from, to] <- Store.query(s.db, "SELECT DISTINCT sender,target FROM messages") do
-      if not Policy.allowed?(cfg, "messages", from, to) or
-         Policy.identity(s.cfg, from) != Policy.identity(cfg, from) or Policy.identity(s.cfg, to) != Policy.identity(cfg, to) do
+      if (from=="$hook" and (to not in cfg["hooks"] or Policy.identity(s.cfg,to) != Policy.identity(cfg,to))) or (from != "$hook" and (not Policy.allowed?(cfg, "messages", from, to) or
+         Policy.identity(s.cfg, from) != Policy.identity(cfg, from) or Policy.identity(s.cfg, to) != Policy.identity(cfg, to))) do
         Store.query(s.db, "DELETE FROM messages WHERE sender=? AND target=?", [from, to])
       end
     end
@@ -682,7 +922,7 @@ defmodule Curatorium.Core do
   defp enqueue(s, sender, target, body, parent \\ nil) do
     encoded = Jason.encode!(body)
     event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
-    identity = if sender == "$scheduler", do: %{"type" => "$scheduler", "instance" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
+    identity = if sender in ["$scheduler","$hook"], do: %{"type" => sender, "instance" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
     Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id,source_identity) VALUES(?,?,?,?,?)", [sender, target, encoded, event_id, Jason.encode!(identity)])
     ok()
   end

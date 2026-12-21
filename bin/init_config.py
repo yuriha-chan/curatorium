@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -32,9 +33,12 @@ def main():
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
         ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
         ("shell", "service", "shell.py", ["sdk.py"], False, None),
+        ("secrets", "service", "secrets_service.py", ["sdk.py"], False, None),
+        ("git-fetch", "service", "git_fetch.py", ["sdk.py"], False, None),
+        ("integrator", "task", "integrator.py", ["sdk.py"], False, None),
     ]:
         manifests.append({
-            "name": name, "kind": kind, "image": image, "command": ["python3", "/curatorium/code/" + script],
+            "name": name, "kind": kind, "runtime": "python", "command": ["python3", "/curatorium/code/" + script],
             "files": {f: (ROOT / "initial" / f).read_text() for f in [script, *files]},
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
             "network": network, "shared": False, "endpoint": endpoint, **({"workspace": True} if name in ("shell", "dialogue") else {})
@@ -44,15 +48,31 @@ def main():
             manifest["instantiable"] = True
         if manifest["name"] == "http":
             manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; response has status, content_type, body_base64. An access grant also installs standard http_proxy/https_proxy (HTTP/CONNECT to public ports 80/443) in the caller.'
+        if manifest["name"] == "secrets":
+            manifest["trace_connections"] = False
+            manifest["protocol"] = 'Authorized consumer: {"op":"get","name":"secret-name"} returns {"ok":"value"} if permitted by the service ACL. Never include a value in events, dialogue, proposals or tool results.'
         if manifest["name"] == "auth":
             manifest["trace_connections"] = False
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
-               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "shell")]]
-    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream", "inspect:design",
-                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access")]]})
+               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "shell"), ("root", "secrets"), ("root", "git-fetch"), ("dialogue", "git-fetch"), ("git-fetch", "http")]]
+    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream", "inspect:design", "discussion:read", "discussion:comment", "discussion:amend", "remote:read", "remote:propose",
+                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access", "hooks")]]})
+    changes.extend([
+        {"action": "privilege", "name": "git-fetch", "privileges": ["remote:read", "remote:import"]},
+        {"action": "privilege", "name": "integrator", "privileges": ["proposal:merge"]},
+        {"action": "hooks", "targets": ["integrator"]},
+    ])
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path = Path(os.environ.get("CURATORIUM_RUNTIMES") or args.output.parent / "runtimes.json")
+    if not runtime_path.exists():
+        runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        with runtime_path.open("x") as file:
+            json.dump({"python": image}, file, indent=2)
+        runtime_path.chmod(0o600)
+    elif json.loads(runtime_path.read_text()).get("python") != image:
+        raise SystemExit("python runtime mapping already exists with a different image ID: update it as infrastructure maintainer")
     with args.output.open("x") as file:
         json.dump({"manifests": manifests, "changes": changes}, file, ensure_ascii=False, indent=2)
 

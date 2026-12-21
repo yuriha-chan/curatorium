@@ -8,7 +8,7 @@ defmodule Curatorium.ApprovalTest do
   end
 
   defp task(cfg, name, endpoint) do
-    manifest = %{"name" => name, "kind" => "task", "image" => "sha256:" <> String.duplicate("a", 64),
+    manifest = %{"name" => name, "kind" => "task", "runtime" => "python",
       "command" => ["python3", "/curatorium/code/main.py"], "files" => %{"main.py" => "pass"},
       "security" => "Isolated.", "network" => false, "shared" => false, "endpoint" => endpoint}
     cfg
@@ -21,66 +21,48 @@ defmodule Curatorium.ApprovalTest do
     Core.handle_call({:rpc, actor, request}, self(), state)
   end
 
-  test "state-only approval, atomic mixed proposals, direct root changes and review rebasing" do
+  defp call(s,name,request) do
+    {:reply, reply, next} = rpc(s,name,request)
+    {reply,next}
+  end
+
+  defp approve(s,id,commit,review) do
+    digest = if review, do: Base.encode16(:crypto.hash(:sha256,review),case: :lower)
+    call(s,"root",%{"op"=>"decide","id"=>id,"commit"=>commit,"approve"=>true,"expected_epoch"=>s.epoch,"review_digest"=>digest})
+  end
+
+  test "Git candidates, exact review, state-only approval and three-way semantic merge in a thread" do
     db = Store.open(":memory:")
     cfg = Policy.empty()
       |> task("root", "admin")
       |> task("dialogue", "user")
       |> task("worker", nil)
-      |> change(%{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
-      |> change(%{"action" => "privilege", "name" => "dialogue", "privileges" => ["propose:state", "propose:privilege"]})
-    Store.transaction(db, fn ->
-      Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(cfg)])
-      Store.record_task_revisions(db, 0, cfg)
-    end)
-    state = %{db: db, epoch: 0, cfg: cfg, offers: %{}, relays: %{}, runtime: %{status: %{}}}
-    stop = %{"action" => "state", "name" => "worker", "running" => false}
-    privileges = %{"action" => "privilege", "name" => "worker", "privileges" => ["events:read"]}
-    assert {:reply, %{"ok" => id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [stop, privileges], "title" => "Update worker"})
-    assert {:reply, %{"ok" => state_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [stop], "title" => "Stop worker"})
-    assert {:reply, %{"error" => "decision_denied"}, ^state} =
-      rpc(state, "root", %{"op" => "decide", "id" => id, "approve" => true, "expected_epoch" => 0})
-    review = "Review of combined changes"
-    assert {:reply, %{"ok" => single_id}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "changes" => [privileges]})
-    assert {:reply, %{"error" => "denied"}, ^state} =
-      rpc(state, "root", %{"op" => "record_review", "id" => single_id, "review" => review})
-    assert {:reply, %{"error" => "proposal_denied"}, ^state} = rpc(state, "dialogue", %{"op" => "propose", "change" => privileges})
-    assert {:reply, %{"error" => "denied"}, ^state} =
-      rpc(state, "root", %{"op" => "record_review", "id" => id, "review" => review})
-    assert {:reply, %{"ok" => true}, ^state} =
-      rpc(state, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 0})
-    assert {:reply, %{"ok" => %{"epoch" => 1}}, updated} =
-      rpc(state, "root", %{"op" => "decide", "id" => state_id, "approve" => true, "expected_epoch" => 0})
-    assert {:reply, %{"error" => "denied"}, ^updated} =
-      rpc(updated, "root", %{"op" => "record_review", "id" => single_id, "review" => review})
-    assert not updated.cfg["containers"]["worker"]["running"]
-    assert_receive :reconcile
-    assert {:reply, %{"ok" => %{"review" => nil, "epoch" => 1, "status" => "pending"}}, ^updated} =
-      rpc(updated, "dialogue", %{"op" => "proposal_review", "id" => id})
-    assert {:reply, %{"error" => "denied"}, ^updated} =
-      rpc(updated, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 0})
-    assert {:reply, %{"ok" => true}, ^updated} =
-      rpc(updated, "root", %{"op" => "record_review", "id" => id, "review" => review, "epoch" => 1})
-    digest = Base.encode16(:crypto.hash(:sha256, review), case: :lower)
-    approval = %{"op" => "decide", "id" => id, "approve" => true, "expected_epoch" => 1, "review_digest" => digest}
-    assert {:reply, %{"error" => "decision_denied"}, ^updated} = rpc(updated, "dialogue", approval)
-    assert {:reply, %{"ok" => %{"epoch" => 2}}, applied} = rpc(updated, "root", approval)
-    assert applied.cfg["privileges"]["worker"] == ["events:read"]
-    assert_receive :reconcile
-    direct = %{"op" => "apply_changes", "changes" => [%{stop | "running" => true}, %{privileges | "privileges" => []}], "expected_epoch" => 2}
-    assert {:reply, %{"error" => "direct_change_denied_or_stale"}, ^applied} = rpc(applied, "dialogue", direct)
-    assert {:reply, %{"ok" => %{"epoch" => 3}}, final} = rpc(applied, "root", direct)
-    assert final.cfg["containers"]["worker"]["running"]
-    assert final.cfg["privileges"]["worker"] == []
-    assert {:reply, %{"ok" => final_id}, ^final} = rpc(final, "root", %{"op" => "propose", "changes" => [privileges]})
-    assert {:reply, %{"ok" => true}, ^final} =
-      rpc(final, "root", %{"op" => "record_review", "id" => final_id, "review" => review, "epoch" => 3})
-    assert_receive :reconcile
-    assert [["applied_directly"]] == Store.query(db, "SELECT event FROM audit WHERE event='applied_directly'")
-    single_approval = %{"op" => "decide", "id" => final_id, "approve" => true, "review_digest" => digest}
-    assert {:reply, %{"error" => "decision_denied"}, ^final} = rpc(final, "root", single_approval)
-    assert {:reply, %{"ok" => %{"epoch" => 4}}, _} = rpc(final, "root", Map.put(single_approval, "expected_epoch", 3))
-    assert_receive :reconcile
-    :ok = Exqlite.Sqlite3.close(db)
+      |> change(%{"action"=>"privilege","name"=>"root","privileges"=>Policy.privileges()})
+      |> change(%{"action"=>"privilege","name"=>"dialogue","privileges"=>~w(propose:state propose:privilege discussion:comment discussion:amend)})
+    Store.query(db,"INSERT INTO config VALUES(1,0,?)",[Jason.encode!(cfg)])
+    s = Curatorium.TestConfig.state(db,cfg,0)
+    privilege = fn p -> %{"action"=>"privilege","name"=>"worker","privileges"=>p} end
+    assert {%{"ok"=>id},^s} = call(s,"dialogue",%{"op"=>"propose","changes"=>[privilege.(["events:read"])],"title"=>"read"})
+    assert {%{"ok"=>%{"commit"=>candidate}},^s} = call(s,"root",%{"op"=>"proposal","id"=>id})
+    assert {%{"error"=>"decision_denied"},^s} = approve(s,id,candidate,nil)
+    assert {%{"ok"=>true},^s} = call(s,"root",%{"op"=>"record_review","id"=>id,"commit"=>candidate,"epoch"=>0,"review"=>"review"})
+    assert {%{"ok"=>true},^s} = call(s,"dialogue",%{"op"=>"thread_comment","id"=>id,"body"=>"comment"})
+    assert {%{"ok"=>%{"epoch"=>1}},s1} = call(s,"root",%{"op"=>"apply_changes","changes"=>[privilege.(["events:stream"])],"expected_epoch"=>0})
+    assert {%{"error"=>"decision_denied"},^s1} = approve(s1,id,candidate,"review")
+    assert {%{"ok"=>^id},^s1} = call(s1,"dialogue",%{"op"=>"merge_proposal","id"=>id,"commit"=>candidate})
+    assert {%{"ok"=>%{"commit"=>merged,"versions"=>[_,_],"review"=>nil,"comments"=>[_|_]}},^s1} = call(s1,"root",%{"op"=>"proposal","id"=>id})
+    assert Curatorium.ConfigGit.parents(s1.repo,merged) == [s1.head,candidate]
+    assert {%{"ok"=>true},^s1} = call(s1,"root",%{"op"=>"record_review","id"=>id,"commit"=>merged,"epoch"=>1,"review"=>"merged review"})
+    assert {%{"error"=>"decision_denied"},^s1} = approve(s1,id,merged,"review")
+    assert {%{"ok"=>%{"epoch"=>2}},s2} = approve(s1,id,merged,"merged review")
+    assert Enum.sort(s2.cfg["privileges"]["worker"]) == ~w(events:read events:stream)
+    assert s2.head == merged
+    assert Curatorium.ConfigGit.read(s2.repo,s2.head) == Curatorium.Snapshot.files(s2.cfg)
+    assert {%{"ok"=>stop},^s2} = call(s2,"dialogue",%{"op"=>"propose","changes"=>[%{"action"=>"state","name"=>"worker","running"=>false}]})
+    assert {%{"ok"=>%{"commit"=>stop_commit,"review_required"=>false}},^s2} = call(s2,"root",%{"op"=>"proposal","id"=>stop})
+    assert {%{"ok"=>%{"epoch"=>3}},s3} = approve(s2,stop,stop_commit,nil)
+    assert s3.head==s2.head
+    refute s3.cfg["containers"]["worker"]["running"]
+    Exqlite.Sqlite3.close(db)
   end
 end

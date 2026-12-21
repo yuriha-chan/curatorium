@@ -12,7 +12,7 @@ defmodule Curatorium.ResourcePolicyTest do
   end
 
   defp define(cfg, name, kind) do
-    m = %{"name" => name, "kind" => kind, "image" => "sha256:" <> String.duplicate("a", 64),
+    m = %{"name" => name, "kind" => kind, "runtime" => "python",
       "command" => ["python3"], "files" => %{"main.py" => "pass"},
       "security" => "Isolated.", "network" => false, "shared" => true, "endpoint" => nil}
     {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "define", "manifest" => m})

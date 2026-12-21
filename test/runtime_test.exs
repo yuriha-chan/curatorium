@@ -5,11 +5,12 @@ defmodule Curatorium.RuntimeTest do
   test "Core processes commits while runtime is busy and reconciles only the latest epoch next" do
     path = Path.join(System.tmp_dir!(), "curatorium-core-" <> Policy.token())
     File.mkdir_p!(path)
+    File.write!(Path.join(path,"runtimes.json"),Jason.encode!(%{"python"=>"sha256:"<>String.duplicate("a",64)}))
     previous = System.get_env("CURATORIUM_DATA")
     System.put_env("CURATORIUM_DATA", path)
 
     cfg = Map.put(Policy.empty(), "instance", "test")
-    manifest = %{"name" => "root", "kind" => "task", "image" => "sha256:" <> String.duplicate("a", 64),
+    manifest = %{"name" => "root", "kind" => "task", "runtime" => "python",
       "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "Admin",
       "network" => false, "shared" => false, "endpoint" => "admin"}
     {:ok, cfg} = Policy.apply_changes(cfg, [

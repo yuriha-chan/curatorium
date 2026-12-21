@@ -8,6 +8,15 @@ defmodule Curatorium.Runtime do
   def run_dir, do: Path.expand(System.get_env("CURATORIUM_RUN") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "curatorium"))
   def socket_path, do: System.get_env("CURATORIUM_PODMAN_SOCKET") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "podman/podman.sock")
 
+  def runtimes do
+    path = System.get_env("CURATORIUM_RUNTIMES") || Path.join(data_dir(), "runtimes.json")
+    bindings = File.read!(path) |> Jason.decode!()
+    true = is_map(bindings) and Enum.all?(bindings, fn {name,id} ->
+      Policy.name?(name) and is_binary(id) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/,id)
+    end)
+    bindings
+  end
+
   def init(_) do
     data = data_dir()
     run = run_dir()
@@ -74,7 +83,7 @@ defmodule Curatorium.Runtime do
     Enum.reduce_while(desired, runtime, fn {name, definition}, rt ->
       if current?(rt) do
         proxy = proxy_enabled?(cfg, name)
-        {effective, build_status} = effective_definition(definition, cfg["build_results"])
+        {effective, build_status} = effective_definition(definition, cfg["build_results"], cfg["runtime_bindings"])
         {status, rt} = reconcile_one(rt, cfg["instance"], name, effective, proxy)
         status = if status == "stopped" and build_status != nil, do: build_status, else: status
         send(core, {:runtime_status, epoch, name, status})
@@ -85,10 +94,14 @@ defmodule Curatorium.Runtime do
     end)
   end
 
-  def effective_definition(definition, build_results) do
+  def effective_definition(definition, build_results, runtimes) do
     result = build_results[definition["revision"]]
     cond do
-      definition["manifest"]["build"] == nil -> {definition, nil}
+      definition["manifest"]["build"] == nil ->
+        case runtimes[definition["manifest"]["runtime"]] do
+          nil -> {Map.put(definition, "running", false), "runtime_not_available"}
+          image -> {put_in(definition, ["manifest", "image"], image), nil}
+        end
       result && result["image"] -> {put_in(definition, ["manifest", "image"], result["image"]), nil}
       true -> {Map.put(definition, "running", false), if(result, do: "build_failed", else: "building")}
     end

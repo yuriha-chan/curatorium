@@ -2,12 +2,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 import hashlib, os, shlex, json, base64
 base = Path(__file__).resolve().parent.parent / "priv" / "static"
-image = 'sha256:' + 'a'*64
+runtime = 'python'
 def definition(name,kind='task',endpoint=None):
-    return dict(manifest=dict(name=name,kind=kind,image=image,command=['python3','/curatorium/code/main.py'],files={'main.py':'print("hi")','helper.py':'hi'},security='security',network=False,shared=False,endpoint=endpoint),running=True,generation='g1')
+    return dict(manifest=dict(name=name,kind=kind,runtime=runtime,command=['python3','/curatorium/code/main.py'],files={'main.py':'print("hi")','helper.py':'hi'},security='security',network=False,shared=False,endpoint=endpoint),running=True,generation='g1')
 defs={name:definition(name,kind,endpoint) for name,kind,endpoint in [('dialogue','task','user'),('root','task','admin'),('http','service',None),('shell','service',None),('memory','task',None)]}
-status=dict(epoch=3,containers={n:dict(running=True,generation='g1',**{k:d['manifest'][k] for k in ['kind','image','network','shared','endpoint']}) for n,d in defs.items()},runtime={n:'running' for n in defs},privileges={'dialogue':['propose:define','events:read'],'root':['inspect']},access=[['dialogue','shell']],messages=[['root','dialogue']],scheduler={'decider':'memory','targets':['dialogue'],'minutes':5})
-status.update(types={n:dict(**{k:d["manifest"][k] for k in ["kind","image","network","shared","endpoint"]},build_status="ready",has_build=False,instantiable=n=="shell") for n,d in defs.items()},instance_access=[],instance_messages=[],retired={})
+status=dict(epoch=3,head="a"*40,runtimes=["python"],hooks=[],containers={n:dict(running=True,generation='g1',**{k:d['manifest'][k] for k in ['kind','runtime','network','shared','endpoint']}) for n,d in defs.items()},runtime={n:'running' for n in defs},privileges={'dialogue':['propose:define','events:read'],'root':['inspect']},access=[['dialogue','shell']],messages=[['root','dialogue']],scheduler={'decider':'memory','targets':['dialogue'],'minutes':5})
+status.update(types={n:dict(**{k:d["manifest"][k] for k in ["kind","runtime","network","shared","endpoint"]},build_status="ready",has_build=False,instantiable=n=="shell") for n,d in defs.items()},instance_access=[],instance_messages=[],retired={})
 for n,d in status["containers"].items():
     d.update(type=n,instance="default",allow_privileges=[],deny_privileges=[])
 
@@ -58,12 +58,13 @@ with sync_playwright() as p:
             elif op=='propose':
                 posted.append(q)
                 result='p'+str(len(proposals)+1)
-                proposals.append(dict(id=result,epoch=3,actor='root',status='pending',created=1700000000,review=None,changes=q['changes'],title=q['title'],review_required=any(c['action']!='state' for c in q['changes'])))
+                proposals.append(dict(id=result,commit=result.ljust(40,'0'),base=status['head'],latest=result.ljust(40,'0'),versions=[dict(commit=result.ljust(40,'0'),actor='root',created=1700000000)],comments=[],reviews=[],stale=False,epoch=3,actor='root',status='pending',created=1700000000,review=None,changes=q['changes'],title=q['title'],review_required=any(c['action']!='state' for c in q['changes'])))
             elif op=='apply_changes': posted.append(q); result={'epoch':4}
             elif op=='review':
                 posted.append(q)
                 result=True
-                next(x for x in proposals if x['id']==q['id'])['review']='Review text'
+                item=next(x for x in proposals if x['id']==q['id'])
+                item.update(review='Review text',review_epoch=3,reviews=[dict(actor='root',at=1700000000,epoch=3,review='Review text')])
             elif op=='decide':
                 posted.append(q)
                 result=True
@@ -97,7 +98,7 @@ with sync_playwright() as p:
         expect(page.locator('#proposal-json')).not_to_be_visible()
     # existing files and metadata preserved; add and remove sources
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
-    expect(detail).to_contain_text(image)
+    expect(detail).to_contain_text(runtime)
     click('定義を編集')
     detail.get_by_label('テキストファイルを選択して追加・置換', exact=False).set_input_files([{'name':'main.py','mimeType':'text/plain','buffer':b'print(42)'},{'name':'dialogue.md','mimeType':'text/plain','buffer':b'changed security'},{'name':'extra.py','mimeType':'text/plain','buffer':b'extra'}])
     expect(page.locator('#notice')).to_contain_text('取り込んだ')
@@ -130,8 +131,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='コンテナを追加').click()
     detail.get_by_label('名前',exact=True).fill('database')
     detail.get_by_label('種類').select_option('service')
-    detail.get_by_label('既存コンテナのイメージを使用',exact=True).select_option('dialogue')
-    expect(detail.get_by_label('イメージID',exact=True)).to_have_value(image)
+    expect(detail.get_by_label('ランタイム',exact=True)).to_have_value(runtime)
     detail.get_by_label('コマンド引数').fill('python3')
     click('引数を追加')
     detail.get_by_label('コマンド引数').nth(1).fill('/curatorium/code/db.py')
@@ -140,7 +140,7 @@ with sync_playwright() as p:
     detail.get_by_label('内容',exact=True).fill('db code')
     detail.get_by_label('セキュリティ設計文書',exact=True).fill('db security')
     detail.get_by_label('サービスのプロトコル（任意）').fill('database protocol')
-    submit({'action':'define','manifest':{'name':'database','kind':'service','image':image,'command':['python3','/curatorium/code/db.py'],'files':{'db.py':'db code'},'security':'db security','network':False,'shared':False,'endpoint':None,'protocol':'database protocol'}})
+    submit({'action':'define','manifest':{'name':'database','kind':'service','runtime':runtime,'command':['python3','/curatorium/code/db.py'],'files':{'db.py':'db code'},'security':'db security','network':False,'shared':False,'endpoint':None,'protocol':'database protocol'}})
     row('database').get_by_role('button',name='起動',exact=True).click()
     submit({'action':'state','name':'database','running':True})
     page.locator('#draft-title').fill('Database and related configuration')
@@ -215,14 +215,14 @@ with sync_playwright() as p:
     click('定義を編集')
     detail.get_by_label('承認後にイメージをビルド').check()
     detail.get_by_label('ビルド時のHTTP(S)プロキシ').check()
-    detail.get_by_label('Containerfile（FROMは指定したローカルイメージID）').fill('FROM '+image+'\nRUN echo hi')
+    detail.get_by_label('Containerfile（FROMは論理ランタイム名）').fill('FROM '+runtime+'\nRUN echo hi')
     click('コンテキストファイルを追加')
     detail.get_by_label('コンテキスト相対パス').fill('requirements.txt')
     detail.get_by_label('ファイルの内容').fill('requests')
     click('変更セットに追加')
     page.locator('#apply-draft').click()
     expect(page.locator('#notice')).to_contain_text('適用した')
-    assert posted[-1]['changes'][0]['manifest']['build']=={'containerfile':'FROM '+image+'\nRUN echo hi','context':{'requirements.txt':'requests'},'network':True}
+    assert posted[-1]['changes'][0]['manifest']['build']=={'containerfile':'FROM '+runtime+'\nRUN echo hi','context':{'requirements.txt':'requests'},'network':True}
     # Mobile layout: no horizontal clipping on main screen or editor
     page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('button',name='コンテナを追加').click()

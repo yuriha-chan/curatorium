@@ -108,6 +108,7 @@ async function request(path: string, body?: Reply) {
   if (!r.ok || result.error) {
     const code = result.error ?? "request_failed";
     if (Number.isInteger(result.status)) throw new Error(providerError(result));
+    if (typeof code === "object") throw Object.assign(new Error(JSON.stringify(code)),{detail:code});
     throw new Error(code);
   }
   return result.ok;
@@ -379,9 +380,9 @@ function button(label: string, fn: () => Promise<void>, cls = "secondary") {
     try {notice(""); await fn();} catch (err) {notice(explain(err), true);} finally {b.disabled = false;}
   }); return b;
 }
-const changeNames: Record<string,string> = {define:"コンテナ定義", state:"起動状態", privilege:"権限", access:"サービス接続", message_access:"メッセージ送信", scheduler:"スケジューラー", build:"ビルド", instantiate:"インスタンス生成", destroy_instance:"インスタンス削除", instance_privilege:"個別権限", instance_access:"個別サービス接続", instance_message_access:"個別メッセージ送信"};
+const changeNames: Record<string,string> = {define:"コンテナ定義", state:"起動状態", privilege:"権限", access:"サービス接続", message_access:"メッセージ送信", scheduler:"スケジューラー", build:"ビルド", instantiate:"インスタンス生成", destroy_instance:"インスタンス削除", instance_privilege:"個別権限", instance_access:"個別サービス接続", instance_message_access:"個別メッセージ送信",hooks:"構成変更フック"};
 const proposalStates: Record<string,string> = {pending:"承認待ち", approved:"承認済み", rejected:"拒否", stale:"失効"};
-const privilegeNames: Record<string,string> = {review:"レビューの記録", inspect:"管理用構成の参照", "inspect:design":"設計情報の参照", "events:read":"実行イベントの参照", "events:stream":"実行イベントの購読", instantiate:"インスタンス自律生成", destroy_instance:"インスタンス自律削除"};
+const privilegeNames: Record<string,string> = {review:"レビューの記録", inspect:"管理用構成の参照", "inspect:design":"設計情報の参照", "events:read":"実行イベントの参照", "events:stream":"実行イベントの購読", instantiate:"インスタンス自律生成", destroy_instance:"インスタンス自律削除","discussion:read":"提案スレッド参照","discussion:comment":"提案スレッドへのコメント","discussion:amend":"提案候補追加","proposal:merge":"候補の意味的統合","remote:read":"配信リポジトリ参照","remote:import":"配信オブジェクトの登録","remote:propose":"配信構成の提案"};
 for (const [key, label] of Object.entries(changeNames)) {
   privilegeNames["propose:" + key] = label + "の提案";
   privilegeNames["approve:" + key] = label + "の承認";
@@ -447,7 +448,7 @@ const address = (type: string, instance: string) => instance === "default" ? typ
 const selectorLabel = (s: Reply) => s.instance ? address(s.type,s.instance) : s.type + "（全インスタンス）";
 function manifestView(m: Reply) {
   const div = node("div", "", "config-section");
-  div.append(facts([["名前", m.name], ["種類", kindLabel(m.kind)], ["イメージID", m.image],
+  div.append(facts([["名前", m.name], ["種類", kindLabel(m.kind)], ["ランタイム", m.runtime],
     ["外部IPネットワーク", onOff(m.network)], ["共有領域（RPC）", onOff(m.shared)], ["共同作業領域 /shared", onOff(m.workspace ?? false)],
     ["エンドポイント", endpointNames[m.endpoint ?? ""] ?? m.endpoint],
     ["接続イベントの記録", onOff(m.trace_connections ?? true)], ["インスタンス化", onOff(m.instantiable ?? false)]]),
@@ -476,12 +477,17 @@ function changeView(change: Reply) {
   switch (change.action) {
     case "define": div.append(manifestView(change.manifest)); break;
     case "state": div.append(facts([["コンテナ", change.name], ["起動状態", runLabel(change.running)]])); break;
-    case "privilege": div.append(facts([["コンテナ", change.name]]), node("h4", "変更後の権限"), textList(change.privileges.map(privilegeLabel))); break;
+    case "privilege": div.append(facts([["コンテナ", change.name]]), node("h4", "追加"), textList((change.added ?? change.privileges).map(privilegeLabel)), node("h4","撤回"), textList((change.removed ?? []).map(privilegeLabel))); break;
     case "access": case "message_access": div.append(facts([["送信元", change.from], ["接続先", change.to], ["操作", change.allow ? "許可" : "許可を撤回"]])); break;
     case "scheduler": div.append(scheduleView(change.settings)); break;
+    case "hooks": div.append(node("h4","構成確定時の実行先"),textList(change.targets)); break;
     case "instantiate": div.append(facts([["種類",change.type],["インスタンス",change.instance]])); break;
     case "destroy_instance": case "build": div.append(facts([["対象",change.name]])); break;
-    case "instance_privilege": div.append(facts([["インスタンス",change.name]]),node("h4","許可"),textList(change.allow.map(privilegeLabel)),node("h4","禁止"),textList(change.deny.map(privilegeLabel))); break;
+    case "instance_privilege": div.append(facts([["インスタンス",change.name]]),
+      node("h4","個別許可を追加"),textList((change.added_allow??change.allow).map(privilegeLabel)),
+      node("h4","個別許可を撤回"),textList((change.removed_allow??[]).map(privilegeLabel)),
+      node("h4","個別禁止を追加"),textList((change.added_deny??change.deny).map(privilegeLabel)),
+      node("h4","個別禁止を撤回"),textList((change.removed_deny??[]).map(privilegeLabel))); break;
     case "instance_access": case "instance_message_access": div.append(facts([["送信元",selectorLabel(change.from)],["宛先",selectorLabel(change.to)],["操作",change.allow === null ? "個別指定を削除" : change.allow ? "許可" : "禁止"]])); break;
   }
   div.append(rawDetails(change)); return div;
@@ -494,7 +500,7 @@ function draftStatus(status: Reply) {
   for (const c of draftChanges) {
     if (c.action === "define") {
       const m = c.manifest;
-      const type = {kind:m.kind, image:m.image, network:m.network, shared:m.shared, workspace:m.workspace, endpoint:m.endpoint, instantiable:m.instantiable, has_build:!!m.build, build_status:m.build?"building":"ready", draft:true};
+      const type = {kind:m.kind, runtime:m.runtime, network:m.network, shared:m.shared, workspace:m.workspace, endpoint:m.endpoint, instantiable:m.instantiable, has_build:!!m.build, build_status:m.build?"building":"ready", draft:true};
       if (!preview.types[m.name]) preview.containers[m.name] = {...type, type:m.name, instance:"default", running:false, allow_privileges:[], deny_privileges:[]};
       preview.types[m.name] = {...preview.types[m.name], ...type};
       for (const d of Object.values<Reply>(preview.containers)) if (d.type === m.name) Object.assign(d,type);
@@ -504,6 +510,8 @@ function draftStatus(status: Reply) {
       delete preview.containers[c.name];
     } else if (c.action === "build") {
       preview.types[c.name].build_status = "building";
+    } else if (c.action === "hooks") {
+      preview.hooks = c.targets;
     } else if (c.action === "instance_privilege") {
       Object.assign(preview.containers[c.name], {allow_privileges:c.allow, deny_privileges:c.deny});
     } else if (c.action === "instance_access" || c.action === "instance_message_access") {
@@ -578,16 +586,11 @@ function editor(title: string, fields: HTMLElement[], submit: () => Promise<void
   return showDetail(title, form);
 }
 function definitionEditor(status: Reply, definition?: Reply) {
-  const manifest: Reply = definition?.manifest ?? {name:"", kind:"task", image:"", command:[], files:{}, security:"", network:false, shared:false, endpoint:null};
+  const manifest: Reply = definition?.manifest ?? {name:"", kind:"task", runtime:"", command:[], files:{}, security:"", network:false, shared:false, endpoint:null};
   const name = textInput(manifest.name); name.readOnly = !!definition; name.pattern = "[a-z][a-z0-9\\-]*";
   const kind = selectInput(["task","service"], manifest.kind, kindLabel);
-  const image = textInput(manifest.image); image.pattern = "sha256:[0-9a-f]{64}";
-  const imageOptions = selectInput(["", ...Object.keys(status.types).sort()], "", v => v || "選択する");
-  imageOptions.required = false;
-  imageOptions.addEventListener("change", () => {
-    if (imageOptions.value) image.value = status.types[imageOptions.value].build_result?.image ?? status.types[imageOptions.value].image;
-  });
-  image.addEventListener("input", () => { imageOptions.value = ""; });
+  const image = selectInput(status.runtimes ?? [], manifest.runtime ?? (status.runtimes ?? [])[0] ?? "");
+
   const args = node("div", "", "config-section");
   function addArgument(v = "") {
     const input = textInput(v);
@@ -656,7 +659,7 @@ function definitionEditor(status: Reply, definition?: Reply) {
     }} catch(e) {notice(explain(e),true);} finally {buildUpload.value="";buildUpload.disabled=!build.input.checked;}
   });
   const buildSection = node("div","","config-section");
-  buildSection.append(buildNetwork.label,field("Containerfile（FROMは指定したローカルイメージID）",containerfile),
+  buildSection.append(buildNetwork.label,field("Containerfile（FROMは論理ランタイム名）",containerfile),
     field("ビルドファイルを選択",buildUpload),buildFiles,button("コンテキストファイルを追加",async()=>{contextEntries.push(addContextFile());}));
   const updateBuild=()=>{buildSection.hidden=!build.input.checked; for(const i of buildSection.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>("input,textarea")) i.disabled=buildSection.hidden;};
   build.input.addEventListener("change",updateBuild); updateBuild();
@@ -685,7 +688,7 @@ function definitionEditor(status: Reply, definition?: Reply) {
   endpoint.addEventListener("change",updateKind);
   updateKind();
   const grid = node("div", "", "config-fields");
-  grid.append(field("名前", name), field("種類", kind), field("既存コンテナのイメージを使用", imageOptions), field("イメージID", image), field("エンドポイント", endpoint));
+  grid.append(field("名前", name), field("種類", kind), field("ランタイム", image), field("エンドポイント", endpoint));
   const switches = node("div", "", "config-checks"); switches.append(network.label, shared.label, workspaceMount.label, trace.label,instantiable.label,build.label);
   editor(definition ? manifest.name + " の定義を編集" : "コンテナを追加", [
     grid, switches, buildSection, node("h4", "起動コマンド"), node("p", "実行ファイルと各引数を順に入力する。"),
@@ -701,7 +704,7 @@ function definitionEditor(status: Reply, definition?: Reply) {
     if (new Set(names).size !== names.length) throw new Error("ファイル名が重複している。");
     const command = Array.from(args.querySelectorAll("input"), i => i.value);
     if (!command.length) throw new Error("起動コマンドを入力する必要がある。");
-    const next: Reply = {...manifest, name:name.value, kind:kind.value, image:image.value, command,
+    const next: Reply = {...manifest, name:name.value, kind:kind.value, runtime:image.value, command,
       files:Object.fromEntries(activeFiles.map(f => [f.fileName.value, f.content.value])), security:security.value,
       network:network.input.checked, shared:shared.input.checked, endpoint:endpoint.value || null};
     if (manifest.instantiable !== undefined || instantiable.input.checked) next.instantiable=instantiable.input.checked;
@@ -729,7 +732,7 @@ function stateEditor(name: string, running: boolean) {
     () => registerChange({action:"state", name, running}));
 }
 function privilegeEditor(name: string, current: string[]) {
-  const allowed = Object.keys(privilegeNames).filter(p => name === "root" || p.startsWith("propose:") || ["inspect:design","events:read","events:stream","instantiate","destroy_instance"].includes(p));
+  const allowed = Object.keys(privilegeNames).filter(p => name === "root" || p.startsWith("propose:") || ["inspect:design","events:read","events:stream","instantiate","destroy_instance","discussion:read","discussion:comment","discussion:amend","proposal:merge","remote:read","remote:import","remote:propose"].includes(p));
   const list = node("div", "", "config-checks");
   const checks = allowed.map(p => { const c = check(privilegeLabel(p), current.includes(p)); list.append(c.label); return {p, input:c.input}; });
   editor(name + " の権限を編集", [list], async () => {
@@ -772,7 +775,7 @@ function instanceEditor(type:string) {
 }
 function instancePrivileges(name:string,d:Reply) {
   const grid=node("div","","config-section");
-  const allowed=Object.keys(privilegeNames).filter(p=>p.startsWith("propose:")||["inspect:design","events:read","events:stream","instantiate","destroy_instance"].includes(p));
+  const allowed=Object.keys(privilegeNames).filter(p=>p.startsWith("propose:")||["inspect:design","events:read","events:stream","instantiate","destroy_instance","discussion:read","discussion:comment","discussion:amend","proposal:merge","remote:read","remote:import","remote:propose"].includes(p));
   const entries=allowed.map(p=>{
     const input=selectInput(["inherit","allow","deny"],d.deny_privileges?.includes(p)?"deny":d.allow_privileges?.includes(p)?"allow":"inherit",v=>({inherit:"継承",allow:"許可",deny:"禁止"} as Record<string,string>)[v]);
     grid.append(field(privilegeLabel(p),input)); return {p,input};
@@ -849,6 +852,16 @@ async function refreshAdmin() {
   const schedule = node("div", "", "config-section");
   const header = node("div", "", "config-heading"); header.append(node("h3", "スケジューラー"), button("編集", async () => schedulerEditor(s)));
   schedule.append(header, scheduleView(s.scheduler)); configuration.append(schedule);
+  const hooks = node("div","","config-section");
+  hooks.append(node("h3","構成変更フック"),textList(s.hooks ?? []),button("フックを編集",async()=>{
+    const checks=Object.entries<Reply>(s.containers).filter(([,d])=>d.kind==="task").map(([n])=>({n,...check(n,(s.hooks ?? []).includes(n))}));
+    editor("構成変更フック",[...checks.map(c=>c.label)],()=>registerChange({action:"hooks",targets:checks.filter(c=>c.input.checked).map(c=>c.n)}));
+  }));
+  configuration.append(hooks);
+  const repo=node("div","","config-section");
+  repo.append(node("h3","Git構成リポジトリ"),facts([["承認済みコミット",s.head??""]]),
+    button("配信リポジトリ",showRemotes), button("シークレット管理",showSecrets));
+  configuration.append(repo);
   configuration.append(fold("構成情報のJSONを確認（epoch " + s.epoch + "）", node("pre", pretty(s))));
   const p = el("proposals-list"); p.replaceChildren();
   let proposals;
@@ -899,18 +912,22 @@ async function showTaskRevision(name: string, revision: number) {
     await refreshAdmin(); await showTaskHistory(name); notice("タスク構成を復元した。コンテナの再照合を開始した。");
   }, "primary"));
 }
-async function showProposal(id: string) {
-  const p = await admin("proposal", {id});
+async function showProposal(id: string, commit?:string) {
+  const p = await admin("proposal", {id,commit:commit??null});
   if (!p) throw new Error("提案が見つからない。");
   const changes: Reply[] = p.changes;
   const detail = showDetail(p.title ?? "構成変更の提案",
-    facts([["提案ID", id], ["状態", proposalStates[p.status] ?? p.status], ["対象epoch",String(p.epoch)]]));
+    facts([["提案ID", id], ["状態", proposalStates[p.status] ?? p.status], ["候補コミット",p.commit],["基点",p.base],["状態",p.stale?"要統合":"現在の構成に基づく"]]));
+  const versions=selectInput(p.versions.map((v:Reply)=>v.commit),p.commit,v=>{const item=p.versions.find((x:Reply)=>x.commit===v); return v.slice(0,12)+" · "+item.actor+" · "+localTime(item.created);});
+  versions.addEventListener("change",()=>void showProposal(id,versions.value));
+  detail.append(field("候補バージョン",versions));
+  if(p.selected) detail.append(facts([["選択された候補",p.selected]]));
   for (const change of changes) detail.append(changeView(change));
   const displayed = detail.firstChild;
   if (p.status === "pending") {
     const status = await admin("status");
     const before = node("div", "", "config-section");
-    if (status.epoch === p.epoch) {
+    if (!p.stale && status.epoch === p.epoch) {
       for (const change of changes) {
         if (change.action === "define" && status.types[change.manifest.name]) {
           const prior = await admin("definition", {name:change.manifest.name});
@@ -924,24 +941,99 @@ async function showProposal(id: string) {
   }
   if (detail.firstChild !== displayed) return;
   const required = p.review_required;
-  if (p.review) {
-    const review = node("div", "", "markdown"); renderMarkdown(review,p.review); detail.append(node("h4","レビュー"),review);
+  for (const [i,item] of (p.reviews ?? []).entries()) {
+    const review = node("div", "", "markdown"); renderMarkdown(review,item.review);
+    if(i===p.reviews.length-1) detail.append(node("h4","レビュー"+(item.epoch===p.epoch?"":"（過去の構成）")),review);
+    else detail.append(fold("レビュー · "+localTime(item.at),review));
   }
+  detail.append(node("h4","議論"));
+  for(const item of p.comments ?? []) {
+    const body=node("div","","markdown"); renderMarkdown(body,item.body);
+    detail.append(node("p",item.actor+" · "+localTime(item.at)+(item.commit?" · "+item.commit.slice(0,12):"")),body);
+  }
+  const comment=area();
+  detail.append(field("コメント",comment),button("送信",async()=>{await admin("thread_comment",{id,commit:p.commit,body:comment.value}); await showProposal(id,p.commit);}));
+
   if (p.status === "pending") {
     const row = node("div", "", "action-row");
-    if (required) {
+    if (draftChanges.length) row.append(button("下書きをこのスレッドに追加",async()=>{
+      await admin("propose",{thread:id,changes:draftChanges,title:value("draft-title").trim()||p.title,expected_epoch:draftEpoch});
+      draftChanges=[]; draftEpoch=null; renderDraft(); await refreshAdmin(); await showProposal(id);
+    }));
+    if (p.stale) {
+      row.append(button("現在の構成と統合",async()=>{await mergeWithChoices("merge_proposal",{id,commit:p.commit},async()=>showProposal(id));}));
+    } else if (required) {
       const language = textInput("",false); language.placeholder = "例: 日本語";
       const length = textInput("",false); length.placeholder = "例: 要点のみ、詳細";
       detail.append(field("レビュー言語（任意）",language),field("レビューの分量（任意）",length));
-      row.append(button("レビューを生成", async () => {await admin("review", {id, language:language.value.trim()||null, length:length.value.trim()||null}); await showProposal(id);}));
+      row.append(button("レビューを生成", async () => {await admin("review", {id, commit:p.commit, language:language.value.trim()||null, length:length.value.trim()||null}); await showProposal(id);}));
     } else detail.append(node("p","起動・停止のみのためレビューは不要。"));
-    if (p.review || !required) row.append(button("承認", async () => {
+    if (!p.stale && ((p.review && p.review_epoch===p.epoch) || !required)) row.append(button("承認", async () => {
       if (!confirm("表示された変更セットを承認するか。")) return;
       const digest = p.review ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.review))), b => b.toString(16).padStart(2, "0")).join("") : null;
-      await admin("decide", {id, approve:true, review_digest:digest, expected_epoch:p.epoch}); await refreshAdmin(); await showProposal(id);
+      await admin("decide", {id, commit:p.commit, approve:true, review_digest:digest, expected_epoch:p.epoch}); await refreshAdmin(); await showProposal(id);
     }, "primary"));
-    row.append(button("拒否", async () => {if (confirm("提案を拒否するか。")) {await admin("decide",{id,approve:false}); await refreshAdmin(); await showProposal(id);}}));
+    row.append(button("拒否", async () => {if (confirm("提案を拒否するか。")) {await admin("decide",{id,commit:p.commit,approve:false}); await refreshAdmin(); await showProposal(id);}}));
     detail.append(row);
+  }
+}
+async function mergeWithChoices(op:string, args:Reply, complete:(id:string)=>Promise<void>) {
+  try { await complete(await admin(op,args)); }
+  catch (e) {
+    const conflicts=(e as Reply)?.detail?.conflicts;
+    if(!Array.isArray(conflicts)) throw e;
+    const detail=showDetail("統合の競合を解決",node("p","各項目について、現在の構成と配信・提案のどちらを採用するか選択する。"));
+    const inputs=conflicts.map((path:string)=>({path,input:selectInput(["","local","remote"],"",v=>({"":"選択する",local:"現在の構成",remote:"配信・提案"} as Reply)[v])}));
+    detail.append(...inputs.map((x:Reply)=>field(x.path,x.input)),button("統合候補を作成",async()=>{
+      if(inputs.some((x:Reply)=>!x.input.value)) throw new Error("すべての競合を選択する必要がある。");
+      await complete(await admin(op,{...args,resolutions:Object.fromEntries(inputs.map((x:Reply)=>[x.path,x.input.value]))}));
+    },"primary"));
+  }
+}
+async function showRemotes() {
+  const remotes=await admin("remotes");
+  const detail=showDetail("配信リポジトリ");
+  const name=textInput(), url=textInput(), ref=textInput("refs/heads/main");
+  detail.append(field("登録名",name),field("HTTPS リポジトリ URL",url),field("ブランチ参照",ref),
+    button("登録",async()=>{await admin("remote_register",{name:name.value,url:url.value,ref:ref.value}); await showRemotes();},"primary"));
+  for(const r of remotes) {
+    const section=node("div","","config-section");
+    section.append(facts([["名前",r.name],["配信元",r.url],["参照",r.ref],["取得済みコミット",r.commit??"未取得"]]),
+      button("取得・更新",async()=>{await admin("remote_fetch",{name:r.name}); await showRemotes();}),
+      button("登録解除",async()=>{if(confirm(r.name+" の登録を解除するか。")) {await admin("remote_remove",{name:r.name}); await showRemotes();}}));
+    if(r.commit) section.append(button("統合を提案",async()=>{await mergeWithChoices("remote_propose",{name:r.name},async(id)=>{await refreshAdmin(); await showProposal(id);});}),
+      button("配信ファイル",async()=>{
+        const files=await admin("remote_files",{name:r.name,path:null});
+        const selected=selectInput(files,files[0]); const content=node("pre");
+        const d=showDetail(r.name+" · 配信ファイル",field("ファイル",selected),content);
+        const read=async()=>{content.textContent=await admin("remote_files",{name:r.name,path:selected.value});};
+        selected.addEventListener("change",()=>void read()); if(d) await read();
+      }));
+    detail.append(section);
+  }
+}
+async function showSecrets() {
+  const [secrets,status]=await Promise.all([admin("secret_list"),admin("status")]);
+  const detail=showDetail("シークレット管理",node("p","値はサービス内に保存し、表示・構成コミット・レビューの対象としない。"));
+  const edit=(item?:Reply)=>{
+    const name=textInput(item?.name??""); name.disabled=!!item;
+    const value=textInput("",false); value.type="password"; value.autocomplete="new-password";
+    const options: Reply[] = [...Object.keys(status.types).map(type=>({type})), ...Object.values<Reply>(status.containers).map(d=>({type:d.type,instance:d.instance}))];
+    const checks=options.map(c=>({c,...check(c.type+(c.instance?"/"+c.instance:"（全インスタンス）"),(item?.consumers??[]).some((p:Reply)=>p.type===c.type&&p.instance===c.instance))}));
+    const d=showDetail(item?item.name+" の編集":"シークレットを登録",field("名前",name),field("値（編集時、空欄は変更しない）",value),node("h4","利用主体"),...checks.map(c=>c.label));
+    d.append(button("保存",async()=>{
+      const consumers=checks.filter(c=>c.input.checked).map(c=>c.c);
+      if(item && !value.value) await admin("secret_consumers",{name:name.value,consumers});
+      else {await admin("secret_set",{name:name.value,value:value.value,consumers}); value.value="";}
+      await showSecrets();
+    },"primary"));
+  };
+  detail.append(button("新規登録",async()=>edit(),"primary"));
+  for(const item of secrets) {
+    const section=node("div","","config-section");
+    section.append(node("strong",item.name),textList(item.consumers.map((c:Reply)=>c.type+(c.instance?"/"+c.instance:"（全インスタンス）"))),
+      button("編集",async()=>edit(item)),button("削除",async()=>{if(confirm(item.name+" を削除するか。")) {await admin("secret_delete",{name:item.name}); await showSecrets();}}));
+    detail.append(section);
   }
 }
 async function showAudit() {

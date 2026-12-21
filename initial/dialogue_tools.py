@@ -34,11 +34,11 @@ prior_conversation_untrusted, if present, contains preceding conversation and to
 Use the current configuration, not stale proposals or earlier configuration descriptions.
 The following are the actual framework change formats (an ordered list can be submitted together):
 {"action":"define","manifest":{"name":"lowercase-name","kind":"task or service",
-"image":"exact sha256 image ID from configuration","command":["python3","/curatorium/code/main.py"],
+"runtime":"logical runtime name from configuration","command":["python3","/curatorium/code/main.py"],
 "files":{"main.py":"source text"},"security":"security model explaining trust, access and data",
 "network":false,"shared":false,"endpoint":null,"protocol":"optional service-only JSON request/response contract"}}
 New containers are stopped. For a running container, define replaces the definition and retains private /data.
-For ordinary services/tasks use endpoint null, network false, shared false. Use the existing local image.
+For ordinary services/tasks use endpoint null, network false, shared false. Use an infrastructure-provided logical runtime.
 {"action":"state","name":"container","running":true}
 {"action":"access","from":"caller","to":"service","allow":true}
 {"action":"message_access","from":"sender","to":"receiver","allow":true}
@@ -46,9 +46,9 @@ For ordinary services/tasks use endpoint null, network false, shared false. Use 
 {"action":"scheduler","settings":{"decider":"decider","targets":["task"],"minutes":5}}
 Types and logical instances: initially a type has a default instance; shell is instantiable.
 "instantiable":true in a manifest permits additional instances (no host endpoint).
-A build recipe in a manifest has "build":{"containerfile":"FROM sha256:<local immutable ID>\nRUN ...","context":{"path/file":"text"},"network":false}.
-The image field is the local base ID; approved builds run automatically and persist the resulting ID before start.
-FROM must use approved fixed local image IDs; COPY may also reference a preceding named local build stage. Ordinary RUN/metadata instructions are supported. Set build.network true
+A build recipe in a manifest has "build":{"containerfile":"FROM python\nRUN ...","context":{"path/file":"text"},"network":false}.
+The runtime field selects a trusted infrastructure mapping; approved builds run automatically and persist the resulting ID before start.
+FROM must reference logical runtimes resolved by the framework to fixed local image IDs; COPY may also reference a preceding named local build stage. Ordinary RUN/metadata instructions are supported. Set build.network true
 for public HTTP(S) proxy access, not direct networking; no remote ADD, external stage COPY or pulls.
 {"action":"build","name":"type"} rebuilds an approved recipe.
 {"action":"instantiate","type":"shell","instance":"worker-a"} creates a running instance.
@@ -69,7 +69,7 @@ reports meaningful progress, never secrets. Scheduler messages have from.type "$
 SQLite is part of Python; use /data for persistence. A service's protocol describes how dialogue
 can invoke it; a task's code must implement its own service use. Propose a dialogue definition change
 only if additional persistent behavior beyond the generic tool protocol is required.
-Use proposal_review with a proposal ID to read the status and review of your own proposals.
+Use proposal_review to read a thread, its candidate commit history, comments and reviews. Specify thread when proposing a revised candidate. Registered distribution sources can be fetched and proposed automatically; conflicts require a resolution selection and review. Never read or transmit secret values via dialogue.
 No tool can approve a proposal. Never claim a proposal was applied. If more steps are required,
 describe them and wait for the user to approve and continue. Do not output tool calls as examples."""
 
@@ -87,9 +87,22 @@ TOOLS = [
                     "required": ["name"], "additionalProperties": False}},
     {"name": "propose", "description": "Submit an ordered set of related configuration changes as one proposal. The entire set is reviewed and approved together. Never apply or approve it. Give a title and user-facing explanation. include_sdk includes the installed Python SDK in define manifests.",
      "parameters": {"type": "object", "properties": {"changes": {"type": "array", "items": {"type": "object"}}, "title": {"type": "string"}, "message": {"type": "string"},
-                    "include_sdk": {"type": "boolean"}}, "required": ["changes", "title", "message"], "additionalProperties": False}},
-    {"name": "proposal_review", "description": "Read the status and review of a proposal you submitted.",
-     "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
+                    "include_sdk": {"type": "boolean"}, "thread": {"type":"string", "description":"Existing thread ID to append a replacement candidate based on current approved configuration."}}, "required": ["changes", "title", "message"], "additionalProperties": False}},
+    {"name": "proposal_review", "description": "Read proposal thread status, review, comments, and version history.",
+     "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "commit":{"type":"string"}}, "required": ["id"], "additionalProperties": False}},
+    {"name": "pending_threads", "description": "List pending proposal threads and their latest candidate commits.",
+     "parameters":{"type":"object","properties":{},"additionalProperties":False}},
+    {"name": "thread_comment", "description": "Comment in a configuration proposal thread; optionally attach to a candidate commit.",
+     "parameters":{"type":"object","properties":{"id":{"type":"string"},"commit":{"type":"string"},"body":{"type":"string"}},"required":["id","body"],"additionalProperties":False}},
+    {"name": "remotes", "description": "List human-registered configuration distribution branches.", "parameters":{"type":"object","properties":{},"additionalProperties":False}},
+    {"name": "remote_fetch", "description": "Fetch/update a registered configuration branch without applying it.",
+     "parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":False}},
+    {"name": "remote_files", "description": "List or read a fetched remote repository configuration file.",
+     "parameters":{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"}},"required":["name"],"additionalProperties":False}},
+    {"name": "remote_propose", "description": "Propose a semantic Git merge with a fetched registered branch. If conflicts are returned, resolutions maps conflict paths to local or remote.",
+     "parameters":{"type":"object","properties":{"name":{"type":"string"},"resolutions":{"type":"object","additionalProperties":{"enum":["local","remote"]}}},"required":["name"],"additionalProperties":False}},
+    {"name": "merge_proposal", "description": "Create a new integrated candidate on a stale thread. Optional per-conflict path resolutions local or remote.",
+     "parameters":{"type":"object","properties":{"id":{"type":"string"},"commit":{"type":"string"},"resolutions":{"type":"object","additionalProperties":{"enum":["local","remote"]}}},"required":["id"],"additionalProperties":False}},
     {"name": "service", "description": "Call a running service only if the caller has a grant and the service's approved JSON protocol is declared. Follow that protocol and never send credentials.",
      "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "request": {"type": "object"}},
                     "required": ["to", "request"], "additionalProperties": False}}
@@ -130,12 +143,18 @@ def call_tool(tool, args, context, parent, cancellation=None):
         if not isinstance(target, str) or not isinstance(args["request"], dict):
             return {"error": "invalid_tool_arguments"}
         definition = context.get("containers", {}).get(target, {})
-        if definition.get("type", target.split("/", 1)[0]) in ("auth", "llm", "shell") or target not in context.get("available_services", []) or not definition.get("protocol") or not definition.get("running"):
+        if definition.get("type", target.split("/", 1)[0]) in ("auth", "llm", "shell", "secrets", "git-fetch") or target not in context.get("available_services", []) or not definition.get("protocol") or not definition.get("running"):
             return {"error": "service_not_available_to_dialogue"}
         return service(target, args["request"], parent=parent, **options)
-    if tool == "proposal_review" and set(args) == {"id"} and isinstance(args["id"], str):
-        return rpc("proposal_review", id=args["id"])
-    if tool == "propose" and set(args) <= {"changes", "message", "title", "include_sdk"}:
+    if tool == "proposal_review" and set(args) <= {"id","commit"} and isinstance(args["id"], str):
+        return rpc("proposal_review", **args)
+    if tool in ("remotes","pending_threads") and not args:
+        return rpc(tool)
+    if tool == "remote_fetch" and set(args) == {"name"}:
+        return service("git-fetch", {"op":"fetch","name":args["name"]}, parent=parent, **options)
+    if tool in ("thread_comment","remote_files","remote_propose","merge_proposal"):
+        return rpc(tool, **args)
+    if tool == "propose" and set(args) <= {"changes", "message", "title", "include_sdk", "thread"}:
         changes = args.get("changes")
         title = args.get("title", "構成変更")
         message = args.get("message")
@@ -150,7 +169,7 @@ def call_tool(tool, args, context, parent, cancellation=None):
                 return {"error": "invalid_sdk_inclusion"}
             for manifest in defines:
                 manifest["files"]["sdk.py"] = Path(__file__).with_name("sdk.py").read_text()
-        return rpc("propose", changes=changes, title=title, parent=parent)
+        return rpc("propose", changes=changes, title=title, parent=parent, message=message, **({"thread":args["thread"]} if "thread" in args else {}))
     return {"error": "unknown_tool_or_invalid_arguments"}
 
 
@@ -242,7 +261,7 @@ def dialogue_turn(inputs, route, context, parent, conversation, *, effort=None, 
             tool, args = call["name"], call["arguments"]
             titles = {"shell": "隔離されたシェルで実行", "definition": "コンテナ定義を取得",
                       "propose": "構成変更を提案", "proposal_review": "提案レビューを確認", "service": "接続済みサービスを利用",
-                      "instantiate": "インスタンスを生成", "destroy_instance": "インスタンスを削除"}
+                      "instantiate": "インスタンスを生成", "destroy_instance": "インスタンスを削除", "remote_fetch":"配信リポジトリを取得", "remote_propose":"配信構成の統合を提案", "merge_proposal":"統合候補を作成", "remote_files":"配信定義を確認", "thread_comment":"提案にコメント", "remotes":"登録済み配信元を確認"}
             title = titles.get(tool, "ツール要求")
             if tool in ("shell", "propose") and isinstance(args.get("title"), str) and args["title"].strip():
                 title = args["title"]
@@ -257,7 +276,7 @@ def dialogue_turn(inputs, route, context, parent, conversation, *, effort=None, 
             cancelled = cancellation and cancellation.cancelled
             rpc("activity", title=title + ("（中断）" if cancelled else "（タイムアウト）" if stopped == "timeout" else ""),
                 state="done" if "ok" in reply and not stopped and not cancelled else "error", parent=started or parent)
-            if tool == "propose" and "ok" in reply:
+            if tool in ("propose","remote_propose","merge_proposal") and "ok" in reply:
                 proposals.append(reply["ok"])
             payload = tool_result_text(reply)
             results.append({"id": call["id"], "output": payload})

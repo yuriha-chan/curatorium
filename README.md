@@ -23,7 +23,7 @@ python3 bin/init_config.py --image curatorium-runtime --origin https://localhost
 bin/curatorium
 ```
 
-タグは初期設定作成時に完全なローカルイメージIDへ解決される。イメージの内容と依存関係が監査済みであることは管理者の責務である。フレームワークはコンテナの作成前にローカルIDを検査する。既存のSQLite構成が存在する場合、bootstrap.jsonは構成を上書きしない。
+タグは初期設定作成時に完全なローカルイメージIDへ解決され、論理ランタイム python との対応を 構成Gitとは別の data/runtimes.json に書き込む。イメージの内容と依存関係が監査済みであることは管理者の責務である。フレームワークはコンテナの作成前にローカルIDを検査する。既存のSQLite構成が存在する場合、bootstrap.jsonは構成を上書きしない。
 
 初回起動時にはauthサービスが初期化パスワードを生成し、起動CLIに表示する。パスキー未登録時にはauth専用SQLiteに保持し、初回登録時に無効化する。稼働中のauthから現在有効なパスワードを再表示するには、同じホストアカウント・同じCURATORIUM_RUNで `python3 bin/bootstrap_status.py --wait 10` を実行する。別端末で固定フレームワークから独立したWebクライアントを起動する。ブラウザが信頼するTLS証明書（指定ホスト名に対する証明書と秘密鍵）を用意する。開発時はローカルCAで発行し、利用端末の信頼ストアに登録してもよい。
 
@@ -86,11 +86,11 @@ TypeScriptを編集した場合は `cd client/frontend && npm ci && npm run buil
 
 Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。対話履歴はdialogueの専用 /data/conversation.json に自動保存し、ログインや再起動後に復元される。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
 
-構成管理では定義、起動・停止、privilege、サービス接続、メッセージ許可、スケジューラーを同じ変更セットに順番に追加できる。タイトルを指定し、一件の提案として提出するか、sudoを経て直接適用する。起動・停止だけの提案はレビュー不要で、それ以外は全体を一度レビューし、言語と分量を指定できる。別の保留提案は変更後の構成で再検証し、有効ならレビューを解除して再レビュー可能にし、無効ならstaleとする。承認に待機時間はない。詳細APIのJSONは最終手段である。rootによる直接適用も構成・権限検証を経る。
+構成管理では定義、起動・停止、privilege、サービス接続、メッセージ許可、スケジューラーを同じ変更セットに順番に追加できる。タイトルを指定し、一件の提案として提出するか、sudoを経て直接適用する。起動・停止だけの提案はレビュー不要で、それ以外は全体を一度レビューし、言語と分量を指定できる。別の保留提案は元の候補とレビューを保持する。現行headが変わった場合、構成変更フックで意味的な統合候補を同じスレッドに追加し、改めてレビューする。承認に待機時間はない。詳細APIのJSONは最終手段である。rootによる直接適用も構成・権限検証を経る。
 
 ### HTTP(S)プロキシ
 
-対話から呼び出すシェル内のcurl、git、pip等にHTTP(S)アクセスを許可する場合は、構成管理の「サービス接続」で、送信元shell、接続先http、許可を選択して提案・承認する。対話コンテナ自身ではなくシェル実行サービスへの許可である。同様の許可は任意のタスク・サービスコンテナに適用できる。初期構成ではHTTPアクセスはまだ付与しない。許可後、フレームワークがそのコンテナを再作成し、標準プロキシ環境変数を自動設定する。
+対話から呼び出すシェル内のcurl、git、pip等にHTTP(S)アクセスを許可する場合は、構成管理の「サービス接続」で、送信元shell、接続先http、許可を選択して提案・承認する。対話コンテナ自身ではなくシェル実行サービスへの許可である。同様の許可は任意のタスク・サービスコンテナに適用できる。初期構成ではgit-fetchの配信取得用にHTTPアクセスを付与する。shellなどのHTTP許可は明示的な構成変更を必要とする。許可後、フレームワークがそのコンテナを再作成し、標準プロキシ環境変数を自動設定する。
 
 ```sh
 http_proxy=http://127.0.0.1:3128
@@ -120,16 +120,16 @@ https_proxy=http://127.0.0.1:3128
 | message_access | from, to, allow: メッセージ送信付与・剥奪 |
 | scheduler | settings: decider、targets、minutes、またはnull |
 
-定義の中のimageは完全なsha256イメージID、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。サービスはオプションのprotocol（JSON要求・応答の説明）を定義できる。対話はprotocolを公開した起動中のサービスへの許可済み接続をツールとして利用できる。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。 workspaceはshellとdialogueに限り指定可能な追加の真偽値で、/shared を提供する。
+定義の中のruntimeは論理ランタイム名、commandは引数配列、filesはテキストファイル名と内容の対応、securityはセキュリティ設計文書、kindはtask/service、networkとsharedは真偽値、endpointはnull/admin/user/auth。ネットワークはserviceのみ、adminはrootのみ、userはdialogueのみ、authは非ネットワーク・非共有のauthサービスのみ。trace_connectionsは省略時trueの任意の設定である。サービスはオプションのprotocol（JSON要求・応答の説明）を定義できる。対話はprotocolを公開した起動中のサービスへの許可済み接続をツールとして利用できる。コマンドはスペースで連結してシェルに渡さない。任意言語の利用は、管理者が導入するベースイメージとcommandによって指定する。 workspaceはshellとdialogueに限り指定可能な追加の真偽値で、/shared を提供する。
 
 ```sh
-python3 bin/definition.py --name example --kind task --image python:3-slim \
+python3 bin/definition.py --name example --kind task --runtime python \
   --code ./my_code --security ./security.md --output data/define-example.json \
   python3 /curatorium/code/main.py
 cat data/define-example.json # 管理画面の提案フォームに貼り付ける
 ```
 
-対話でサービスやタスクの設計を指示すると、現行のローカルイメージ、Python SDK、構成を参照して定義を提出できる。必要な定義・権限・接続・起動を同じ順序付き提案に含められる。例えば記憶サービスと整理タスクには、サービスとタスクの定義、起動、対話と整理タスクからサービスへの接続、必要ならLLM接続、スケジューラーへの整理タスクの追加が必要となる。指定された複数タスクはtickごとに順番に選択する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
+対話でサービスやタスクの設計を指示すると、現行の論理ランタイム、Python SDK、構成を参照して定義を提出できる。必要な定義・権限・接続・起動を同じ順序付き提案に含められる。例えば記憶サービスと整理タスクには、サービスとタスクの定義、起動、対話と整理タスクからサービスへの接続、必要ならLLM接続、スケジューラーへの整理タスクの追加が必要となる。指定された複数タスクはtickごとに順番に選択する。停止しても専用データは保持する。フレームワークの再起動時には管理ラベルに一致するコンテナのみを照合し、必要な世代のコンテナとsocketを再構成する。
 
 ## コンテナAPI
 
@@ -151,7 +151,7 @@ root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の
 
 管理画面では種類の定義、権限、ビルド設定を編集し、その下に論理インスタンスの起動状態・実行世代IDを表示する。instantiableな種類はインスタンスを生成・削除でき、個別privilege、サービス接続・メッセージACLを設定できる。defaultは種類名で、名前付きインスタンスは `shell/worker-a` のような形式で指定する。削除は専用データも除去する。shellの通常の対話からの呼出しはdefaultを再利用する。
 
-buildを有効にした定義には、ローカル固定イメージIDをFROMにしたContainerfile、コンテキストのテキストファイル、ビルド用HTTP(S) proxyの有無を設定する。承認後に自動ビルドし、成功時のイメージIDで起動する。管理画面から明示的に再ビルドできる。Podman/BuildahとOCI runtimeには最新のセキュリティ修正を適用し、ビルド中にホストの秘密情報や追加mountが注入されない設定を確認する。ビルドの出力はホスト側の `data/build/<job-id>/output.log` で確認できる。
+buildを有効にした定義には、論理ランタイム名をFROMにしたContainerfile、コンテキストのテキストファイル、ビルド用HTTP(S) proxyの有無を設定する。承認後に自動ビルドし、成功時のイメージIDで起動する。管理画面から明示的に再ビルドできる。Podman/BuildahとOCI runtimeには最新のセキュリティ修正を適用し、ビルド中にホストの秘密情報や追加mountが注入されない設定を確認する。ビルドの出力はホスト側の `data/build/<job-id>/output.log` で確認できる。
 
 ## 検証
 
@@ -177,3 +177,45 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 ## 共有ファイルと複数変更
 
 初期構成ではshellとdialogueにだけ共通の /shared（ホストの data/workspace）をマウントする。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からアップロード・ダウンロードできる。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
+
+
+### Gitによる構成管理
+
+構成管理画面でGitの承認済みコミットを確認できる。data/config.git の approved branch を参照するには以下を実行する。直接編集して実行構成を書き換えるインタフェースではない。
+
+```sh
+git --git-dir="${CURATORIUM_DATA:-data}/config.git" log --graph approved
+git --git-dir="${CURATORIUM_DATA:-data}/config.git" ls-tree -r approved
+```
+
+提案はスレッドであり、各候補のコミット、議論、レビューを保持する。候補を選択してレビュー・承認できる。基点が現行headと異なる場合は「現在の構成と統合」を実行する。初期integratorタスクは構成変更イベントを受けて自動的に統合候補の作成を要求する。競合したキーは管理画面の選択フォームで解決できる。タイトル付き下書きの変更セットは既存スレッドに追加できる。起動・停止・再ビルド及びインスタンス登録は実行状態として管理する。個別許可を持つインスタンスの削除は許可の消滅だけをGitに記録する。
+
+「配信リポジトリ」で信頼する配信者の公開HTTPS URLと参照（例: refs/heads/approved）を登録する。登録後、対話に取得・更新・統合提案を依頼できる。rootも画面から取得・配信ファイルの確認・統合提案を実行できる。取得、提案、承認は独立している。複数配信元を登録可能であり、承認される統合候補はローカルapprovedコミットと配信コミットを親にする。
+
+#### 配信者用
+
+初期定義を格納するGitリポジトリはbootstrap.jsonから以下のコマンドで作成できる。特定用途の配信にはmanifests及びchangesをその用途に対応する範囲だけにしたJSONを渡す。既存の配信先bareリポジトリを指定すると配信履歴を継続する。ホスティング先へ approved branch を公開する。
+
+```sh
+mix run --no-start bin/export_distribution.exs -- data/bootstrap.json distribution.git
+git --git-dir=distribution.git push https://example.com/distribution.git refs/heads/approved
+```
+
+初期構成の配信祖先を初回起動時から含める場合は、インフラメンテナが発行済みブランチのbundleとコミットIDを指定できる。ローカルbootstrapと配信スナップショットがauthのorigin以外で一致しない場合は起動しない。
+
+```sh
+git --git-dir=distribution.git bundle create initial.bundle refs/heads/approved
+export CURATORIUM_INITIAL_BUNDLE="$PWD/initial.bundle"
+export CURATORIUM_INITIAL_COMMIT="$(git --git-dir=distribution.git rev-parse approved)"
+bin/curatorium
+```
+
+配信されるツリーの形式は docs/architecture.md の「Git構成リポジトリと提案スレッド」を参照する。配信から種類定義をなくすことは種類を削除する操作として適用しない。取得用サービスは公開HTTPSのみ対応し、非公開配信元の認証情報やGit署名の検証・強制は実装していない。
+
+### ランタイム
+
+定義は `"runtime":"python"`、Containerfileは `FROM python` のように論理名を指定する。インフラメンテナはランタイムの実体、標準コマンドの対応、意図しない自動実行の不存在、セキュリティ更新を管理する。対応表の場所は環境変数 `CURATORIUM_RUNTIMES` で変更可能である。対応表の変更後に固定フレームワークを再起動すると該当する定義の実体を再解決する。git-fetchを実行するランタイムにはgit及びCA証明書が必要である（initial/Containerfileに含む）。
+
+### シークレット
+
+構成管理画面の「シークレット管理」で名前・値・利用主体を設定する。利用するタスク・サービスには通常のサービス接続としてsecretsへの許可も必要である。SDKでは `result(service("secrets", {"op":"get","name":"my-secret"}))` で取得する。利用主体は種類全体もしくは論理インスタンス名単位であり、シークレットサービス固有の内部データである。対話に値を渡したり、イベント・ソースコード・提案に値を記述したりしない。管理画面は値を返さない。

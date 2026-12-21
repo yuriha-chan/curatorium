@@ -1,4 +1,40 @@
 FROM docker.io/library/python:3-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    bash-completion \
+    ca-certificates \
+    curl \
+    wget \
+    git \
+    openssh-client \
+    vim \
+    less \
+    tree \
+    ripgrep \
+    fd-find \
+    fzf \
+    jq \
+    file \
+    unzip \
+    zip \
+    xz-utils \
+    rsync \
+    patch \
+    procps \
+    psmisc \
+    htop \
+    lsof \
+    strace \
+    tmux \
+    iproute2 \
+    iputils-ping \
+    dnsutils \
+    netcat-openbsd \
+    build-essential \
+    pkg-config \
+    cmake \
+    libssl-dev \
+    libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/curatorium-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/curatorium-requirements.txt && rm /tmp/curatorium-requirements.txt

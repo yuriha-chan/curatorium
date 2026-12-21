@@ -109,7 +109,9 @@ defmodule CuratoriumClient.Router do
   defp optional_integer(_), do: :error
 
   defp read_json_body(conn, chunks \\ []) do
-    case read_body(conn, read_timeout: :infinity) do
+    # Cowboy uses read_timeout as the body chunk collection period, not an
+    # overall upload deadline. Its stream timer requires a finite integer.
+    case read_body(conn) do
       {:more, body, conn} -> read_json_body(conn, [body | chunks])
       {:ok, body, conn} -> {:ok, IO.iodata_to_binary(Enum.reverse([body | chunks])), conn}
       error -> error

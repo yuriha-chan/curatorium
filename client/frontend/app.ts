@@ -184,9 +184,54 @@ if (location.hash.startsWith("#oauth=")) {
   try { pendingCallback = decodeURIComponent(location.hash.slice(7).replace(/\+/g, "%20")); } catch {}
   history.replaceState(null, "", location.pathname);
 }
+const iconPaths: Record<string,string[]> = {
+  message:["M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-4-.9L3 21l1.9-5A8.5 8.5 0 1 1 21 11.5Z"],
+  activity:["M3 12h4l3-8 4 16 3-8h4"],
+  settings:["M4 7h16M4 17h16","M9 4v6M15 14v6"],
+  folder:["M3 6h7l2 2h9v12H3z"], link:["M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2","M14 11a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"],
+  plus:["M12 5v14M5 12h14"], menu:["M4 6h16M4 12h16M4 18h16"],
+  close:["m6 6 12 12M18 6 6 18"], copy:["M8 8h12v12H8z","M16 8V4H4v12h4"],
+  check:["m5 12 4 4L19 6"], send:["M12 19V5m-7 7 7-7 7 7"], stop:["M6 6h12v12H6z"],
+  file:["M5 3h9l5 5v13H5z","M14 3v6h5"], refresh:["M20 7v5h-5","M4 17v-5h5","M5 8a8 8 0 0 1 15 4M19 16A8 8 0 0 1 4 12"]
+};
+function setIcon(target:HTMLElement, name:string) {
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.8");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");svg.setAttribute("aria-hidden","true");
+  for (const d of iconPaths[name]) {const p=document.createElementNS(svg.namespaceURI,"path");p.setAttribute("d",d);svg.append(p);}
+  target.replaceChildren(svg);
+}
+for (const target of document.querySelectorAll<HTMLElement>("[data-icon]")) setIcon(target,target.dataset.icon!);
+function setSidebar(open:boolean) {
+  document.body.classList.toggle("sidebar-open",open);
+  el("menu-toggle").setAttribute("aria-expanded",String(open));
+  el("sidebar-backdrop").hidden=!open;
+}
+el("menu-toggle").addEventListener("click",()=>setSidebar(!document.body.classList.contains("sidebar-open")));
+el("sidebar-backdrop").addEventListener("click",()=>{setSidebar(false);el("menu-toggle").focus();});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&document.body.classList.contains("sidebar-open")){setSidebar(false);el("menu-toggle").focus();}});
+matchMedia("(min-width:781px)").addEventListener("change",()=>setSidebar(false));
+function sectionTab(group:"admin"|"provider",tab:string) {
+  for(const control of document.querySelectorAll<HTMLButtonElement>("[data-"+group+"-tab]")) {
+    const selected=control.getAttribute("data-"+group+"-tab")===tab;
+    control.classList.toggle("selected",selected);control.setAttribute("aria-pressed",String(selected));
+  }
+  for(const section of document.querySelectorAll<HTMLElement>("[data-"+group+"-section]"))
+    section.hidden=section.getAttribute("data-"+group+"-section")!==tab;
+}
+for(const group of ["admin","provider"] as const){
+  for(const control of document.querySelectorAll<HTMLButtonElement>("[data-"+group+"-tab]"))
+    control.addEventListener("click",()=>{
+      if(group==="admin"){el("admin-detail-panel").hidden=true;el("proposal-detail").replaceChildren();}
+      sectionTab(group,control.getAttribute("data-"+group+"-tab")!);
+    });
+}
+sectionTab("admin","containers");sectionTab("provider","chatgpt");
+el("chat-settings-open").addEventListener("click",()=>el<HTMLDialogElement>("chat-settings").showModal());
+el("chat-settings-close").addEventListener("click",()=>el<HTMLDialogElement>("chat-settings").close());
 function setView(next: string) {
   const enteringDialogue = el("dialogue-view").hidden && authenticated && next === "dialogue";
   if (view !== next) el<HTMLDetailsElement>("account-menu").open = false;
+  if(view!==next || !authenticated) setSidebar(false);
   view = next;
   document.body.dataset.view = authenticated ? next : "login";
   el("login-view").hidden = authenticated;
@@ -218,7 +263,7 @@ async function refreshSession() {
     el<HTMLButtonElement>("login-button").disabled = true;
     el("retry").hidden = false;
   }
-  el("navigation").hidden = el("account-menu").hidden = !authenticated;
+  el("navigation").hidden = el("account-menu").hidden = el("conversations-panel").hidden = el("menu-toggle").hidden = !authenticated;
   const state = authenticated ? (sudo ? "管理権限 有効" : "認証済み") : "未認証";
   el("session-status").textContent = state;
   el("auth-indicator").replaceChildren(node("span", "", "dot"), node("span", state));
@@ -235,7 +280,7 @@ async function refreshSession() {
       else if (view === "workspace") void refreshWorkspace().catch(err => notice(explain(err), true));
     }
     if (pendingCallback) {
-      setView("providers"); el<HTMLInputElement>("callback-url").value = pendingCallback;
+      setView("providers"); sectionTab("provider","chatgpt"); el<HTMLInputElement>("callback-url").value = pendingCallback;
       if (sudo) {
         try { await finishCallback(); }
         catch (err) {notice(explain(err), true);}
@@ -246,7 +291,7 @@ async function refreshSession() {
     el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren();
     el("containers").replaceChildren(); el("configuration").replaceChildren(); el("proposals-list").replaceChildren();
     auditGeneration++; el("audit-log").replaceChildren(); el("audit-log").hidden = true; el<HTMLTextAreaElement>("proposal-json").value = "";
-    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; eventsBefore = null; el("older-events").hidden = true; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("workspace-preview").replaceChildren(); el("workspace-preview").hidden=true; el("conversation-select").replaceChildren(); conversationId=null; el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
+    closeGoPanel(); stream?.close(); stream = null; activityGeneration++; events = []; eventsBefore = null; el("older-events").hidden = true; renderEvents(); historyGeneration++; chatAbort?.abort(); chatAbort = null; activeRequest = null; setChatBusy(false); draftChanges = []; draftEpoch = null; actualAdminStatus = null; renderDraft(); el("workspace-files").replaceChildren(); el("workspace-preview").replaceChildren(); el("workspace-preview").hidden=true; el("conversation-list").replaceChildren(); clearAttachments(); workspaceTransfer?.abort(); conversationId=null; el<HTMLDialogElement>("chat-settings").close(); el("chat-model").replaceChildren(new Option("既定のモデル", "")); el("messages").replaceChildren();
   }
 }
 const labels: Record<string,string> = {change_proposed:"構成変更を提案", change_approved:"構成変更を承認", change_rejected:"構成変更を拒否", task_rolled_back:"タスク構成を復元", activity:"タスクの進行", change_applied:"構成変更を直接適用"};
@@ -344,6 +389,7 @@ async function readShared(path:string) {
   return Uint8Array.from(atob(data.data), c=>c.charCodeAt(0));
 }
 function renderMarkdown(target: HTMLElement, content: string, rich=true) {
+  target.dataset.messageText = content;
   target.innerHTML = markdown.render(content);
   for (const link of target.querySelectorAll<HTMLAnchorElement>("a")) {
     link.rel = "noopener noreferrer"; link.target = "_blank";
@@ -362,18 +408,27 @@ function pushMessage(role: "user"|"assistant"|"error", content: string, proposal
   else bubble.textContent = explain(content);
   const header=node("div","","message-heading");
   header.append(node("span", (role === "user" ? "あなた" : role === "assistant" ? "Curatorium" : "エラー") + (id ? " · "+id : ""), "message-role"));
-  if(role!=="error") header.append(button("コピー",async()=>{await navigator.clipboard.writeText(content);},"quiet"));
+
   row.append(header,bubble);
   for (const id of proposals) {
     row.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
+  }
+  if(role!=="error") {
+    const toolbar=node("div","","message-tools");
+    const copy=button("",async()=>{await navigator.clipboard.writeText(bubble.dataset.messageText??content);setIcon(copy,"check");copy.title="コピー済み";},"icon-button");
+    copy.setAttribute("aria-label","コピー");copy.title="コピー";setIcon(copy,"copy");
+    toolbar.append(copy);row.append(toolbar);
   }
   el("messages").append(row); scrollMessages();
   return bubble;
 }
 function setChatBusy(busy: boolean) {
   el("stop-chat").hidden = !busy;
-  for(const id of ["send-chat","clear-history"]) el<HTMLButtonElement>(id).disabled=busy;
-  for(const id of ["conversation-select","conversation-create"]) el<HTMLButtonElement>(id).disabled=busy && chatAbort!==null;
+  el<HTMLButtonElement>("clear-history").disabled=busy;
+  el<HTMLButtonElement>("chat-attachment-open").disabled=busy;
+  el<HTMLButtonElement>("conversation-create").disabled=chatAbort!==null;
+  for(const b of el("conversation-list").querySelectorAll("button")) b.disabled=chatAbort!==null;
+  updateSendButton();
   el("chat-activity").hidden = !busy;
   if (busy) el("chat-activity").textContent = "思考中";
 }
@@ -382,20 +437,30 @@ function setUsage(usage:Reply|null) {
   el("context-usage").textContent = usage && Number.isInteger(usage.input_tokens) ?
     "（"+fmt(usage.input_tokens)+(Number.isInteger(usage.cached_tokens)?" / キャッシュ済み "+fmt(usage.cached_tokens):" / キャッシュ済み 不明")+"）":"";
 }
+function updateModelLabel() {
+  const select=el<HTMLSelectElement>("chat-model"), effort=value("chat-effort");
+  el("selected-model").textContent=(select.selectedOptions[0]?.text??"既定のモデル")+(effort?" · "+effort:"");
+}
 function setModel(selection:Reply|null) {
   const select=el<HTMLSelectElement>("chat-model"), selected=selection?JSON.stringify({provider:selection.provider,model:selection.model}):"";
   if(selected && !Array.from(select.options).some(o=>o.value===selected)) select.append(new Option(selection!.model,selected));
   select.value=selected;
+  updateModelLabel();
 }
 async function refreshConversations() {
   const rows=await request("/api/chat",{op:"conversations"});
-  const select=el<HTMLSelectElement>("conversation-select");
+  const list=el("conversation-list");
   if(!rows.some((r:Reply)=>r.id===conversationId)) {
     const stored=Number(localStorage.getItem("curatorium-conversation"));
     conversationId=rows.some((r:Reply)=>r.id===stored)?stored:rows[0].id;
   }
-  select.replaceChildren(...rows.map((r:Reply)=>new Option(r.id+" · "+(r.title||"新規会話"),String(r.id))));
-  select.value=String(conversationId);
+  list.replaceChildren(...rows.map((r:Reply)=>{
+    const b=button(r.title||"新規会話",async()=>{if(chatAbort)return;conversationId=r.id;setSidebar(false);await switchView("dialogue");},"conversation-button");
+    b.dataset.conversation=String(r.id);b.title=r.title||"新規会話";b.disabled=chatAbort!==null;
+    if(r.id===conversationId){b.classList.add("selected");b.setAttribute("aria-current","true");}
+    return b;
+  }));
+  renderAttachments();
   localStorage.setItem("curatorium-conversation",String(conversationId));
 }
 async function refreshHistory() {
@@ -408,7 +473,7 @@ async function refreshHistory() {
   activeRequest = history.active ?? null;
   setChatBusy(!!activeRequest);
   if(activeRequest&&history.activity)el("chat-activity").textContent=history.activity;
-  if(preferenceGeneration===settingsGeneration) {setModel(history.selection);el<HTMLSelectElement>("chat-effort").value=history.effort??"";}
+  if(preferenceGeneration===settingsGeneration) {setModel(history.selection);el<HTMLSelectElement>("chat-effort").value=history.effort??"";updateModelLabel();}
   setUsage(history.usage);
   el("messages").replaceChildren();
   for (const message of history.messages ?? []) {
@@ -418,8 +483,7 @@ async function refreshHistory() {
     const empty = node("div", "", "empty-chat"); empty.append(node("p", "メッセージを入力して対話を開始する。")); el("messages").append(empty);
   }
 }
-action("conversation-create",async()=>{conversationId=await request("/api/chat",{op:"conversation_create"});await refreshHistory();});
-el<HTMLSelectElement>("conversation-select").addEventListener("change",()=>{conversationId=Number(value("conversation-select"));void refreshHistory().catch(err=>notice(explain(err),true));});
+action("conversation-create",async()=>{if(chatAbort)return;conversationId=await request("/api/chat",{op:"conversation_create"});setSidebar(false);await switchView("dialogue");});
 async function saveConversationSettings() {
   if(conversationId===null)return;
   settingsGeneration++;
@@ -427,7 +491,7 @@ async function saveConversationSettings() {
   settingsQueue=settingsQueue.catch(()=>{}).then(()=>request("/api/chat",payload));
   await settingsQueue;
 }
-for(const id of ["chat-model","chat-effort"]) el(id).addEventListener("change",()=>{void saveConversationSettings().catch(err=>notice(explain(err),true));});
+for(const id of ["chat-model","chat-effort"]) el(id).addEventListener("change",()=>{updateModelLabel();void saveConversationSettings().catch(err=>notice(explain(err),true));});
 function pretty(data: unknown) { return JSON.stringify(data, null, 2); }
 function localTime(value: number) { return new Date(value * 1000).toLocaleString(); }
 function button(label: string, fn: () => Promise<void>, cls = "secondary") {
@@ -983,6 +1047,7 @@ async function showTaskRevision(name: string, revision: number) {
   }, "primary"));
 }
 async function showProposal(id: string, commit?:string) {
+  sectionTab("admin","proposals");
   const p = await admin("proposal", {id,commit:commit??null});
   if (!p) throw new Error("提案が見つからない。");
   const changes: Reply[] = p.changes;
@@ -1156,9 +1221,9 @@ async function refreshProviderModels(preferred?: string) {
   else clearModels();
 }
 async function switchView(next: string) {
-  setView(next);
+  setSidebar(false);setView(next);
   if (next === "admin") await refreshAdmin();
-  if (next === "dialogue") {await loadChatModels(); if (!chatAbort) await refreshHistory();}
+  if (next === "dialogue") {if (!chatAbort) await refreshHistory();void loadChatModels().catch(err=>notice(explain(err),true));}
   if (next === "workspace") await refreshWorkspace();
   if (next === "providers") await refreshProviderModels();
 }
@@ -1186,6 +1251,7 @@ async function loadChatModels() {
     select.append(new Option((providerNames[m.provider] ?? m.provider) + " / " + m.name, JSON.stringify({provider:m.provider, model:m.model})));
   }
   if (previous) setModel(JSON.parse(previous));
+  updateModelLabel();
   const failed = Object.entries(data.errors ?? {});
   if (failed.length && view === "dialogue") {
     notice(failed.map(([p, error]) => (providerNames[p] ?? p) + ": " + providerError(error as Reply|string)).join(" / "), true);
@@ -1197,8 +1263,14 @@ el("chat-form").addEventListener("submit", async event => {
   if (activeRequest || conversationId===null) return;
   await settingsQueue.catch(()=>{});
   if (activeRequest || conversationId===null) return;
-  const input = el<HTMLTextAreaElement>("chat-input"), content = input.value.trim();
+  const input = el<HTMLTextAreaElement>("chat-input"), items = currentAttachments();
+  if(items.some(a=>a.state!=="done"))return;
+  const content = [input.value.trim(),...items.map(a=>{
+    const label=a.file.name.replace(/[\\\[\]\r\n]/g," "),image=/\.(png|jpe?g|gif|webp)$/i.test(a.file.name);
+    return (image?"!":"")+"["+label+"](/shared/"+a.path+")";
+  })].filter(Boolean).join("\n");
   if (!content) return;
+  attachments.delete(conversationId); renderAttachments();
   const selected = value("chat-model"), selection = selected ? JSON.parse(selected) : null;
   activeRequest = crypto.randomUUID();
   chatAbort = new AbortController();
@@ -1236,8 +1308,8 @@ el("chat-form").addEventListener("submit", async event => {
           const answer = item.response.ok;
           text = answer.text;setUsage(answer.usage);
           bubble.parentElement!.hidden = false; renderMarkdown(bubble,text);
-          if (!selection && answer.model) el<HTMLSelectElement>("chat-model").options[0].text = "既定: " + answer.model.model;
-          for (const id of answer.proposal_ids ?? []) bubble.parentElement!.append(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}));
+          if (!selection && answer.model) {el<HTMLSelectElement>("chat-model").options[0].text = "既定: " + answer.model.model;updateModelLabel();}
+          for (const id of answer.proposal_ids ?? []) bubble.parentElement!.insertBefore(button("提案を確認 · " + id, async () => {await switchView("admin"); await showProposal(id);}),bubble.parentElement!.querySelector(".message-tools"));
         }
       }
       if (frame.done) break;
@@ -1298,38 +1370,99 @@ el("workspace-up").addEventListener("click", () => {
   workspacePath = workspacePath.split("/").slice(0,-1).join("/");
   void refreshWorkspace().catch(err => notice(explain(err),true));
 });
-function uploadControl(inputId:string,buttonId:string,statusId:string,location:()=>string,attachment=false) {
-  const input=el<HTMLInputElement>(inputId), submit=el<HTMLButtonElement>(buttonId), status=el(statusId);
-  input.addEventListener("change",()=>{
-    const files=Array.from(input.files??[]);submit.disabled=!files.length;
-    status.replaceChildren(...files.map(f=>node("div",f.name+" · "+f.size.toLocaleString()+" B")));
-  });
-  submit.addEventListener("click",async()=>{
-    const files=Array.from(input.files??[]), path=location();input.disabled=true;submit.disabled=true;status.replaceChildren();
-    for(const file of files) {
-      const item=node("div",file.name+"：転送中");status.append(item);
-      try {
-        const data=await new Promise<string>((resolve,reject)=>{
-          const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",",2)[1]);reader.onerror=()=>reject(reader.error??new Error("ファイルを読み込めない。"));reader.readAsDataURL(file);
-        });
-        const name=attachment?crypto.randomUUID()+"-"+encodeURIComponent(file.name).replace(/[()]/g,c=>c==="("?"%28":"%29"):file.name;
-        const full=path?path+"/"+name:name;
-        await request("/api/chat",{op:"workspace_put",path:full,data});
-        item.textContent=file.name+"：アップロード完了";
-        if(attachment){
-          const compose=el<HTMLTextAreaElement>("chat-input");
-          const ref="/shared/"+full;
-          compose.value+=(compose.value?"\n":"")+(/\.(png|jpe?g|gif|webp)$/i.test(file.name)?"!["+file.name.replace(/[\[\]]/g,"")+"]("+ref+")":ref);
-        }
-      }catch(err){item.textContent=file.name+"：失敗 — "+explain(err);item.classList.add("error");}
-    }
-    input.disabled=false;input.value="";submit.disabled=true;
-    if(!attachment) await refreshWorkspace().catch(err=>status.append(node("p",explain(err))));
-    refreshWidgets(el("messages"),readShared);
+function uploadFile(file:File,path:string,report:(message:string)=>void,signal:AbortSignal):Promise<void> {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader(), xhr=new XMLHttpRequest();
+    const abort=()=>{if(reader.readyState===FileReader.LOADING)reader.abort();xhr.abort(); finish(new Error("アップロードを中止した。"));};
+    const finish=(err?:Error)=>{signal.removeEventListener("abort",abort);err?reject(err):resolve();};
+    if(signal.aborted){finish(new Error("アップロードを中止した。"));return;}
+    signal.addEventListener("abort",abort,{once:true});
+    report("読み込み中");
+    reader.onerror=()=>finish(reader.error??new Error("ファイルを読み込めない。"));
+    reader.onload=()=>{
+      if(signal.aborted)return;
+      xhr.open("POST","/api/chat");
+      xhr.setRequestHeader("Content-Type","application/json");
+      xhr.upload.onprogress=e=>report(e.lengthComputable?"転送中 "+Math.floor(100*e.loaded/e.total)+"%":"転送中");
+      xhr.upload.onload=()=>report("保存結果を待機中");
+      xhr.onerror=()=>finish(new Error("通信に失敗した。"));
+      xhr.onabort=()=>finish(new Error("アップロードを中止した。"));
+      xhr.onload=()=>{
+        try {
+          const response=JSON.parse(xhr.responseText);
+          if(xhr.status<200||xhr.status>=300||response.error)throw Object.assign(new Error(response.error??"HTTP "+xhr.status),{detail:response.detail});
+          if(response.ok!==true)throw new Error("container_response_invalid");
+          finish();
+        }catch(err){finish(err instanceof SyntaxError?new Error("HTTP "+xhr.status+"：不正な応答"):err as Error);}
+      };
+      try {xhr.send(JSON.stringify({op:"workspace_put",path,data:String(reader.result).split(",",2)[1]}));}
+      catch(err){finish(err instanceof Error?err:new Error(String(err)));}
+    };
+    reader.readAsDataURL(file);
   });
 }
-uploadControl("workspace-upload","workspace-upload-submit","upload-status",()=>workspacePath);
-uploadControl("chat-attachment","chat-attachment-submit","attachment-status",()=>"attachment",true);
+type Attachment={file:File,path:string,state:"uploading"|"done"|"error",status:string,controller:AbortController};
+const attachments=new Map<number,Attachment[]>();
+function currentAttachments(){return conversationId===null?[]:attachments.get(conversationId)??[];}
+function updateSendButton(){
+  el<HTMLButtonElement>("send-chat").disabled=!!activeRequest||currentAttachments().some(a=>a.state!=="done");
+}
+function renderAttachments(){
+  const items=currentAttachments(), status=el("attachment-status");
+  status.hidden=!items.length;status.replaceChildren();
+  for(const a of items){
+    const chip=node("div","","attachment-chip"), icon=node("span","","file-icon");setIcon(icon,"file");
+    const caption=node("div","","attachment-description");caption.append(node("strong",a.file.name),node("span",a.status,a.state==="error"?"error":""));
+    const remove=button("",async()=>{a.controller.abort();const i=items.indexOf(a);if(i>=0)items.splice(i,1);renderAttachments();},"icon-button");
+    remove.title="添付を取り除く";remove.setAttribute("aria-label","添付を取り除く "+a.file.name);setIcon(remove,"close");
+    chip.append(icon,caption,remove);status.append(chip);
+  }
+  updateSendButton();
+}
+function clearAttachments(){
+  for(const items of attachments.values())for(const a of items)a.controller.abort();
+  attachments.clear();renderAttachments();
+}
+el("chat-attachment-open").addEventListener("click",()=>el<HTMLInputElement>("chat-attachment").click());
+el<HTMLInputElement>("chat-attachment").addEventListener("change",()=>{
+  const input=el<HTMLInputElement>("chat-attachment"),cid=conversationId;
+  if(cid===null||activeRequest){input.value="";return;}
+  const items=attachments.get(cid)??[];attachments.set(cid,items);
+  for(const file of Array.from(input.files??[])){
+    const a:Attachment={file,path:"attachment/"+crypto.randomUUID()+"-"+encodeURIComponent(file.name).replace(/[()]/g,c=>c==="("?"%28":"%29"),state:"uploading",status:"読み込み中",controller:new AbortController()};
+    items.push(a);
+    void uploadFile(file,a.path,status=>{a.status=status;if(conversationId===cid)renderAttachments();},a.controller.signal)
+      .then(()=>{a.state="done";a.status="添付済み";},err=>{a.state="error";a.status=explain(err);})
+      .finally(()=>{if(conversationId===cid)renderAttachments();});
+  }
+  input.value="";renderAttachments();
+});
+const workspaceInput=el<HTMLInputElement>("workspace-upload"), workspaceSubmit=el<HTMLButtonElement>("workspace-upload-submit");
+let workspaceTransfer:AbortController|null=null;
+workspaceInput.addEventListener("change",()=>{
+  const files=Array.from(workspaceInput.files??[]);workspaceSubmit.disabled=!files.length;
+  el("upload-status").replaceChildren(...files.map(f=>node("div",f.name+" · "+f.size.toLocaleString()+" B")));
+});
+el("workspace-upload-cancel").addEventListener("click",()=>workspaceTransfer?.abort());
+workspaceSubmit.addEventListener("click",async()=>{
+  if(workspaceTransfer)return;
+  const files=Array.from(workspaceInput.files??[]),path=workspacePath,status=el("upload-status"),transfer=new AbortController();
+  workspaceTransfer=transfer;workspaceInput.disabled=workspaceSubmit.disabled=true;el("workspace-upload-cancel").hidden=false;status.replaceChildren();
+  try {
+    for(const file of files){
+      if(transfer.signal.aborted)break;
+      const item=node("div",file.name);status.append(item);
+      try {
+        await uploadFile(file,path?path+"/"+file.name:file.name,message=>{item.textContent=file.name+"： "+message;},transfer.signal);
+        item.textContent=file.name+"：アップロード完了";
+      }catch(err){item.textContent=file.name+"：失敗 — "+explain(err);item.classList.add("error");}
+    }
+    await refreshWorkspace().catch(err=>status.append(node("p",explain(err))));
+    refreshWidgets(el("messages"),readShared);
+  }finally{
+    workspaceTransfer=null;workspaceInput.disabled=false;workspaceInput.value="";workspaceSubmit.disabled=true;el("workspace-upload-cancel").hidden=true;
+  }
+});
 action("refresh-admin", refreshAdmin);
 action("define-container", async () => definitionEditor(draftStatus(await admin("status"))));
 action("close-admin-detail", async () => { el("admin-detail-panel").hidden = true; el("proposal-detail").replaceChildren(); });

@@ -116,6 +116,7 @@ with sync_playwright() as p:
     detail.get_by_label('実行イベントの参照 (events:read)',exact=True).uncheck()
     detail.get_by_label('実行イベントの購読 (events:stream)',exact=True).check()
     submit({'action':'privilege','name':'dialogue','privileges':['events:stream','propose:define']})
+    page.locator('[data-admin-tab=connections]').click()
     # ACLs, scheduler
     page.locator('#configuration').get_by_role('button',name='許可を追加').first.click()
     detail.get_by_label('送信元').select_option('shell')
@@ -130,6 +131,7 @@ with sync_playwright() as p:
     page.locator('#configuration').get_by_role('button',name='編集',exact=True).click()
     detail.get_by_label('スケジューラーを有効にする').uncheck()
     submit({'action':'scheduler','settings':None})
+    page.locator('[data-admin-tab=containers]').click()
     # New service
     page.get_by_role('button',name='コンテナを追加').click()
     detail.get_by_label('名前',exact=True).fill('database')
@@ -160,6 +162,7 @@ with sync_playwright() as p:
     expect(detail).to_contain_text('承認済み')
     assert posted[-1]['review_digest']==hashlib.sha256(b'Review text').hexdigest()
     assert posted[-1]['expected_epoch']==3
+    page.locator('[data-admin-tab=containers]').click()
     row('dialogue').get_by_role('button',name='停止',exact=True).click()
     click('変更セットに追加')
     page.locator('#propose-draft').click()
@@ -167,11 +170,13 @@ with sync_playwright() as p:
     click('承認')
     expect(detail).to_contain_text('承認済み')
     assert posted[-1]['review_digest'] is None
+    page.locator('[data-admin-tab=containers]').click()
     row('dialogue').get_by_role('button',name='停止',exact=True).click()
     click('変更セットに追加')
     page.locator('#apply-draft').click()
     expect(page.locator('#notice')).to_contain_text('適用した')
     assert posted[-1]['op']=='apply_changes' and posted[-1]['changes']==[{'action':'state','name':'dialogue','running':False}]
+    page.locator('[data-admin-tab=containers]').click()
     # Rollback
     row('dialogue').get_by_role('button',name='復元履歴').click()
     click('確認')
@@ -179,6 +184,7 @@ with sync_playwright() as p:
     click('この構成に復元')
     expect(detail).to_contain_text('epoch 1')
     assert posted[-1]=={'op':'rollback_task','name':'dialogue','revision':1,'expected_epoch':3}
+    page.locator('[data-admin-tab=audit]').click()
     page.get_by_role('button',name='取得',exact=True).click()
     expect(page.locator('#audit-log')).to_contain_text('提案承認')
     page.locator('#older-audit').click()
@@ -191,6 +197,7 @@ with sync_playwright() as p:
     expect(page.locator('#full-event-tree')).to_contain_text('Recent event')
     expect(page.locator('#older-events')).not_to_be_visible()
     page.locator('[data-view=admin]').click()
+    page.locator('[data-admin-tab=advanced]').click()
     # Advanced fallback still works
     page.locator('.advanced-config summary').click()
     page.locator('#proposal-json').fill('{"action":"state","name":"dialogue","running":true}')
@@ -199,11 +206,13 @@ with sync_playwright() as p:
     page.locator('#apply-draft').click()
     expect(page.locator('#notice')).to_contain_text('適用した')
     assert posted[-1]['changes']==[{'action':'state','name':'dialogue','running':True}]
+    page.locator('[data-admin-tab=containers]').click()
     # Type and instance forms, build recipe, instance ACL selectors.
     row('shell').get_by_role('button',name='インスタンスを生成').click()
     detail.get_by_label('論理インスタンス名').fill('worker-a')
     click('変更セットに追加')
     expect(row('shell')).to_contain_text('worker-a')
+    page.locator('[data-admin-tab=connections]').click()
     page.locator('#configuration').get_by_role('button',name='個別指定を追加').first.click()
     detail.get_by_label('送信元').select_option(label='shell/worker-a')
     detail.get_by_label('宛先').select_option(label='http（全インスタンス）')
@@ -214,6 +223,7 @@ with sync_playwright() as p:
     assert posted[-1]['changes']==[
         {'action':'instantiate','type':'shell','instance':'worker-a'},
         {'action':'instance_access','from':{'type':'shell','instance':'worker-a'},'to':{'type':'http'},'allow':False}]
+    page.locator('[data-admin-tab=containers]').click()
     row('shell').get_by_role('button',name='定義',exact=True).click()
     click('定義を編集')
     detail.get_by_label('承認後にイメージをビルド').check()
@@ -228,30 +238,51 @@ with sync_playwright() as p:
     assert posted[-1]['changes'][0]['manifest']['build']=={'containerfile':'FROM '+runtime+'\nRUN echo hi','context':{'requirements.txt':'requests'},'network':True}
     # Mobile layout: no horizontal clipping on main screen or editor
     page.set_viewport_size({'width':390,'height':844})
+    page.locator('[data-admin-tab=containers]').click()
     page.get_by_role('button',name='コンテナを追加').click()
     expect(detail.get_by_label('名前',exact=True)).to_be_visible()
     assert page.locator('#admin-view').evaluate('(e)=>e.scrollWidth <= e.clientWidth')
     assert detail.evaluate('(e)=>e.scrollWidth <= e.clientWidth')
+    page.locator('#menu-toggle').click()
     page.locator('[data-view=dialogue]').click()
     expect(page.locator('#messages h1')).to_have_text('Heading')
     expect(page.locator('#messages code .hljs-built_in')).to_have_text('print')
+    page.locator('#chat-settings-open').click()
     page.locator('#chat-effort').select_option('high')
+    page.locator('#chat-settings-close').click()
     page.locator('#chat-input').fill('Stream text')
+    with page.expect_file_chooser() as picker:
+        page.locator('#chat-attachment-open').click()
+    picker.value.set_files({"name":"notes.txt","mimeType":"text/plain","buffer":b"attached"})
+    expect(page.locator("#attachment-status")).to_contain_text("添付済み")
+    attachment=next(path for path in files if path.startswith("attachment/"))
+    assert files[attachment]==b"attached"
     page.locator('#send-chat').click()
     expect(page.locator('#messages strong')).to_have_text('Streamed')
     assert posted[-1]['effort']=='high'
+    assert posted[-1]['text']=="Stream text\n[notes.txt](/shared/"+attachment+")"
+    expect(page.locator("#attachment-status")).not_to_be_visible()
+    expect(page.locator(".message.assistant .message-tools button").last).to_be_visible()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.locator(".message.assistant .message-tools button").last.click()
+    assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
+    page.locator('#chat-settings-open').click()
     page.locator('#clear-history').click()
+    page.locator('#chat-settings-close').click()
     expect(page.locator('#messages .empty-chat')).to_be_visible()
     history["active"]="another-generation"
+    page.locator('#menu-toggle').click()
     page.locator('[data-view=workspace]').click()
     expect(page.locator('#workspace-files')).to_contain_text('sample.txt')
     with page.expect_download() as download:
-        page.get_by_role('button',name='ダウンロード').click()
+        page.locator('#workspace-files .container-row').filter(has_text='sample.txt').get_by_role('button',name='ダウンロード').click()
     assert download.value.suggested_filename=='sample.txt'
+    page.locator('.upload-panel summary').click()
     page.locator('#workspace-upload').set_input_files({"name":"upload.bin","mimeType":"application/octet-stream","buffer":b"\x00abc"})
     page.locator("#workspace-upload-submit").click()
     expect(page.locator('#workspace-files')).to_contain_text('upload.bin')
     assert files["upload.bin"]==b"\x00abc"
+    page.locator('#menu-toggle').click()
     page.locator('[data-view=dialogue]').click()
     expect(page.locator('#stop-chat')).to_be_visible()
     page.locator('#stop-chat').click()

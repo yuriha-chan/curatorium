@@ -38,14 +38,18 @@ defmodule Curatorium.ApprovalTest do
       |> task("dialogue", "user")
       |> task("worker", nil)
       |> change(%{"action"=>"privilege","name"=>"root","privileges"=>Policy.privileges()})
-      |> change(%{"action"=>"privilege","name"=>"dialogue","privileges"=>~w(propose:state propose:privilege discussion:comment discussion:amend)})
+      |> change(%{"action"=>"privilege","name"=>"dialogue","privileges"=>~w(propose:define propose:state propose:privilege discussion:comment discussion:amend)})
     Store.query(db,"INSERT INTO config VALUES(1,0,?)",[Jason.encode!(cfg)])
     s = Curatorium.TestConfig.state(db,cfg,0)
     privilege = fn p -> %{"action"=>"privilege","name"=>"worker","privileges"=>p} end
     assert {%{"ok"=>id},^s} = call(s,"dialogue",%{"op"=>"propose","changes"=>[privilege.(["events:read"])],"title"=>"read"})
     assert {%{"ok"=>%{"commit"=>candidate}},^s} = call(s,"root",%{"op"=>"proposal","id"=>id})
     assert {%{"error"=>"decision_denied"},^s} = approve(s,id,candidate,nil)
+    assert {%{"ok"=>%{"changes"=>[%{"action"=>"privilege"}],"review"=>nil}},^s} =
+      call(s,"dialogue",%{"op"=>"proposal_review","id"=>id})
     assert {%{"ok"=>true},^s} = call(s,"root",%{"op"=>"record_review","id"=>id,"commit"=>candidate,"epoch"=>0,"review"=>"review"})
+    assert {%{"ok"=>%{"review"=>"review"}},^s} =
+      call(s,"dialogue",%{"op"=>"proposal_review","id"=>id})
     assert {%{"ok"=>true},^s} = call(s,"dialogue",%{"op"=>"thread_comment","id"=>id,"body"=>"comment"})
     assert {%{"ok"=>%{"epoch"=>1}},s1} = call(s,"root",%{"op"=>"apply_changes","changes"=>[privilege.(["events:stream"])],"expected_epoch"=>0})
     assert {%{"error"=>"decision_denied"},^s1} = approve(s1,id,candidate,"review")
@@ -63,6 +67,14 @@ defmodule Curatorium.ApprovalTest do
     assert {%{"ok"=>%{"epoch"=>3}},s3} = approve(s2,stop,stop_commit,nil)
     assert s3.head==s2.head
     refute s3.cfg["containers"]["worker"]["running"]
+    manifest = put_in(s3.cfg["types"]["root"]["manifest"], ["files","main.py"], "print(1)")
+    assert {%{"ok"=>definition_id},^s3} =
+      call(s3,"dialogue",%{"op"=>"propose","changes"=>[%{"action"=>"define","manifest"=>manifest}]})
+    assert {%{"ok"=>%{"changes"=>[%{"manifest"=>protected}]}},^s3} =
+      call(s3,"dialogue",%{"op"=>"proposal_review","id"=>definition_id})
+    refute Map.has_key?(protected,"files")
+    assert {%{"ok"=>%{"changes"=>[%{"manifest"=>%{"files"=>%{"main.py"=>"print(1)"}}}]}},^s3} =
+      call(s3,"root",%{"op"=>"proposal_review","id"=>definition_id})
     Exqlite.Sqlite3.close(db)
   end
 end

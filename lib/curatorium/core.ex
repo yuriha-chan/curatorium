@@ -191,7 +191,7 @@ defmodule Curatorium.Core do
     end
   end
   def handle_info({:instance_removed, epoch, storage, :ok}, s) when epoch == s.epoch do
-    cfg = update_in(s.cfg["retired"], &Map.delete(&1, storage))
+    cfg = Map.update!(s.cfg, "retired", &Map.delete(&1, storage))
     Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
     {:noreply, %{s | cfg: cfg, runtime: %{s.runtime | status: Map.delete(s.runtime.status, "$retired/" <> storage)}}}
   end

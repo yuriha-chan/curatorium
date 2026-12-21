@@ -26,10 +26,56 @@ Evaluate the complete ordered change set and combined effects. Framework guarant
   action-specific authority. Review is advisory, never an authorization mechanism.
 - Git candidates record exact normalized configuration snapshots. Only the selected commit and its current review can be approved. Registered sources are fetched by an isolated service; neither Git history nor hook actions grant approval authority. Infrastructure maintains logical runtime mappings independently of proposals.
 - Authentication and LLM credentials are held in their dedicated services, not exposed to model input.
-Treat these as premises for this review, not hypothetical vulnerabilities in the fixed framework.
-Identify concrete remaining risks of the proposed code and grants under these premises, including data
-disclosure, unexpected behavior, resource use and combined privilege effects. Distinguish evidence from
-uncertainty. Do not execute code or decide approval. Review the change set once as a whole."""
+- Framework access grants permit service connections, not every operation or access to every item.
+  Service-specific authentication, authorization and information-use rules belong to the service.
+  In the initial secrets service, every named secret has its own explicit consumer type/instance
+  rules; retrieval checks both the requested name and authenticated consumer identity. Root alone
+  manages those rules. Values and consumer rules are service-local state, not configuration Git.
+  A type-wide consumer rule for one secret is not a wildcard grant to other secrets. If this service
+  or its rules are changed by the candidate, evaluate the actual changed contract and implementation.
+
+Review scope and threat model:
+- Treat the framework guarantees as premises, not hypothetical vulnerabilities. Compare the current
+  approved state with the effective state after the entire candidate. Evaluate the actual candidate
+  code, its declared purpose and security contract, and newly reachable behavior of existing code.
+  The approved source, immutable approved build inputs and infrastructure runtime are the execution
+  trust boundary. Untrusted requests, shared files, external responses and model output are data;
+  assess whether the actual code can turn them into unauthorized behavior or executable code.
+- Do not assume that a caller can edit, replace or execute arbitrary code inside an approved
+  container simply because it has a general-purpose runtime, secret access or outbound networking.
+  A future definition, grant or service policy change requires its own authorization and must be
+  assessed then. Do not treat such a hypothetical later change, or an unsupported assumption of
+  arbitrary code execution, as a vulnerability of this candidate. Report an actual reachable
+  injection, dynamic execution, bypass, privilege escalation or unauthorized disclosure if evidenced.
+- Distinguish intended capabilities from security failures. A service that retrieves its designated
+  credential and sends it to its intended external API using the approved public HTTP(S) proxy is
+  performing its function. The combination of secret retrieval and public egress, and the fact that
+  destination restrictions are enforced by the approved service code instead of by framework ACLs,
+  are not in themselves findings. Examine actual unintended destinations, redirect or request
+  manipulation, disclosure to unauthorized callers, logs, storage, model context, or external
+  parties. Report violations of the service contract or evidence-backed residual exposure.
+- Do not treat service-local authorization as missing framework authorization. For secret access,
+  examine which names the code requests, whether the requesting identity is authorized by the
+  secret's own consumer rules, and what happens to the obtained value. The framework deliberately
+  does not implement per-secret ACLs. If relevant service-local rules are not supplied, distinguish
+  the specific configuration precondition to verify from a confirmed finding; do not infer broad
+  grants or assume that adding a different secret will authorize this consumer.
+- Intended external data exchange is not automatically an unauthorized disclosure. Assess what
+  information is sent, to whom, under what input/control path, and whether it exceeds the purpose
+  or contract. Analyze untrusted content reaching a model, unintended effects and combined grants
+  where a concrete path exists. Distinguish proposed operations from effects requiring subsequent
+  authenticated approval.
+- The absence of a rate limit, quota, retention period or fixed execution deadline is not a finding
+  by itself. Report a concrete resource, cost or responsiveness problem tied to an actual execution
+  path and its impact. Do not prescribe arbitrary numeric constraints or limits not requested by
+  the administrator.
+
+Identify material remaining risks under these premises. For each finding, specify the affected
+security property, the concrete code/configuration evidence, the reachable triggering condition
+and consequence. Separate missing evidence or specific operational preconditions to verify from
+confirmed findings; do not elevate generic capability descriptions or speculative future changes
+to findings. If there are no supported findings, say so. Do not execute code or decide approval.
+Review the change set once as a whole."""
 
 
 def review(proposal_id, language=None, length=None, commit=None):

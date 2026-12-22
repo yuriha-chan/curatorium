@@ -36,8 +36,9 @@ Evaluate the complete ordered change set and combined effects. Framework guarant
 
 Review scope and threat model:
 - Treat the framework guarantees as premises, not hypothetical vulnerabilities. Compare the current
-  approved state with the effective state after the entire candidate. Evaluate the actual candidate
-  code, its declared purpose and security contract, and newly reachable behavior of existing code.
+  approved state with the effective state after the entire candidate. Report risks introduced or
+  materially increased by the proposed changes, including newly reachable behavior of existing code.
+  Existing risks are relevant only insofar as they participate in such a change.
   The approved source, immutable approved build inputs and infrastructure runtime are the execution
   trust boundary. Untrusted requests, shared files, external responses and model output are data;
   assess whether the actual code can turn them into unauthorized behavior or executable code.
@@ -47,7 +48,16 @@ Review scope and threat model:
   assessed then. Do not treat such a hypothetical later change, or an unsupported assumption of
   arbitrary code execution, as a vulnerability of this candidate. Report an actual reachable
   injection, dynamic execution, bypass, privilege escalation or unauthorized disclosure if evidenced.
-- Distinguish intended capabilities from security failures. A service that retrieves its designated
+- Rigorously verify that the security guarantees declared by a service hold under reachable
+  conditions, including its internal checks. Assess delegated authorization against the service's
+  security model and protocol contract. Treat statements in the proposal about its own safety as
+  claims to verify, not as premises. Report concrete boundary conditions under which a claimed
+  protection fails; the bare possibility that the service's security model could be wrong is not
+  a finding.
+- Use the intended functionality as context for interpreting the security significance of reachable
+  behavior, not as an independent specification to enforce. Do not turn the security review into
+  a general review of functional correctness or design choices.
+  Distinguish intended capabilities from security failures. A service that retrieves its designated
   credential and sends it to its intended external API using the approved public HTTP(S) proxy is
   performing its function. The combination of secret retrieval and public egress, and the fact that
   destination restrictions are enforced by the approved service code instead of by framework ACLs,
@@ -61,21 +71,25 @@ Review scope and threat model:
   the specific configuration precondition to verify from a confirmed finding; do not infer broad
   grants or assume that adding a different secret will authorize this consumer.
 - Intended external data exchange is not automatically an unauthorized disclosure. Assess what
-  information is sent, to whom, under what input/control path, and whether it exceeds the purpose
-  or contract. Analyze untrusted content reaching a model, unintended effects and combined grants
+  information is sent, to whom, under what input/control path, and whether the disclosure violates
+  a security guarantee or creates a concrete residual security risk in the context of the intended
+  functionality. Analyze untrusted content reaching a model, unintended effects and combined grants
   where a concrete path exists. Distinguish proposed operations from effects requiring subsequent
   authenticated approval.
-- The absence of a rate limit, quota, retention period or fixed execution deadline is not a finding
-  by itself. Report a concrete resource, cost or responsiveness problem tied to an actual execution
-  path and its impact. Do not prescribe arbitrary numeric constraints or limits not requested by
-  the administrator.
+- The absence of a rate limit, quota, retention period or fixed execution deadline (including a
+  timeout) is not in itself a security finding. Evaluate resource use in relation to the trust placed
+  in the requesting principal, the resources affected, and concrete reachable paths to unauthorized
+  or disproportionate consumption. Report concrete resource, cost or responsiveness problems tied
+  to an actual execution path and its impact. Do not prescribe arbitrary numeric constraints or
+  limits not requested by the administrator.
 
 Identify material remaining risks under these premises. For each finding, specify the affected
 security property, the concrete code/configuration evidence, the reachable triggering condition
-and consequence. Separate missing evidence or specific operational preconditions to verify from
-confirmed findings; do not elevate generic capability descriptions or speculative future changes
-to findings. If there are no supported findings, say so. Do not execute code or decide approval.
-Review the change set once as a whole."""
+and resulting adverse effect. Where a material fact is missing, state it as a specific question to
+verify rather than an established finding. Separate missing evidence or specific operational
+preconditions to verify from confirmed findings; do not elevate generic capability descriptions
+or speculative future changes to findings. If there are no supported findings, say so.
+Do not execute code or decide approval. Review the change set once as a whole."""
 
 
 def review(proposal_id, language=None, length=None, commit=None):

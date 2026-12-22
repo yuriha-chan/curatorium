@@ -1,6 +1,6 @@
 // Maps checked data to fixed native/React elements. No loading, API calls,
 // Worker messages, app context, or raw DOM/CSS/HTML from the definition.
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LocalButton, LocalNotice } from "./controls";
 import { Framebuffer } from "./framebuffer";
 import { WidgetView } from "./view";
@@ -28,6 +28,17 @@ export function WidgetRenderer({
     update,
     action,
   } = runtime;
+  // Keep short calculations from flashing the cancel control. The delay is
+  // visual only; calculation ordering and cancellation are unchanged.
+  const [showStop, setShowStop] = useState(false);
+  useEffect(() => {
+    if (!working) {
+      setShowStop(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowStop(true), 300);
+    return () => clearTimeout(timer);
+  }, [working]);
   const disabled = !hasWasm || working || stopped || !!error;
   function render(n: Node, key: string): ReactNode {
     switch (n.type) {
@@ -157,7 +168,7 @@ export function WidgetRenderer({
     <>
       {render(definition.tree, "root")}
       {error && <LocalNotice>{error}</LocalNotice>}
-      {hasWasm && working && (
+      {hasWasm && working && showStop && (
         <LocalButton onClick={runtime.stop}>計算を中止</LocalButton>
       )}
       {hasWasm && (stopped || !!error) && (

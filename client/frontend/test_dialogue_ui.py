@@ -107,6 +107,34 @@ with sync_playwright() as p:
     expect(page.locator('.dynamic-widget').first.locator('output')).to_have_text("9")
     page.locator('.dynamic-widget').first.locator('input').fill("5")
     expect(page.locator('.dynamic-widget').first.locator('output')).to_have_text("25")
+    # Simulate a slow calculation without changing the worker or production
+    # execution. The fixed control slot has the same geometry before/during/after.
+    square=page.locator('.dynamic-widget').first
+    controls=square.locator('.widget-runtime-controls')
+    stop=controls.locator('button')
+    expect(stop).to_be_hidden()
+    height=lambda: square.evaluate("(node)=>node.getBoundingClientRect().height")
+    idle_height=height()
+    page.evaluate("""() => {
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function(message) {
+            if (message.op === 'compute') {
+                setTimeout(() => send.call(this, message), 900);
+            } else {
+                send.call(this, message);
+            }
+        };
+        window.restoreWidgetPostMessage = () => {
+            Worker.prototype.postMessage = send;
+        };
+    }""")
+    square.locator('input').fill("6")
+    expect(stop).to_be_visible()
+    assert height()==idle_height
+    expect(square.locator('output')).to_have_text("36")
+    expect(stop).to_be_hidden()
+    assert height()==idle_height
+    page.evaluate("() => window.restoreWidgetPostMessage()")
     expect(page.locator("math")).to_be_visible()
     v2=page.locator('.dynamic-widget').nth(1)
     expect(v2.get_by_role('button',name='Add 2')).to_be_enabled()

@@ -40,6 +40,8 @@ export function WidgetRenderer({
     return () => clearTimeout(timer);
   }, [working]);
   const disabled = !hasWasm || working || stopped || !!error;
+  const restart = stopped || !!error;
+  const showRuntimeAction = restart || (working && showStop);
   function render(n: Node, key: string): ReactNode {
     switch (n.type) {
       case "column":
@@ -168,11 +170,16 @@ export function WidgetRenderer({
     <>
       {render(definition.tree, "root")}
       {error && <LocalNotice>{error}</LocalNotice>}
-      {hasWasm && working && showStop && (
-        <LocalButton onClick={runtime.stop}>計算を中止</LocalButton>
-      )}
-      {hasWasm && (stopped || !!error) && (
-        <LocalButton onClick={runtime.restart}>再起動</LocalButton>
+      {hasWasm && (
+        <div className="widget-runtime-controls">
+          <LocalButton
+            onClick={restart ? runtime.restart : runtime.stop}
+            disabled={!showRuntimeAction}
+            style={{ visibility: showRuntimeAction ? "visible" : "hidden" }}
+          >
+            {restart ? "再起動" : "計算を中止"}
+          </LocalButton>
+        </div>
       )}
     </>
   );

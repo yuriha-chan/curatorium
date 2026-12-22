@@ -969,6 +969,12 @@ input[type="range"] {
   margin: var(--s2) 0;
   background: white;
 }
+.widget-runtime-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: var(--s1);
+}
 .widget-column {
   display: flex;
   flex-direction: column;

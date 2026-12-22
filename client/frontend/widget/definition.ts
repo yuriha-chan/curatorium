@@ -19,6 +19,8 @@ export type UpdateWidgetState = (
   coalesce?: boolean,
 ) => void;
 export type Value = number | { ref: string };
+export type NumberFormat =
+  { mode: "f" | "e" | "g" | "%"; digits: number } | { mode: "d" | "x" | "X" };
 export type Point = { x: Value; y: Value };
 export type FramebufferPointer = { x: string; y: string; pressed?: string };
 export type PlotNode = {
@@ -39,7 +41,13 @@ export type PlotNode = {
 export type Node =
   | { type: "column" | "row" | "grid"; children: Node[]; columns: number }
   | { type: "text"; text: string }
-  | { type: "output"; label: string; ref?: string; index: number }
+  | {
+      type: "output";
+      label: string;
+      ref?: string;
+      index: number;
+      format?: NumberFormat;
+    }
   | {
       type: "number" | "range" | "checkbox" | "color";
       id: string;
@@ -47,6 +55,7 @@ export type Node =
       min?: number;
       max?: number;
       step?: number;
+      format?: NumberFormat;
     }
   | { type: "button"; label: string; action: number }
   | PlotNode
@@ -98,6 +107,23 @@ function num(v: unknown): number {
 }
 function optionalNumber(v: unknown): number | undefined {
   return v === undefined ? undefined : num(v);
+}
+function numberFormat(v: unknown): NumberFormat | undefined {
+  if (v === undefined) return undefined;
+  if (v === "d" || v === "x" || v === "X") return { mode: v };
+  const match = typeof v === "string" && /^\.(\d+)([feg%])$/.exec(v);
+  if (match) {
+    const digits = Number(match[1]);
+    const mode = match[2] as "f" | "e" | "g" | "%";
+    // Native Number formatting accepts up to 100 digits; precision starts at 1.
+    if (
+      Number.isInteger(digits) &&
+      digits >= (mode === "g" ? 1 : 0) &&
+      digits <= 100
+    )
+      return { mode, digits };
+  }
+  throw new Error("数値の表示書式が不正である。");
 }
 function color(v: unknown): string {
   if (v === undefined) return "#2563eb";
@@ -190,7 +216,7 @@ export function parseDefinition(
         only(n, ["type", "text"]);
         return { type, text: str(n.text) };
       case "output": {
-        only(n, ["type", "label", "ref", "index"]);
+        only(n, ["type", "label", "ref", "index", "format"]);
         const index = n.index ?? outputIndex++;
         if (
           typeof index !== "number" ||
@@ -203,13 +229,23 @@ export function parseDefinition(
           label: label(),
           index,
           ref: n.ref === undefined ? undefined : ref(n.ref),
+          format: numberFormat(n.format),
         };
       }
       case "number":
       case "range":
       case "checkbox":
       case "color": {
-        only(n, ["type", "id", "label", "value", "min", "max", "step"]);
+        only(n, [
+          "type",
+          "id",
+          "label",
+          "value",
+          "min",
+          "max",
+          "step",
+          ...(type === "range" ? ["format"] : []),
+        ]);
         const name = n.id === undefined ? "input" + ordinal++ : id(n.id);
         if (!Object.hasOwn(state, name)) declare(name, n.value);
         else if (n.value !== undefined) num(n.value);
@@ -224,7 +260,15 @@ export function parseDefinition(
             (min === undefined || max === undefined || step === undefined))
         )
           throw new Error("入力範囲が不正である。");
-        return { type, id: name, label: label(), min, max, step };
+        return {
+          type,
+          id: name,
+          label: label(),
+          min,
+          max,
+          step,
+          format: numberFormat(n.format),
+        };
       }
       case "button": {
         only(n, ["type", "label", "action"]);

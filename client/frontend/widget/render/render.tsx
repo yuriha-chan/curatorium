@@ -8,6 +8,7 @@ import { Plot } from "./plot";
 import type { Node, WidgetDefinition } from "../definition";
 import type { WidgetRuntime } from "../runtime";
 import { finite } from "../protocol";
+import { formatNumber } from "./number-format";
 
 export function WidgetRenderer({
   definition,
@@ -70,9 +71,10 @@ export function WidgetRenderer({
           <div key={key} className="widget-output">
             <span>{n.label}</span>
             <output>
-              {n.ref !== undefined
-                ? (state[n.ref] ?? "")
-                : (outputs[n.index] ?? "")}
+              {formatNumber(
+                n.ref !== undefined ? state[n.ref] : outputs[n.index],
+                n.format,
+              )}
             </output>
           </div>
         );
@@ -113,7 +115,9 @@ export function WidgetRenderer({
                 if (finite(v)) update({ [n.id]: v });
               }}
             />
-            {n.type === "range" && <output>{state[n.id]}</output>}
+            {n.type === "range" && (
+              <output>{formatNumber(state[n.id], n.format)}</output>
+            )}
           </label>
         );
       case "color":

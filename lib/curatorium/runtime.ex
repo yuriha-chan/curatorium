@@ -220,8 +220,8 @@ defmodule Curatorium.Runtime do
       false ->
         with {:ok, mounts} <- mounts(rt, name, d, ipc) do
           mounts = if proxy_entry do
-            # Only this fixed, statically linked adapter is executable. The code,
-            # data and IPC mounts retain their existing noexec policy.
+            # The fixed, statically linked adapter must be executable.
+            # Approved code, shared storage and IPC retain their noexec policy.
             mounts ++ [%{"source" => proxy_entry, "destination" => "/curatorium/proxy-entry",
               "type" => "bind", "options" => ["bind", "ro", "nosuid", "nodev", "z"]}]
           else
@@ -254,7 +254,7 @@ defmodule Curatorium.Runtime do
     end
     private = private_dir(Path.join([rt.data, "private", d["storage"]]))
     mounts = [bind(code, "/curatorium/code", "ro", "Z"), bind(ipc, "/curatorium/ipc", "ro", "Z"),
-      bind(private, "/data", "rw", "Z")]
+      bind(private, "/data", "rw", "Z", "exec")]
     with {:ok, shared} <- stage_workspace(rt, d) do
       mounts = mounts ++ shared
       if m["endpoint"] do
@@ -320,8 +320,8 @@ defmodule Curatorium.Runtime do
     end
   end
 
-  defp bind(source, dest, mode, label) do
+  defp bind(source, dest, mode, label, execution \\ "noexec") do
     %{"source" => source, "destination" => dest, "type" => "bind",
-      "options" => ["rbind", mode, "nosuid", "nodev", "noexec", label]}
+      "options" => ["rbind", mode, "nosuid", "nodev", execution, label]}
   end
 end

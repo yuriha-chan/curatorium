@@ -9,6 +9,7 @@ const bundled = await build({
   stdin: {
     contents: `
 export {parseDefinition} from "./widget/definition";
+export {formatNumber} from "./widget/render/number-format";
 export {checkReply,checkRequest} from "./widget/protocol";
 export {loadWidget,sharedPath} from "./widget-loader";
 export {openWidgetWorker} from "./widget/transport";
@@ -22,6 +23,7 @@ export {openWidgetWorker} from "./widget/transport";
 });
 const {
   parseDefinition,
+  formatNumber,
   checkReply,
   checkRequest,
   loadWidget,
@@ -280,5 +282,58 @@ test("transport starts only the fixed Worker and emits checked data, not arbitra
     t.close();
   } finally {
     globalThis.Worker = previous;
+  }
+});
+
+test("numeric display formats are validated and formatting does not change state", () => {
+  const value = 3.14159;
+  for (const [format, input, expected] of [
+    [undefined, value, "3.14159"],
+    [".2f", value, "3.14"],
+    [".3g", value, "3.14"],
+    [".2e", 314, "3.14e+2"],
+    [".1%", 0.125, "12.5%"],
+    ["d", -3.9, "-3"],
+    ["x", 255, "ff"],
+    ["X", 255, "FF"],
+  ]) {
+    const d = parseDefinition(
+      {
+        version: 2,
+        state: [{ id: "x", value: input }],
+        layout: { type: "output", ref: "x", format },
+      },
+      {},
+      false,
+    );
+    assert.equal(formatNumber(d.state.x, d.tree.format), expected);
+    assert.equal(d.state.x, input);
+    assert.equal(formatNumber(undefined, d.tree.format), "");
+  }
+  const d = parseDefinition(
+    {
+      version: 2,
+      layout: {
+        type: "range",
+        id: "x",
+        value: value,
+        min: 0,
+        max: 10,
+        step: 0.01,
+        format: ".2f",
+      },
+    },
+    {},
+    false,
+  );
+  assert.equal(formatNumber(d.state.x, d.tree.format), "3.14");
+  for (const format of [".0g", ".101f", "eval(1)", "2f", { style: "f" }]) {
+    assert.throws(() =>
+      parseDefinition(
+        { version: 2, layout: { type: "output", index: 0, format } },
+        {},
+        true,
+      ),
+    );
   }
 });

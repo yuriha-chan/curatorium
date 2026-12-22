@@ -23,7 +23,7 @@ async function worker(framebuffers, views = [], module = wasm) {
       assert.ok(transfer.every((buffer) => buffer.byteLength === 0));
     },
   };
-  vm.runInNewContext(script, { self, WebAssembly, TextDecoder });
+  vm.runInNewContext(script, { self, WebAssembly, TextDecoder, Uint8Array });
   await self.onmessage({
     data: {
       op: "init",
@@ -137,4 +137,21 @@ test("reject invalid JSON and malformed UTF-8 in memory", async () => {
     assert.equal(typeof messages.at(-1).error, "string");
     assert.equal(messages.at(-1).views, undefined);
   }
+});
+
+test("reject every host import before instantiating the WASM", async () => {
+  // (module (import "host" "call" (func)))
+  const imported = Buffer.from(
+    "0061736d01000000010401600000020d0104686f73740463616c6c0000",
+    "hex",
+  );
+  assert.equal(WebAssembly.validate(imported), true);
+  const { messages } = await worker([], [], imported);
+  assert.match(messages[0].error, /WASM imports are not available/);
+});
+
+test("unrecognized requests cannot invoke other operations", async () => {
+  const { self, messages } = await worker([], []);
+  await self.onmessage({ data: { op: "workspace_put", path: "x", data: "x" } });
+  assert.match(messages.at(-1).error, /Invalid worker request/);
 });

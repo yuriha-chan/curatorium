@@ -2,10 +2,11 @@
   "name": "curatorium-client",
   "private": true,
   "scripts": {
-    "build": "tsc --project tsconfig.json --noEmit && node build.mjs",
-    "format": "prettier --write \"*.ts\" \"*.tsx\" build.mjs test_widget_worker.mjs ../priv/static/style.css",
-    "format:check": "prettier --check \"*.ts\" \"*.tsx\" build.mjs test_widget_worker.mjs ../priv/static/style.css",
-    "test:widget": "node --test test_widget_worker.mjs"
+    "build": "node check-widget-deps.mjs && tsc --project tsconfig.json --noEmit && node build.mjs",
+    "format": "prettier --write \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs ../priv/static/style.css",
+    "format:check": "prettier --check \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs ../priv/static/style.css",
+    "test:widget": "node --test test_widget_worker.mjs test_widget_boundary.mjs",
+    "check:widget": "node check-widget-deps.mjs"
   },
   "devDependencies": {
     "@types/react": "19.3.4",

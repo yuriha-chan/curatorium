@@ -32,6 +32,8 @@ local to a single mounted component. Numeric references have the exact shape
 {"ref":"state-id"}. Literal coordinates are numbers.
 
 ## Components
+Unknown node attributes and invalid references are rejected. Use only the
+fields documented below.
 - column, row, grid: children array; grid also accepts integer columns (default
   3). Layout is provided by the application, not arbitrary CSS or HTML.
 - text: text (plain literal text).

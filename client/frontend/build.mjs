@@ -31,6 +31,14 @@ try {
     metafile: true,
     loader: { ".woff2": "file", ".woff": "file", ".ttf": "file" },
   });
+  // One fixed, classic Worker script, built from the same typed protocol.
+  await build({
+    entryPoints: ["widget/worker.ts"],
+    outfile: join(stage, "widget-worker.js"),
+    bundle: true,
+    format: "iife",
+    minify: true,
+  });
   const files = new Map(
     Object.entries(result.metafile.outputs).map(([p, m]) => [resolve(p), m]),
   );
@@ -53,7 +61,7 @@ try {
   await mkdir(join(target, "assets"), { recursive: true });
   for (const name of assets)
     await copyFile(join(stage, "assets", name), join(target, "assets", name));
-  for (const name of ["math.css", "app.js"])
+  for (const name of ["math.css", "widget-worker.js", "app.js"])
     await rename(join(stage, name), join(target, name));
   for (const name of await readdir(join(target, "assets")))
     if (!assets.includes(name)) await rm(join(target, "assets", name));

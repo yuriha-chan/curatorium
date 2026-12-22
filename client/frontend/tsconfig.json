@@ -17,6 +17,8 @@
   },
   "include": [
     "*.tsx",
-    "api.ts"
+    "*.ts",
+    "widget/**/*.ts",
+    "widget/**/*.tsx"
   ]
 }

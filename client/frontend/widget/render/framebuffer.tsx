@@ -1,32 +1,10 @@
 import { useLayoutEffect, useRef, type PointerEvent } from "react";
-
-export type FramebufferDescriptor = {
-  id: string;
-  width: number;
-  height: number;
-  offset: number | string;
-};
-
-export type FramebufferPointer = {
-  x: string;
-  y: string;
-  pressed?: string;
-};
-
-export type FramebufferImage = {
-  id: string;
-  width: number;
-  height: number;
-  pixels: ArrayBuffer;
-};
-
-type State = Record<string, number>;
-export type UpdateWidgetState = (
-  patch: State,
-  action?: number,
-  coalesce?: boolean,
-) => void;
-
+import type { FramebufferDescriptor, FramebufferImage } from "../protocol";
+import type {
+  FramebufferPointer,
+  State,
+  UpdateWidgetState,
+} from "../definition";
 export function Framebuffer({
   descriptor,
   pointer,
@@ -52,13 +30,6 @@ export function Framebuffer({
       context.clearRect(0, 0, width, height);
       return;
     }
-    if (
-      frame.width !== width ||
-      frame.height !== height ||
-      !(frame.pixels instanceof ArrayBuffer) ||
-      frame.pixels.byteLength !== width * height * 4
-    )
-      throw new Error("画素バッファが不正である。");
     context.putImageData(
       new ImageData(new Uint8ClampedArray(frame.pixels), width, height),
       0,

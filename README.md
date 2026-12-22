@@ -72,7 +72,7 @@ LLM接続画面から、sudoを有効にしてChatGPT / Codex（公式Sign in wi
 
 LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]}`、Responses推論 `{"op":"responses","input":[...],"tools":[...],"allow_tools":true}`、Chat Completions推論 `{"op":"chat_completions","messages":[...],"tools":[...],"allow_tools":true}` を提供する。toolsは任意で、各関数のname、description、parameters（JSON Schema）の配列である。明示的な推論APIの返値 `{"ok":{"text":"...","calls":[...],"history":[...],"fallback":false}}` は一回の推論に対応し、呼出し元がhistoryのモデル出力とツール結果を次回のinput/messagesへ追加する。Responsesの結果はfunction_call_outputのcall_id、Chat Completionsの結果はrole:toolのtool_call_idを使用する。ChatGPTプラン接続はResponsesのみ対応する。指定がなければ既定モデルを使用し、dialogueとrootはresolve_modelで確認したモデル参照を各呼出しのrouteに指定できる。LLMサービスは会話履歴を保持しない。
 
-対話コンテナは会話ごとの短い連番IDとモデル非依存の履歴、モデル選択、effort、直近の入力トークン使用量を専用 `/data/conversations.sqlite3` に記録する。各LLM呼出し直前に共有領域のコンテキスト定義を読み、選択された履歴及びファイル内容からResponses入力を再構成する。選択されたツール記録に属する暗号化推論は同一モデル・接続の場合だけ再送する。時間・回数・履歴量による自動破棄は行わない。
+Agentはエージェントごとの短い連番IDとモデル非依存の履歴、モデル選択、effort、直近の入力トークン使用量を専用 `/data/conversations.sqlite3` に記録する。各LLM呼出し直前に共有領域のコンテキスト定義を読み、選択された履歴及びファイル内容からResponses入力を再構成する。選択されたツール記録に属する暗号化推論は同一モデル・接続の場合だけ再送する。時間・回数・履歴量による自動破棄は行わない。
 
 Webクライアントは React 19 / Chakra UI 3 の宣言的コンポーネントで実装している。`client/frontend` の TypeScript/TSX を編集した場合は `cd client/frontend && npm ci && npm run build` で配信用JavaScript・CSS・フォントを生成する。ビルドはTypeScriptの型検査を先に実施し、esbuildで画面・重量級のレンダラーを分割する。成果物 `client/priv/static` は配布物に含む。ハッシュ付きチャンクは長期キャッシュ可能、入口HTML/JSはno-storeとし、CSPはHTMLごとに生成するスタイルnonceでChakraのスタイルを許可する（任意インラインスクリプトや外部接続を許可しない）。
 
@@ -83,7 +83,7 @@ Webクライアントは React 19 / Chakra UI 3 の宣言的コンポーネン�
 
 ## 構成管理
 
-Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。複数会話の履歴と各モデル・effort設定をdialogueの専用 /data/conversations.sqlite3 に自動保存し、ログインや再起動後に復元される。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
+Webクライアントは管理操作をrootへ、通常対話をdialogueへ独立したUnix socketで接続する。両者がauthへ認証を照会する。対話はResponses APIを利用し、モデルとeffortを呼出しごとに選択できる。各Agentの履歴とモデル・effort設定を専用 /data/conversations.sqlite3 に自動保存し、ログインや再起動後に復元する。Agent Managerがプロジェクトとエージェントの登録・親子関係を管理し、会話を切り替えても他のAgentの生成は継続する。履歴を消去する操作、中断ボタン、応答テキストの逐次表示、現在の実行イベント1行、Markdownとコードの構文強調を提供する。中断は完了済みのツール実行を取り消さない。モデル切替時は意味履歴から文脈を再構成する。通常の本文を命令として実行しない。対話で作成した提案は管理画面で確認できる。
 
 構成管理では定義、起動・停止、privilege、サービス接続、メッセージ許可、スケジューラーを同じ変更セットに順番に追加できる。タイトルを指定し、一件の提案として提出するか、sudoを経て直接適用する。起動・停止だけの提案はレビュー不要で、それ以外は全体を一度レビューし、言語と分量を指定できる。別の保留提案は元の候補とレビューを保持する。提案ごとのページでは候補コミット・レビュー・コメント・決定を時系列に表示し、コミットを選んで変更内容と対応するレビューを確認したうえで承認する。同秒の記録では、候補・レビュー・コメント・決定の種別順を用いる。シークレット管理は配信リポジトリから独立した構成管理のタブに置く。現行headが変わった場合、構成変更フックで意味的な統合候補を同じスレッドに追加し、改めてレビューする。承認に待機時間はない。詳細APIのJSONは最終手段である。rootによる直接適用も構成・権限検証を経る。
 
@@ -175,7 +175,7 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 
 ## 共有ファイルと複数変更
 
-初期構成ではdialogueに共有ルート /shared（ホストの data/workspace）をRWで割り当てる。shell/contextは /shared/context をRW、shell/workspaceは /shared/workspace をRW及び /shared/attachment をROで使用する。種類manifestのworkspaceは論理インスタンス名（または既定規則の "*"）から相対サブディレクトリとro/rwの対応表へのマップであり、空文字のパスは共有ルートである。ホスト側でopenat2によりシンボリックリンクを含まないマウント元を取得し、固定したディレクトリを共有領域外の一時bind mountにしてPodmanへ渡す。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からファイルを選択・アップロード・プレビュー・ダウンロードできる。アップロードはボタン押下で開始し、ファイル別に結果を表示する。チャットへの画像添付は /shared/attachment に保存し、Markdown画像参照を入力する。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
+初期構成ではagent-managerに共有ルート /shared（ホストの data/workspace）をRWで割り当てる。agentとshellにはインスタンスごとに /shared/conversation/<id> RW、/shared/attachment/<id> RO、必要な /shared/project/<project>、/shared/context/common を割り当てる。共通コンテキストはメインRW・サブROである。種類manifestのworkspace_allocatableには割り当てを許す親ディレクトリと最大ro/rwを指定し、instantiateのworkspaceでその範囲を狭められる。指定を省略しても割り当て可能領域の全体はマウントしない。種類manifestのworkspaceは論理インスタンス名（または既定規則の "*"）から相対サブディレクトリとro/rwの対応表へのマップであり、空文字のパスは共有ルートである。ホスト側でopenat2によりシンボリックリンクを含まないマウント元を取得し、固定したディレクトリを共有領域外の一時bind mountにしてPodmanへ渡す。各コンテナの /data は引き続き別々である。Webの「共有ファイル」からファイルを選択・アップロード・プレビュー・ダウンロードできる。アップロードはボタン押下で開始し、ファイル別に結果を表示する。チャットへの画像添付は /shared/attachment/<id> に保存し、Markdown画像参照を入力する。shell toolで /shared 内のファイルを作成・編集できる。対話の定義参照ツールでは出力先を指定して manifest.json、files/、security.md を書き出せる。提案ツールの define actionでは manifest_file にワークスペース内のmanifest、file_sources にファイル名とワークスペース相対パスの対応を指定できる。実際の源泉をその場で読み取って提案内に保存するため、後からワークスペースを変更しても承認対象は変化しない。共有ファイル自体は未信頼で、認証情報の保存場所にしない。既存SQLite上の shared RPCとは別である。
 
 
 ### Gitによる構成管理
@@ -219,30 +219,39 @@ bin/curatorium
 
 構成管理画面の「シークレット管理」で名前・値・利用主体を設定する。利用するタスク・サービスには通常のサービス接続としてsecretsへの許可も必要である。SDKでは `result(service("secrets", {"op":"get","name":"my-secret"}))` で取得する。利用主体は種類全体もしくは論理インスタンス名単位であり、シークレットサービス固有の内部データである。対話に値を渡したり、イベント・ソースコード・提案に値を記述したりしない。管理画面は値を返さない。
 
+### エージェントとプロジェクト
+
+Dialogueは認証とWebとの通信を担当し、Agent Managerはプロジェクト、エージェントの親子関係、ストレージ、シェル割り当てを管理する。AgentとShellは個別にインスタンス化する。会話一覧でプロジェクトを作成し、所属する会話または未所属の会話を作成する。サブエージェントは親会話の配下に表示される。会話を選び直しても応答生成は中断しない。生成中に追加指示を送信でき、質問にはボタンまたはテキストで回答する。
+
+Agentはspawn_agent、send_message、answer_question、agents、wait、question、cancel_agent、shell_createを使える。Managerは認証済み発信元と親子関係を検査して永続メールボックスへ配送し、応答や完了を待つことなく受付を返す。専用シェルを既定とし、追加シェルを独立した/dataだけで生成することもできる。会話設定のフォークは、選択元のモデル設定、履歴、コンテキストファイルと添付を複製する。プロジェクト共有ファイルは参照を維持し、個別の作業領域は複製しない。初期コンテナのセキュリティモデルはinitial/agent-manager.md、agent.md、shell.md、dialogue.mdに記述する。
+
+種類定義とインスタンスには表示用titleを指定できる。実行イベントは発行元の論理名と記録時点のタイトルを併記する。
+
 ### 送信コンテキストと動的表示
 
-会話IDが1の場合、`/shared/context/conversations/1/context.txt` が送信コンテキストを定義する。各行を記述順に展開する。例えば:
+会話IDが1の場合、`/shared/conversation/1/context/context.txt` が送信コンテキストを定義する。各行を記述順に展開する。例えば:
 
 ```
-@/shared/context/AGENTS.md
-@/shared/context/conversations/1/summaries/summary1.md
+@/shared/context/common/AGENTS.md
+@./summaries/summary1.md
 !messages[34-42]
 !messages[62-]
+!runningSubagents
 !contextUsage
 ```
 
-`!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。ツール呼出し及び結果は1記録である。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは共有領域の通常ファイルのみを許し、再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
+`!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。ツール呼出し及び結果は1記録である。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは割り当て済み共有領域の通常ファイルのみを許し、@./ は自身のcontextディレクトリを起点とする。!runningSubagentsは空なら省略し、存在する場合は短いIDと状態だけを挿入する。再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
 
 Markdownの `![description](/shared/path/to/image.png)` のような実在する共有ファイルへの画像埋め込みはPNG、JPEG、GIF、WebPの画像入力となり、ツール結果にも使用できる。Markdownとしてパースし、コード例やエスケープされた記法は画像入力としない。画像を読めない場合はモデル入力に短い説明を付加して応答を続ける。SVGはサニタイズした表示用画像として扱う。Mermaidは `mermaid` フェンス、動的コンポーネントは `widget` フェンスで参照する。
 
 ```widget
-{"path":"/shared/workspace/widget.json","data":{"x":3}}
+{"path":"/shared/conversation/1/workspace/widget.json","data":{"x":3}}
 ```
 
 例えば定義ファイルは以下のように記述する。
 
 ```json
-{"widgets":[{"type":"text","text":"二乗"},{"type":"range","id":"x","label":"x","min":0,"max":10,"step":1,"value":2},{"type":"output","label":"結果"}],"wasm":"/shared/workspace/square.wasm","export":"compute"}
+{"widgets":[{"type":"text","text":"二乗"},{"type":"range","id":"x","label":"x","min":0,"max":10,"step":1,"value":2},{"type":"output","label":"結果"}],"wasm":"/shared/conversation/1/workspace/square.wasm","export":"compute"}
 ```
 
-上記は従来の定義である。新しいversion 2では、状態IDと参照、行・列・グリッドのレイアウト、ボタン、数値・範囲・チェック・色入力、出力、グラフ、ドラッグ可能な図形、汎用の構造化テキスト表示（view）、WASMのRGBA8画素バッファを定義できる。画素バッファにはポインタの座標・押下状態を割り当てられるため、カラーピッカー自体の描画と色計算もWASMで実装できる。viewは任意の色・背景・文字装飾・配置と選択肢を定義でき、静的な表示定義またはWASMが出力するUTF-8 JSONツリーを描画する。差分計算やノベルの状態遷移はwidget側に委譲する。WASMのcomputeは数値状態を受け取り、multi-valueの結果を状態と出力へ割り当てる。仕様と実装例は `initial/widget_spec.md`、対話エージェントからは `widget_spec` ツールで取得できる。実装の監査境界は [docs/widget-security.md](docs/widget-security.md) を参照。Markdownの数式は `$...$` と `$$...$$` をTemmlでMathMLに描画する。WASMはimportsを持たない専用Workerで動作する。共有ファイルへの書込み、ネットワーク、dialogueへの送信を許さない。定義とWASMは表示のたび、実行完了イベント及びWebアップロード完了時に再取得され、保存済みメッセージ自体は参照のみを保持する。
+上記は従来の定義である。新しいversion 2では、状態IDと参照、行・列・グリッドのレイアウト、ボタン、数値・範囲・チェック・色入力、出力、グラフ、ドラッグ可能な図形、汎用の構造化テキスト表示（view）、WASMのRGBA8画素バッファを定義できる。画素バッファにはポインタの座標・押下状態を割り当てられるため、カラーピッカー自体の描画と色計算もWASMで実装できる。viewは任意の色・背景・文字装飾・配置と選択肢を定義でき、静的な表示定義またはWASMが出力するUTF-8 JSONツリーを描画する。差分計算やノベルの状態遷移はwidget側に委譲する。WASMのcomputeは数値状態を受け取り、multi-valueの結果を状態と出力へ割り当てる。output及びrangeの数値表示には `"format":".2f"` などの書式を指定でき、計算値そのものは変更しない。初期PythonランタイムにはWABT、Clang/LLD、Rust/Cargoとwasm32-unknown-unknown向け標準ライブラリを含む。仕様と実装例は `initial/widget_spec.md`、対話エージェントからは `widget_spec` ツールで取得できる。実装の監査境界は [docs/widget-security.md](docs/widget-security.md) を参照。Markdownの数式は `$...$` と `$$...$$` をTemmlでMathMLに描画する。WASMはimportsを持たない専用Workerで動作する。共有ファイルへの書込み、ネットワーク、dialogueへの送信を許さない。定義とWASMは表示のたび、実行完了イベント及びWebアップロード完了時に再取得され、保存済みメッセージ自体は参照のみを保持する。

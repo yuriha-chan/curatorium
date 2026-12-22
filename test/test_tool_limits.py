@@ -67,7 +67,7 @@ class ToolLimitsTest(unittest.TestCase):
              patch.object(dialogue_tools, "call_tool", side_effect=tool), \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
             with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
-                cid=conversation.create()
+                cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
                 conversation.append(cid,{"role":"user","content":"Inspect."})
                 outcome = dialogue_tools.dialogue_turn(lambda: conversation.inputs(cid,ROUTE,"prompt",{}), ROUTE, {}, None, "conversation",
                                                        on_event=lambda event: conversation.append(cid,event))

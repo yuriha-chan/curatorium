@@ -6,7 +6,9 @@ export type Session = {
   authenticated: boolean;
   sudo: boolean;
 };
-export type ConversationSummary = { id: number; title: string };
+export type ConversationSummary = { id: number; title: string; parent?: number | null; project?: string | null; state?: string };
+export type Project = {name: string; title: string};
+export type AgentQuestion = {id: string; text: string; options: string[]};
 export type ModelSelection = { provider: string; model: string };
 export type Usage = { input_tokens: number; cached_tokens?: number };
 export type MessageRecord = {
@@ -19,6 +21,10 @@ export type MessageRecord = {
 export type ConversationHistory = {
   messages: MessageRecord[];
   active?: string | null;
+  partial?: string;
+  provisioning?: boolean;
+  state?: string;
+  question?: AgentQuestion | null;
   activity?: string;
   usage?: Usage | null;
   selection?: ModelSelection | null;
@@ -33,6 +39,7 @@ export type ExecutionEvent = {
   id: number;
   at: number;
   actor: string;
+  actor_title?: string | null;
   kind: string;
   title?: string;
   state: string;
@@ -68,6 +75,9 @@ const errorLabels: Record<string, string> = {
   invalid_tool_call: "ツール要求の形式が不正である。実行せずに終了した。",
   unexpected_tool_call: "ツールを指定していない推論でツール要求が返された。",
   invalid_tools: "ツール定義が不正である。",
+  agent_creating: "実行環境を生成中である。",
+  agent_operation_failed: "エージェントの操作に失敗した。",
+  generation_interrupted: "サービスの再起動により実行が中断された。",
   conversation_busy: "この会話は応答を作成中である。",
   model_route_changed: "モデル接続が変更された。再度指示する。",
   model_not_available: "利用できないモデルである。",

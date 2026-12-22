@@ -139,6 +139,7 @@ export function DefinitionEditor({
         })),
       ),
     ),
+    [allocatable,setAllocatable] = useState<Mount[]>(Object.entries(original.workspace_allocatable ?? {}).map(([path,mode])=>({instance:"",path,mode:String(mode)}))),
     [build, setBuild] = useState(!!original.build),
     [buildNetwork, setBuildNetwork] = useState(!!original.build?.network),
     [containerfile, setContainerfile] = useState(
@@ -216,6 +217,10 @@ export function DefinitionEditor({
     if (Object.keys(workspace).length || original.workspace !== undefined)
       next.workspace = workspace;
     else delete next.workspace;
+    if (m.title?.trim()) next.title=m.title.trim(); else delete next.title;
+    if (new Set(allocatable.map(x=>x.path)).size !== allocatable.length) throw new Error("割り当て可能パスが重複している。");
+    if (allocatable.length) next.workspace_allocatable=Object.fromEntries(allocatable.map(x=>[x.path,x.mode]));
+    else delete next.workspace_allocatable;
     if (build) {
       if (!containerfile.trim()) throw new Error("Containerfileを指定する。");
       next.build = {
@@ -237,6 +242,7 @@ export function DefinitionEditor({
             onChange={(e) => update("name", e.target.value)}
           />
         </Field>
+        <Field label="表示タイトル"><TextInput value={m.title ?? ""} onChange={e=>update("title",e.target.value)}/></Field>
         <Field label="種類">
           <Select
             value={kind}
@@ -346,6 +352,13 @@ export function DefinitionEditor({
           </Action>
         </div>
       ))}
+      <div className="spread"><h3>動的に割り当て可能な領域</h3>
+        <Action run={()=>setAllocatable([...allocatable,{instance:"",path:"",mode:"ro"}])}>追加</Action></div>
+      {allocatable.map((r,i)=><div className="field-grid" key={i}>
+        <Field label="承認する親ディレクトリ"><TextInput value={r.path} onChange={e=>setAllocatable(allocatable.map((x,j)=>i===j?{...x,path:e.target.value}:x))}/></Field>
+        <Field label="最大許可"><Select value={r.mode} options={["ro","rw"]} onChange={v=>setAllocatable(allocatable.map((x,j)=>i===j?{...x,mode:v}:x))}/></Field>
+        <Action run={()=>setAllocatable(allocatable.filter((_,j)=>i!==j))}>削除</Action>
+      </div>)}
       {build && (
         <div className="form">
           <Check checked={buildNetwork} onChange={setBuildNetwork}>
@@ -448,7 +461,7 @@ export function Manifest({ m }: { m: Reply }) {
   return (
     <div className="form">
       <div className="actions">
-        <strong>{m.name}</strong>
+        <strong>{m.title || m.name}</strong>{m.title && <small>{m.name}</small>}
         <span>
           {kindLabel(m.kind)} · {m.runtime}
         </span>
@@ -471,6 +484,7 @@ export function Manifest({ m }: { m: Reply }) {
             .join(", ")}
         </div>
       ))}
+      {Object.entries(m.workspace_allocatable ?? {}).map(([path,mode])=><div key={path}>動的割り当て: /shared{path?"/"+path:""} ({String(mode)})</div>)}
       {Object.entries(m.files ?? {}).map(([n, t]) => (
         <details key={n}>
           <summary>{n}</summary>

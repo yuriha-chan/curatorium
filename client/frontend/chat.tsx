@@ -25,6 +25,7 @@ import {
   type Usage,
   type ModelCatalog,
   type ConversationHistory,
+  type AgentQuestion,
   type MessageRecord,
 } from "./api";
 import {
@@ -48,12 +49,12 @@ type Attachment = {
 };
 export default function Chat({
   conversation,
-  onBusy,
+  onSelect,
   refreshConversations,
   active,
 }: {
   conversation: number;
-  onBusy: (v: boolean) => void;
+  onSelect: (id:number)=>void;
   refreshConversations: () => Promise<void>;
   active: boolean;
 }) {
@@ -69,7 +70,11 @@ export default function Chat({
     [models, setModels] = useState<ModelCatalog | null>(null),
     [attachments, setAttachments] = useState<Attachment[]>([]),
     [loaded, setLoaded] = useState(false),
-    [streaming, setStreaming] = useState(false);
+    [streaming, setStreaming] = useState(false),
+    [partial, setPartial] = useState(""),
+    [agentState, setAgentState] = useState("idle"),
+    [provisioning,setProvisioning] = useState(false),
+    [question, setQuestion] = useState<AgentQuestion | null>(null);
   const current = useRef<AbortController | null>(null),
     queue = useRef<Promise<unknown>>(Promise.resolve()),
     alive = useRef(true),
@@ -78,14 +83,18 @@ export default function Chat({
     messages = useRef<HTMLDivElement>(null),
     stick = useRef(true),
     attached = useRef<Attachment[]>([]);
-  const load = async () => {
+  const load = async (attach=true) => {
     await queue.current.catch(() => {});
     const h = await chat<ConversationHistory>("history", { conversation });
     if (!alive.current || current.current) return;
     setHistory(h.messages ?? []);
     setUsage(h.usage ?? null);
     setRequestID(h.active ?? null);
-    setActivity(h.active ? h.activity || "思考中" : "");
+    setActivity(h.activity ?? "");
+    setPartial(h.partial ?? "");
+    setAgentState(h.state ?? "idle");
+    setProvisioning(!!h.provisioning);
+    setQuestion(h.question ?? null);
     setSelection(
       h.selection
         ? JSON.stringify({
@@ -96,6 +105,8 @@ export default function Chat({
     );
     setEffort(h.effort ?? "");
     setLoaded(true);
+    if (attach && h.active && active && !current.current)
+      void observe(h.active, {op:"watch", conversation, request_id:h.active, stream:true});
   };
   const catalog = async () => {
     const m = await chat<ModelCatalog>("models");
@@ -109,7 +120,6 @@ export default function Chat({
       alive.current = false;
       current.current?.abort();
       attached.current.forEach((a) => a.controller.abort());
-      onBusy(false);
     };
   }, [conversation]);
   useEffect(() => {
@@ -119,9 +129,15 @@ export default function Chat({
     }
   }, [active]);
   useEffect(() => {
-    if (requestID && !current.current)
-      void load().catch((e) => notify(explain(e), true));
+    if (active && !current.current && loaded)
+      void load().catch(() => {});
   }, [revision]);
+  useEffect(() => {
+    if (!active || (!requestID && agentState !== "creating")) return;
+    // Reconnect an independently running agent or observe environment creation.
+    const t = window.setInterval(() => { if (!current.current) void load().catch(() => {}); }, 1000);
+    return () => window.clearInterval(t);
+  }, [requestID, agentState, active]);
 
   useLayoutEffect(() => {
     if (input.current) {
@@ -132,7 +148,7 @@ export default function Chat({
   useLayoutEffect(() => {
     if (stick.current && messages.current)
       messages.current.scrollTop = messages.current.scrollHeight;
-  }, [history, activity, active]);
+  }, [history, partial, activity, active]);
   const save = (s: string, e: string) => {
     setSelection(s);
     setEffort(e);
@@ -151,7 +167,7 @@ export default function Chat({
     const newFiles = Array.from(files ?? []).map((f): Attachment => ({
       file: f,
       path:
-        "attachment/" +
+        "attachment/" + conversation + "/" +
         crypto.randomUUID() +
         "-" +
         encodeURIComponent(f.name).replace(/[()]/g, (c) =>
@@ -190,126 +206,80 @@ export default function Chat({
       }
     }
   };
-  const send = async () => {
-    if (
-      requestID ||
-      !loaded ||
-      attached.current.some((a) => a.state !== "done")
-    )
-      return;
-    const content = [
-      draft.trim(),
-      ...attached.current.map((a) => {
-        const label = a.file.name.replace(/[\\\[\]\r\n]/g, " ");
-        return (
-          (/\.(png|jpe?g|gif|webp)$/i.test(a.file.name) ? "!" : "") +
-          "[" +
-          label +
-          "](/shared/" +
-          a.path +
-          ")"
-        );
-      }),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (!content) return;
-    const id = crypto.randomUUID(),
-      abort = new AbortController();
+  const observe = async (id: string, payload: Reply) => {
+    if (current.current) return;
+    const abort = new AbortController();
     current.current = abort;
     setRequestID(id);
-    onBusy(true);
-    setActivity("思考中");
     setStreaming(true);
-    setDraft("");
-    setAttachments([]);
-    attached.current = [];
-    stick.current = true;
-    setHistory((h) => [
-      ...h,
-      { role: "user", content },
-      { role: "assistant", content: "" },
-    ]);
-    let text = "",
-      terminal = false;
-    const answer = (next: Message) =>
-      setHistory((h) => [...h.slice(0, -1), next]);
+    let terminal = false;
     try {
       await queue.current.catch(() => {});
       const r = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          conversation,
-          text: content,
-          selection: selection ? JSON.parse(selection) : null,
-          effort: effort || null,
-          request_id: id,
-          stream: true,
-        }),
-        signal: abort.signal,
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(payload), signal:abort.signal,
       });
       if (!r.ok || !r.body) throw new Error("request_failed");
-      const reader = r.body.getReader(),
-        decoder = new TextDecoder();
+      const reader = r.body.getReader(), decoder = new TextDecoder();
       let buffer = "";
       while (true) {
         const frame = await reader.read();
-        buffer += decoder.decode(frame.value, { stream: !frame.done });
+        buffer += decoder.decode(frame.value, {stream:!frame.done});
         let nl: number;
-        while ((nl = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, nl);
-          buffer = buffer.slice(nl + 1);
+        while ((nl=buffer.indexOf("\n")) !== -1) {
+          const line=buffer.slice(0,nl); buffer=buffer.slice(nl+1);
           if (!line) continue;
-          const item = JSON.parse(line);
+          const item=JSON.parse(line);
           if (!alive.current || current.current !== abort) return;
           if (item.event === "activity") setActivity(item.title);
           if (item.event === "usage") setUsage(item.usage);
-          if (item.event === "text" || item.event === "delta") {
-            text = item.event === "text" ? item.text : text + item.text;
-            answer({ role: "assistant", content: text });
-          }
+          if (item.event === "text") setPartial(item.text);
+          if (item.event === "delta") setPartial(p=>p+item.text);
+          if (item.event === "state") { setAgentState(item.state); setQuestion(item.question ?? null); }
           if (item.event === "result") {
-            terminal = true;
-            if (item.response.error)
-              throw Object.assign(new Error(item.response.error), {
-                detail: item.response.detail,
-              });
-            const a = item.response.ok;
-            text = a.text;
-            setUsage(a.usage);
-            answer({
-              role: "assistant",
-              content: text,
-              proposal_ids: a.proposal_ids,
-            });
+            terminal=true;
+            if (item.response.error) throw Object.assign(new Error(item.response.error),{detail:item.response.detail});
+            setPartial(item.response.ok?.text ?? "");
+            setUsage(item.response.ok?.usage ?? null);
           }
         }
         if (frame.done) break;
       }
       if (!terminal) throw new Error("container_response_closed");
     } catch (e) {
-      if (alive.current) {
-        const msg = abort.signal.aborted ? "生成を中断した。" : explain(e);
-        notify(msg, true);
-        setHistory((h) => [
-          ...h.filter((m) => m.content),
-          { role: "error", content: msg },
-        ]);
-      }
+      if (alive.current && !abort.signal.aborted && terminal) notify(explain(e),true);
     } finally {
       if (current.current === abort) {
-        current.current = null;
+        current.current=null;
         if (alive.current) {
           setStreaming(false);
-          setRequestID(null);
-          onBusy(false);
-          setActivity("");
-          await load().catch((e) => notify(explain(e), true));
-          await refreshConversations().catch(() => {});
+          await load(false).catch((e)=>notify(explain(e),true));
+          await refreshConversations().catch(()=>{});
         }
       }
     }
+  };
+  const send = async () => {
+    if (!loaded || provisioning || attached.current.some(a=>a.state!=="done")) return;
+    const content = [draft.trim(),...attached.current.map(a=>{
+      const label=a.file.name.replace(/[\\\[\]\r\n]/g," ");
+      return (/\.(png|jpe?g|gif|webp)$/i.test(a.file.name)?"!":"")+"["+label+"](/shared/"+a.path+")";
+    })].filter(Boolean).join("\n");
+    if (!content) return;
+    if (requestID) {
+      await chat(question ? "answer" : "steer",{conversation,text:content,...(question?{question_id:question.id}:{})});
+      setQuestion(null);
+      setHistory(h=>[...h,{role:"user",content}]);
+      setDraft(""); setAttachments([]); attached.current=[];
+      return;
+    }
+    const id=crypto.randomUUID();
+    setDraft(""); setAttachments([]); attached.current=[];
+    setActivity("思考中"); setPartial(""); setAgentState("running");
+    setHistory(h=>[...h,{role:"user",content}]);
+    stick.current=true;
+    await observe(id,{conversation,text:content,selection:selection?JSON.parse(selection):null,
+                      effort:effort||null,request_id:id,stream:true});
   };
   const cancel = async () => {
     try {
@@ -378,15 +348,23 @@ export default function Chat({
                 <MessageView
                   key={m.id ?? i}
                   message={m}
-                  busy={streaming && i === history.length - 1}
+                  busy={false}
                   proposal={proposal}
                 />
               ) : null,
             )
           )}
+          {partial && <MessageView message={{role:"assistant",content:partial}} busy={streaming} proposal={proposal}/>}
         </div>
       </div>
       <div className="composer-area">
+        {provisioning && agentState==="failed" && <Notice error>実行環境の生成に失敗した。<Action run={async()=>{await chat("retry_create",{conversation});await load();}}>再試行</Action></Notice>}
+        {question && <div className="agent-question">
+          <strong>{question.text}</strong>
+          <div className="actions">{question.options.map(option=><Action key={option} run={async ()=>{
+            await chat("answer",{conversation,text:option,question_id:question.id}); setQuestion(null);
+          }}>{option}</Action>)}</div>
+        </div>}
         {activity && (
           <div className="chat-activity" role="status">
             <span className="pulse" />
@@ -425,7 +403,7 @@ export default function Chat({
           className="composer"
           onSubmit={(e) => {
             e.preventDefault();
-            void send();
+            void send().catch(e=>notify(explain(e),true));
           }}
         >
           <input
@@ -442,7 +420,7 @@ export default function Chat({
             id="chat-attachment-open"
             label="ファイルを添付"
             run={() => file.current?.click()}
-            disabled={!!requestID}
+            disabled={provisioning}
           >
             <Plus size={22} />
           </IconAction>
@@ -453,35 +431,20 @@ export default function Chat({
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="メッセージを入力…"
+            placeholder={question ? "回答を入力…" : requestID ? "追加指示を入力…" : "メッセージを入力…"}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
-                void send();
+                void send().catch(e=>notify(explain(e),true));
               }
             }}
           />
-          {requestID ? (
-            <IconAction id="stop-chat" label="中断" run={cancel}>
-              <Square size={20} />
-            </IconAction>
-          ) : (
-            <Action
-              id="send-chat"
-              type="submit"
-              title="送信"
-              aria-label="送信"
-              colorPalette="blue"
-              variant="solid"
-              disabled={
-                !loaded ||
-                (!draft.trim() && !attachments.length) ||
-                attachments.some((a) => a.state !== "done")
-              }
-            >
-              <Send size={18} />
-            </Action>
-          )}
+          {requestID && <IconAction id="stop-chat" label="中断" run={cancel}><Square size={20}/></IconAction>}
+          <Action id="send-chat" type="submit" title={requestID ? "追加指示" : "送信"} aria-label="送信"
+            colorPalette="blue" variant="solid" disabled={!loaded || provisioning ||
+            (!draft.trim() && !attachments.length) || attachments.some(a=>a.state!=="done")}>
+            <Send size={18}/>
+          </Action>
         </form>
       </div>
       {settings && (
@@ -513,6 +476,8 @@ export default function Chat({
             />
           </Field>
           <Action run={catalog}>モデル一覧を更新</Action>
+          <Action disabled={provisioning} run={async()=>{const id=await chat<number>("fork",{conversation}); await refreshConversations(); onSelect(id);}}>会話をフォーク</Action>
+          <Action colorPalette="red" disabled={!!requestID} run={async()=>{if(confirm("エージェントと専用 /data を削除するか。共有ファイルは残る。")) {await chat("conversation_delete",{conversation}); await refreshConversations();}}}>エージェントを削除</Action>
           {Object.entries(models?.errors ?? {}).map(([p, e]) => (
             <Notice key={p} error>
               {p}: {typeof e === "string" ? e : JSON.stringify(e)}

@@ -1,6 +1,6 @@
 // Maps checked data to fixed native/React elements. No loading, API calls,
 // Worker messages, app context, or raw DOM/CSS/HTML from the definition.
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LocalButton, LocalNotice } from "./controls";
 import { Framebuffer } from "./framebuffer";
 import { WidgetView } from "./view";
@@ -8,6 +8,7 @@ import { Plot } from "./plot";
 import type { Node, WidgetDefinition } from "../definition";
 import type { WidgetRuntime } from "../runtime";
 import { finite } from "../protocol";
+import { formatNumber } from "./number-format";
 
 export function WidgetRenderer({
   definition,
@@ -28,7 +29,20 @@ export function WidgetRenderer({
     update,
     action,
   } = runtime;
+  // Keep short calculations from flashing the cancel control. The delay is
+  // visual only; calculation ordering and cancellation are unchanged.
+  const [showStop, setShowStop] = useState(false);
+  useEffect(() => {
+    if (!working) {
+      setShowStop(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowStop(true), 300);
+    return () => clearTimeout(timer);
+  }, [working]);
   const disabled = !hasWasm || working || stopped || !!error;
+  const restart = stopped || !!error;
+  const showRuntimeAction = restart || (working && showStop);
   function render(n: Node, key: string): ReactNode {
     switch (n.type) {
       case "column":
@@ -57,9 +71,10 @@ export function WidgetRenderer({
           <div key={key} className="widget-output">
             <span>{n.label}</span>
             <output>
-              {n.ref !== undefined
-                ? (state[n.ref] ?? "")
-                : (outputs[n.index] ?? "")}
+              {formatNumber(
+                n.ref !== undefined ? state[n.ref] : outputs[n.index],
+                n.format,
+              )}
             </output>
           </div>
         );
@@ -100,7 +115,9 @@ export function WidgetRenderer({
                 if (finite(v)) update({ [n.id]: v });
               }}
             />
-            {n.type === "range" && <output>{state[n.id]}</output>}
+            {n.type === "range" && (
+              <output>{formatNumber(state[n.id], n.format)}</output>
+            )}
           </label>
         );
       case "color":
@@ -157,11 +174,16 @@ export function WidgetRenderer({
     <>
       {render(definition.tree, "root")}
       {error && <LocalNotice>{error}</LocalNotice>}
-      {hasWasm && working && (
-        <LocalButton onClick={runtime.stop}>計算を中止</LocalButton>
-      )}
-      {hasWasm && (stopped || !!error) && (
-        <LocalButton onClick={runtime.restart}>再起動</LocalButton>
+      {hasWasm && (
+        <div className="widget-runtime-controls">
+          <LocalButton
+            onClick={restart ? runtime.restart : runtime.stop}
+            disabled={!showRuntimeAction}
+            style={{ visibility: showRuntimeAction ? "visible" : "hidden" }}
+          >
+            {restart ? "再起動" : "計算を中止"}
+          </LocalButton>
+        </div>
       )}
     </>
   );

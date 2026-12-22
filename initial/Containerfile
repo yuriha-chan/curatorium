@@ -35,6 +35,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
     libssl-dev \
     libffi-dev \
+    wabt \
+    clang \
+    lld \
+    rustc \
+    cargo \
+    libstd-rust-dev-wasm32 \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/curatorium-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/curatorium-requirements.txt && rm /tmp/curatorium-requirements.txt

@@ -969,6 +969,12 @@ input[type="range"] {
   margin: var(--s2) 0;
   background: white;
 }
+.widget-runtime-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: var(--s1);
+}
 .widget-column {
   display: flex;
   flex-direction: column;
@@ -1160,3 +1166,11 @@ input[type="range"] {
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.project-heading { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); padding:4px 6px; }
+.project-heading span { display:flex; align-items:center; gap:6px; min-width:0; }
+.project-group { padding-bottom:6px; }
+.conversation-list button { display:flex; align-items:center; gap:6px; width:100%; }
+.conversation-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.conversation-state { width:7px; height:7px; flex:0 0 7px; border-radius:50%; background:#3b82f6; }
+.conversation-state.waiting { background:#b7791f; }
+.agent-question { padding:8px 12px; border:1px solid var(--border); border-radius:8px; margin-bottom:8px; }

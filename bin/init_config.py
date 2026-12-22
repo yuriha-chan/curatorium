@@ -27,7 +27,9 @@ def main():
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
-        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py", "conversation.py", "widget_spec.md"], False, "user"),
+        ("dialogue", "task", "dialogue.py", ["sdk.py"], False, "user"),
+        ("agent-manager", "service", "agent_manager.py", ["sdk.py", "workspace.py", "conversation.py"], False, None),
+        ("agent", "service", "agent.py", ["sdk.py", "dialogue_tools.py", "agent_tools.py", "workspace.py", "conversation.py", "widget_spec.md"], False, None),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
@@ -38,13 +40,15 @@ def main():
         ("integrator", "task", "integrator.py", ["sdk.py"], False, None),
     ]:
         manifests.append({
-            "name": name, "kind": kind, "runtime": "python", "command": ["python3", "/curatorium/code/" + script],
+            "name": name, "title": {"agent-manager":"Agent Manager","agent":"Agent","shell":"Shell","dialogue":"Dialogue","llm":"LLM"}.get(name,name), "kind": kind, "runtime": "python", "command": ["python3", "/curatorium/code/" + script],
             "files": {f: (ROOT / "initial" / f).read_text() for f in [script, *files]},
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
-            "network": network, "shared": False, "endpoint": endpoint, **({"workspace": {"default": {"": "rw"}}} if name == "dialogue" else {"workspace": {"context": {"context": "rw"}, "workspace": {"workspace": "rw", "attachment": "ro"}}} if name == "shell" else {})
+            "network": network, "shared": False, "endpoint": endpoint,
+            **({"workspace": {"default": {"": "rw"}}} if name == "agent-manager" else
+               {"workspace_allocatable":{"context/common":"rw","project":"rw","conversation":"rw","attachment":"ro"}} if name in ("agent","shell") else {})
         })
     for manifest in manifests:
-        if manifest["name"] == "shell":
+        if manifest["name"] in ("agent","shell"):
             manifest["instantiable"] = True
         if manifest["name"] == "http":
             manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; response has status, content_type, body_base64. An access grant also installs standard http_proxy/https_proxy (HTTP/CONNECT to public ports 80/443) in the caller.'
@@ -55,16 +59,18 @@ def main():
             manifest["trace_connections"] = False
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
-               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "shell"), ("root", "secrets"), ("root", "git-fetch"), ("dialogue", "git-fetch"), ("git-fetch", "http")]]
-    changes.append({"action": "privilege", "name": "dialogue", "privileges": ["events:read", "events:stream", "inspect:design", "discussion:read", "discussion:comment", "discussion:amend", "remote:read", "remote:propose",
+               for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "agent-manager"), ("agent-manager", "agent"), ("agent", "agent-manager"),
+               ("agent-manager", "shell"), ("agent","llm"), ("root", "secrets"), ("root", "git-fetch"), ("agent", "git-fetch"), ("git-fetch", "http")]]
+    changes.extend([{"action":"privilege","name":"dialogue","privileges":["events:read","events:stream"]},
+                    {"action":"privilege","name":"agent-manager","privileges":["inspect:design","instantiate","destroy_instance"]}])
+    changes.append({"action": "privilege", "name": "agent", "privileges": ["events:read", "events:stream", "inspect:design", "discussion:read", "discussion:comment", "discussion:amend", "remote:read", "remote:propose",
                       *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access", "hooks")]]})
     changes.extend([
         {"action": "privilege", "name": "git-fetch", "privileges": ["remote:read", "remote:import"]},
         {"action": "privilege", "name": "integrator", "privileges": ["proposal:merge"]},
         {"action": "hooks", "targets": ["integrator"]},
     ])
-    changes.extend([{"action": "instantiate", "type": "shell", "instance": name} for name in ("context", "workspace")])
-    changes.append({"action": "destroy_instance", "name": "shell"})
+    changes.extend({"action":"destroy_instance","name":name} for name in ("agent","shell"))
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     runtime_path = Path(os.environ.get("CURATORIUM_RUNTIMES") or args.output.parent / "runtimes.json")

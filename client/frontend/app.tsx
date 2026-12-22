@@ -31,6 +31,7 @@ import {
   type Session,
   type ConversationSummary,
   type ConversationHistory,
+  type Project,
 } from "./api";
 import {
   Action,
@@ -38,6 +39,7 @@ import {
   Field,
   IconAction,
   Modal,
+  Select,
   Notice,
   Status,
   TextInput,
@@ -101,7 +103,11 @@ function App() {
     [loginBusy, setLoginBusy] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]),
     [cid, setCid] = useState<number | null>(null),
-    [generating, setGenerating] = useState(false),
+    [projects, setProjects] = useState<Project[]>([]),
+    [createDialog, setCreateDialog] = useState<"conversation" | "project" | null>(null),
+    [newTitle, setNewTitle] = useState(""),
+    [newProject, setNewProject] = useState(""),
+    [projectName, setProjectName] = useState(""),
     [proposalId, setProposalId] = useState(""),
     [preview, setPreview] = useState("");
   const [visited, setVisited] = useState<Set<View>>(new Set(["dialogue"]));
@@ -137,6 +143,7 @@ function App() {
   const refreshConversations = useCallback(async () => {
     const r = await chat<ConversationSummary[]>("conversations");
     setConversations(r);
+    setProjects(await chat<Project[]>("projects").catch(() => []));
     setCid((prev) =>
       r.some((x) => x.id === prev)
         ? prev
@@ -162,7 +169,7 @@ function App() {
       setCid(null);
       setProposalId("");
       setPreview("");
-      setGenerating(false);
+      setProjects([]);
       setAccount(false);
     }
   }, [logged, refreshConversations, notify, navigate]);
@@ -170,11 +177,38 @@ function App() {
     setProposalId(id);
     navigate("admin");
   };
-  const addConversation = async () => {
-    const id = await chat("conversation_create");
-    await refreshConversations();
-    selectConversation(id);
+  useEffect(() => {
+    if (logged) void refreshConversations().catch(() => {});
+  }, [eventState.revision, logged, refreshConversations]);
+  const addConversation = (project = "") => {
+    setNewProject(project);
+    setNewTitle("");
+    setCreateDialog("conversation");
   };
+  const create = async () => {
+    if (createDialog === "project") {
+      await chat("project_create", {name:projectName, title:newTitle});
+      await refreshConversations();
+    } else {
+      const id = await chat<number>("conversation_create", {
+        project:newProject || null, title:newTitle.trim() || null,
+      });
+      await refreshConversations();
+      selectConversation(id);
+    }
+    setCreateDialog(null);
+  };
+  const conversationTree = (parent: number | null, project: string | null, level = 0): ReactNode =>
+    conversations.filter((c) => (c.parent ?? null) === parent && (parent !== null || (c.project ?? null) === project)).map((c) => (
+      <div key={c.id}>
+        <button data-conversation={c.id} className={cid === c.id && view === "dialogue" ? "active" : ""}
+          style={{paddingLeft: 8 + level * 16}} onClick={() => selectConversation(c.id)}>
+          <span className="conversation-name">{c.title || "新規会話"}</span>
+          {["creating","running","waiting"].includes(c.state ?? "") && <span className={"conversation-state " + c.state} title={c.state} />}
+        </button>
+        {conversationTree(c.id,project,level+1)}
+      </div>
+    ));
   return (
     <UIContext.Provider
       value={{
@@ -303,26 +337,25 @@ function App() {
               <span>会話</span>
               <IconAction
                 label="新規会話"
-                run={addConversation}
-                disabled={generating}
+                run={() => addConversation()}
               >
                 <Plus size={18} />
               </IconAction>
             </div>
             <nav className="conversation-list" aria-label="会話一覧">
-              {conversations.map((c) => (
-                <button
-                  key={c.id}
-                  data-conversation={c.id}
-                  className={
-                    cid === c.id && view === "dialogue" ? "active" : ""
-                  }
-                  disabled={generating}
-                  onClick={() => selectConversation(c.id)}
-                >
-                  {c.title || "新規会話"}
-                </button>
-              ))}
+              <div className="spread project-heading"><span>プロジェクト</span>
+                <IconAction label="プロジェクトを作成" run={() => {setNewTitle("");setProjectName("");setCreateDialog("project");}}>
+                  <Plus size={15}/>
+                </IconAction>
+              </div>
+              {projects.map((p) => <div key={p.name} className="project-group">
+                <div className="spread project-heading"><span><Folder size={14}/> {p.title}</span>
+                  <IconAction label={p.title+"に会話を作成"} run={() => addConversation(p.name)}><Plus size={14}/></IconAction>
+                </div>
+                {conversationTree(null,p.name)}
+              </div>)}
+              {projects.length > 0 && <div className="project-heading">プロジェクト未所属</div>}
+              {conversationTree(null,null)}
             </nav>
             <div className="account">
               <button
@@ -350,16 +383,6 @@ function App() {
                   </Action>
                   <Action
                     run={async () => {
-                      if (generating && cid !== null) {
-                        const h = await chat<ConversationHistory>("history", {
-                          conversation: cid,
-                        }).catch(() => null);
-                        if (h?.active)
-                          await chat("cancel", {
-                            conversation: cid,
-                            request_id: h.active,
-                          }).catch(() => {});
-                      }
                       await auth("logout");
                       setOAuthCallback("");
                       await refresh();
@@ -413,7 +436,7 @@ function App() {
                         <Chat
                           key={cid}
                           conversation={cid}
-                          onBusy={setGenerating}
+                          onSelect={selectConversation}
                           refreshConversations={refreshConversations}
                           active={view === "dialogue"}
                         />
@@ -483,6 +506,12 @@ function App() {
           )}
         </div>
       )}
+      {logged && createDialog && <Modal title={createDialog === "project" ? "プロジェクトを作成" : "会話を作成"} close={() => setCreateDialog(null)}>
+        <Field label="タイトル"><TextInput value={newTitle} onChange={e => setNewTitle(e.target.value)} /></Field>
+        {createDialog === "project" ? <Field label="プロジェクトID"><TextInput value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="project-a" /></Field> :
+          <Field label="プロジェクト"><Select value={newProject} onChange={setNewProject} options={[{value:"",label:"未所属"},...projects.map(p=>({value:p.name,label:p.title}))]}/></Field>}
+        <Action variant="solid" run={create} disabled={createDialog === "project" && (!newTitle.trim() || !/^[a-z][a-z0-9-]*$/.test(projectName))}>作成</Action>
+      </Modal>}
     </UIContext.Provider>
   );
 }

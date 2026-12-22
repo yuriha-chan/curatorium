@@ -68,7 +68,7 @@ defmodule Curatorium.Policy do
   end
 
   def manifest?(m) when is_map(m) do
-    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "instantiable", "build"])) |> Enum.sort() ==
+    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "workspace_allocatable", "title", "instantiable", "build"])) |> Enum.sort() ==
       Enum.sort(~w(name kind runtime command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       name?(m["runtime"]) and
@@ -83,6 +83,8 @@ defmodule Curatorium.Policy do
       (not Map.get(m, "instantiable", false) or (m["endpoint"] == nil and m["name"] not in ~w(root auth dialogue))) and
       (not Map.has_key?(m, "build") or Curatorium.Build.recipe?(m)) and (m["name"] != "http" or m["build"]["network"] != true) and
       is_boolean(m["shared"]) and workspace?(Map.get(m, "workspace", %{})) and
+      mounts?(Map.get(m, "workspace_allocatable", %{})) and
+      (not Map.has_key?(m, "title") or title?(m["title"])) and
        m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
       (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
@@ -91,17 +93,22 @@ defmodule Curatorium.Policy do
   end
   def manifest?(_), do: false
 
+  def title?(title), do: is_binary(title) and String.valid?(title) and String.trim(title) != "" and not String.contains?(title, <<0>>)
+
   def workspace?(workspace) when is_map(workspace) do
     Enum.all?(workspace, fn {instance, mounts} ->
-      (instance == "*" or name?(instance)) and is_map(mounts) and
-        Enum.all?(mounts, fn {path, mode} -> workspace_path?(path) and mode in ~w(ro rw) end) and
-        not Enum.any?(Map.keys(mounts), fn path ->
-          Enum.any?(Map.keys(mounts), fn other -> path != other and
-            (path == "" or String.starts_with?(other, path <> "/")) end)
-        end)
+      (instance == "*" or name?(instance)) and mounts?(mounts)
     end)
   end
   def workspace?(_), do: false
+
+  def mounts?(mounts) when is_map(mounts) do
+    Enum.all?(mounts, fn {path, mode} -> workspace_path?(path) and mode in ~w(ro rw) end) and
+      not Enum.any?(Map.keys(mounts), fn path ->
+        Enum.any?(Map.keys(mounts), fn other -> path != other and beneath?(path, other) end)
+      end)
+  end
+  def mounts?(_), do: false
   defp workspace_path?(""), do: true
   defp workspace_path?(path) when is_binary(path) do
     String.valid?(path) and not String.contains?(path, <<0>>) and
@@ -109,10 +116,34 @@ defmodule Curatorium.Policy do
   end
   defp workspace_path?(_), do: false
 
-  def workspace_mounts(d) do
-    rules = Map.get(d["manifest"], "workspace", %{})
-    Map.get(rules, d["instance"], Map.get(rules, "*", %{}))
+  defp beneath?(root, path), do: root == "" or root == path or String.starts_with?(path, root <> "/")
+
+  defp allocated?(manifest, path, mode) do
+    Enum.any?(Map.get(manifest, "workspace_allocatable", %{}), fn {root, allowed} ->
+      beneath?(root, path) and (allowed == "rw" or mode == "ro")
+    end)
   end
+
+  defp static_workspace(m, instance) do
+    rules = Map.get(m, "workspace", %{})
+    Map.get(rules, instance, Map.get(rules, "*", %{}))
+  end
+
+  def workspace_mounts(d) do
+    manifest = d["manifest"]
+    static = static_workspace(manifest, d["instance"])
+    selected = Map.get(d, "workspace_allocation", %{})
+    # A definition replacement may narrow the approved directory envelope.
+    selected = Map.filter(selected, fn {path, mode} ->
+      allocated?(manifest, path, mode) and
+        not Enum.any?(static, fn {root, _} -> beneath?(root, path) or beneath?(path, root) end)
+    end)
+    merged = Map.merge(static, selected)
+    if mounts?(merged), do: merged, else: %{}
+  end
+
+  def instance_title(d) when is_map(d), do: d["title"] || get_in(d, ["manifest", "title"])
+  def instance_title(_), do: nil
 
   def task_snapshot(cfg, name) do
     case cfg["types"][name] do
@@ -229,10 +260,21 @@ defmodule Curatorium.Policy do
       {:error, "build_not_defined"}
     end
   end
-  def apply_change(cfg, %{"action" => "instantiate", "type" => type, "instance" => instance} = c) when map_size(c) == 3 do
-    if name?(type) and name?(instance) and cfg["types"][type]["manifest"]["instantiable"] == true and
-       not Map.has_key?(cfg["containers"], address(type, instance)) do
-      {:ok, put_in(cfg, ["containers", address(type, instance)], new_instance(type, instance, true))}
+  def apply_change(cfg, %{"action" => "instantiate", "type" => type, "instance" => instance} = c) do
+    m = cfg["types"][type]["manifest"]
+    allocation = Map.get(c, "workspace", %{})
+    if Enum.all?(Map.keys(c), &(&1 in ~w(action type instance workspace title))) and
+       name?(type) and name?(instance) and is_map(m) and m["instantiable"] == true and
+       not Map.has_key?(cfg["containers"], address(type, instance)) and
+       (not Map.has_key?(c, "title") or title?(c["title"])) and
+       mounts?(allocation) and
+       Enum.all?(allocation, fn {path, mode} -> allocated?(m, path, mode) end) and
+       Enum.all?(allocation, fn {path, _} ->
+         not Enum.any?(static_workspace(m, instance), fn {root, _} -> beneath?(root, path) or beneath?(path, root) end)
+       end) do
+      d = new_instance(type, instance, true) |> Map.put("workspace_allocation", allocation)
+      d = if c["title"], do: Map.put(d, "title", c["title"]), else: d
+      {:ok, put_in(cfg, ["containers", address(type, instance)], d)}
     else
       {:error, "invalid_instance"}
     end

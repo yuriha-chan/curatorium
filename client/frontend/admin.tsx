@@ -510,7 +510,8 @@ export default function Admin({
                       .map(([key, i]) => (
                         <div className="instance-row" key={key}>
                           <div>
-                            <strong>{i.instance}</strong>
+                            <strong>{i.title || i.instance}</strong>{i.title && <small>{i.instance}</small>}
+                            {Object.entries(i.workspace_allocation ?? {}).map(([path,mode])=><small key={path}>/shared/{path} · {String(mode)}</small>)}
                             <small>
                               {i.running ? "起動設定" : "停止設定"} ·{" "}
                               {runtimeLabel(s.runtime?.[key])}
@@ -573,16 +574,7 @@ export default function Admin({
                     {d.instantiable && (
                       <Action
                         run={() =>
-                          edit(
-                            name + " のインスタンスを生成",
-                            { instance: "" },
-                            [{ key: "instance", label: "論理インスタンス名" }],
-                            (v) => ({
-                              action: "instantiate",
-                              type: name,
-                              instance: v.instance,
-                            }),
-                          )
+                          open(name + " のインスタンスを生成", <InstanceEditor name={name} allowed={d.workspace_allocatable ?? {}} add={add}/>)
                         }
                       >
                         生成
@@ -1121,4 +1113,30 @@ function DraftView({
       </div>
     </div>
   );
+}
+
+function InstanceEditor({name,allowed,add}:{name:string;allowed:Reply;add:(c:Reply)=>Promise<void>}) {
+  const [instance,setInstance]=useState(""),[title,setTitle]=useState(""),[mounts,setMounts]=useState<{root:string;sub:string;mode:string}[]>([]);
+  const roots=Object.keys(allowed);
+  const submit=async()=>{
+    const workspace:Reply=Object.create(null);
+    for(const r of mounts){
+      const path=[r.root,r.sub].filter(Boolean).join("/");
+      if(Object.hasOwn(workspace,path))throw new Error("割り当て先が重複している。");
+      workspace[path]=r.mode;
+    }
+    await add({action:"instantiate",type:name,instance,...(title.trim()?{title:title.trim()}:{}),...(mounts.length?{workspace}:{})});
+  };
+  return <div className="form">
+    <Field label="論理インスタンス名"><TextInput value={instance} onChange={e=>setInstance(e.target.value)}/></Field>
+    <Field label="表示タイトル"><TextInput value={title} onChange={e=>setTitle(e.target.value)}/></Field>
+    {roots.length>0&&<Action run={()=>setMounts([...mounts,{root:roots[0],sub:"",mode:"ro"}])}>領域を割り当てる</Action>}
+    {mounts.map((r,i)=><div className="field-grid" key={i}>
+      <Field label="承認済み親領域"><Select value={r.root} options={roots.map(x=>({value:x,label:"/shared"+(x?"/"+x:"")}))} onChange={root=>setMounts(mounts.map((m,j)=>i===j?{...m,root,mode:"ro"}:m))}/></Field>
+      <Field label="サブディレクトリ"><TextInput value={r.sub} onChange={e=>setMounts(mounts.map((m,j)=>i===j?{...m,sub:e.target.value}:m))}/></Field>
+      <Field label="許可"><Select value={r.mode} options={allowed[r.root]==="rw"?["ro","rw"]:["ro"]} onChange={mode=>setMounts(mounts.map((m,j)=>i===j?{...m,mode}:m))}/></Field>
+      <Action run={()=>setMounts(mounts.filter((_,j)=>j!==i))}>削除</Action>
+    </div>)}
+    <Action variant="solid" disabled={!/^[a-z][a-z0-9-]*$/.test(instance)} run={submit}>変更セットに追加</Action>
+  </div>
 }

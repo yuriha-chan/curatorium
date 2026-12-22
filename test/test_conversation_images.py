@@ -87,7 +87,7 @@ class ConversationImageTest(unittest.TestCase):
                 self.assertIn(note, mixed[0]["text"])
                 self.assertEqual(mixed[1]["type"], "input_image")
 
-        cid = conversation.create()
+        cid = conversation.create(initial="!messages[1-]\n!contextUsage\n")
         workspace.write_file(conversation.context_path(cid), b"@/shared/absent.md")
         with self.assertRaises(FileNotFoundError):
             conversation.inputs(cid, ROUTE, "prompt", {})
@@ -115,7 +115,7 @@ class ConversationImageTest(unittest.TestCase):
         self.assertEqual(list(conversation.tool_image_references(truncated)), [])
 
     def test_missing_image_in_history_and_tool_result_does_not_abort_chat(self):
-        cid = conversation.create()
+        cid = conversation.create(initial="!messages[1-]\n!contextUsage\n")
         observed = []
         def infer(*args, **kwargs):
             observed.append(args[1]["input"])
@@ -123,17 +123,13 @@ class ConversationImageTest(unittest.TestCase):
                 return {"ok": {"calls": [{"id": "call_1", "name": "shell", "arguments": {}}],
                                "history": [], "fallback": False}}
             return {"ok": {"calls": [], "text": "done"}}
-        with patch.object(dialogue, "rpc", return_value={"ok": {}}), \
-             patch.object(dialogue, "service", return_value={"ok": ROUTE}), \
-             patch.object(dialogue_tools, "rpc", return_value={"ok": 1}), \
+        with patch.object(dialogue_tools, "rpc", return_value={"ok":1}), \
              patch.object(dialogue_tools, "service", side_effect=infer), \
-             patch.object(dialogue_tools, "call_tool", return_value={"ok": "![missing](/shared/tool.png)"}):
-            request = {"selection": {"provider": "chatgpt", "model": "test"},
-                       "text": "![missing](/shared/old.png)"}
-            first = dialogue.chat(request, None, cid)
-            self.assertEqual(first["ok"]["text"], "done")
-            second = dialogue.chat({"text": "next"}, None, cid)
-            self.assertEqual(second["ok"]["text"], "done")
+             patch.object(dialogue_tools, "call_tool", return_value={"ok":"![missing](/shared/tool.png)"}):
+            for text in ("![missing](/shared/old.png)","next"):
+                conversation.append(cid,{"role":"user","content":text})
+                answer = dialogue_tools.dialogue_turn(lambda:conversation.inputs(cid,ROUTE,"prompt",{}),ROUTE,{},None,str(cid),on_event=lambda event:conversation.append(cid,event))
+                self.assertEqual(answer["ok"]["text"],"done")
         self.assertEqual(len(observed), 3)
         self.assertIn("file not found", json.dumps(observed[0]))
         self.assertIn("/shared/tool.png", json.dumps(observed[1]))

@@ -73,7 +73,7 @@ function Event({
             <strong>{e.title ?? labels[e.kind] ?? e.kind}</strong>
           )}
           <small>
-            {[e.actor, e.related, e.at ? localTime(e.at) : ""]
+            {[e.actor_title ? e.actor_title + " (" + e.actor + ")" : e.actor, e.related, e.at ? localTime(e.at) : ""]
               .filter(Boolean)
               .join(" · ")}
           </small>

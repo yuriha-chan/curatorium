@@ -1,0 +1,17 @@
+(module
+  (memory (export "memory") 1)
+  (global $scene (mut i32) (i32.const 0))
+  (data (i32.const 0) "{\22type\22:\22column\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22The crossroads\22,\22style\22:{\22weight\22:\22bold\22,\22size\22:\22large\22}},{\22type\22:\22inline\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22A \22},{\22type\22:\22text\22,\22text\22:\22lantern\22,\22style\22:{\22weight\22:\22bold\22,\22color\22:\22#b45309\22}},{\22type\22:\22text\22,\22text\22:\22 flickers. Which path?\22}]},{\22type\22:\22row\22,\22children\22:[{\22type\22:\22button\22,\22label\22:\22Forest\22,\22action\22:1},{\22type\22:\22button\22,\22label\22:\22River\22,\22action\22:2}]}]}")
+  (data (i32.const 414) "{\22type\22:\22column\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22Forest\22,\22style\22:{\22weight\22:\22bold\22,\22color\22:\22#166534\22}},{\22type\22:\22text\22,\22text\22:\22\e6\9c\a8\e3\80\85\e3\81\ae\e9\96\93\e3\81\ab\e5\b0\8f\e5\b1\8b\e3\81\8c\e8\a6\8b\e3\81\88\e3\82\8b\e3\80\82\22,\22style\22:{\22background\22:\22#dcfce7\22,\22padding\22:\22medium\22}},{\22type\22:\22button\22,\22label\22:\22Return\22,\22action\22:3}]}")
+  (data (i32.const 680) "{\22type\22:\22column\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22River\22,\22style\22:{\22weight\22:\22bold\22,\22color\22:\22#1d4ed8\22}},{\22type\22:\22text\22,\22text\22:\22\e6\b0\b4\e9\9d\a2\e3\81\ab\e6\9c\88\e3\81\8c\e6\98\a0\e3\82\8b\e3\80\82\22,\22style\22:{\22background\22:\22#dbeafe\22,\22padding\22:\22medium\22}},{\22type\22:\22inline\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22A sign: \22},{\22type\22:\22text\22,\22text\22:\22<img src=\5c\22/api/never\5c\22 onerror=\5c\22window.invalid=true\5c\22>\22,\22style\22:{\22font\22:\22mono\22}}]},{\22type\22:\22row\22,\22children\22:[{\22type\22:\22button\22,\22label\22:\22Cross\22,\22action\22:4,\22disabled\22:true},{\22type\22:\22button\22,\22label\22:\22Return\22,\22action\22:3}]}]}")
+  (data (i32.const 1193) "{\22type\22:\22column\22,\22children\22:[{\22type\22:\22text\22,\22text\22:\22Unexpected\22}],\22style\22:{\22background\22:\22url(/api/never)\22}}")
+  ;; Action 0 leaves the scene unchanged, actions 1/2 select a branch,
+  ;; action 3 returns to the start, action 4 is disabled by the view.
+  ;; Action 99 deliberately produces a malformed presentation for tests.
+  (func (export "compute") (param $action i32)
+    (if (i32.eq (local.get $action) (i32.const 1)) (then (global.set $scene (i32.const 1))))
+    (if (i32.eq (local.get $action) (i32.const 2)) (then (global.set $scene (i32.const 2))))
+    (if (i32.eq (local.get $action) (i32.const 3)) (then (global.set $scene (i32.const 0))))
+    (if (i32.eq (local.get $action) (i32.const 99)) (then (global.set $scene (i32.const 3)))))
+  (func (export "view_offset") (result i32) (if (result i32) (i32.eq (global.get $scene) (i32.const 0)) (then (i32.const 0)) (else (if (result i32) (i32.eq (global.get $scene) (i32.const 1)) (then (i32.const 414)) (else (if (result i32) (i32.eq (global.get $scene) (i32.const 2)) (then (i32.const 680)) (else (i32.const 1193))))))))
+  (func (export "view_length") (result i32) (if (result i32) (i32.eq (global.get $scene) (i32.const 0)) (then (i32.const 414)) (else (if (result i32) (i32.eq (global.get $scene) (i32.const 1)) (then (i32.const 266)) (else (if (result i32) (i32.eq (global.get $scene) (i32.const 2)) (then (i32.const 513)) (else (i32.const 107)))))))))

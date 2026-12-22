@@ -12,9 +12,13 @@
     "skipLibCheck": true,
     "noEmitOnError": true,
     "moduleResolution": "Bundler",
-    "esModuleInterop": true
+    "esModuleInterop": true,
+    "jsx": "react-jsx"
   },
   "include": [
-    "app.ts"
+    "*.tsx",
+    "*.ts",
+    "widget/**/*.ts",
+    "widget/**/*.tsx"
   ]
 }

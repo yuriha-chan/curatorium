@@ -1,1 +1,4 @@
-client/priv/static/app.js whitespace=-blank-at-eol
+client/priv/static/app.js whitespace=-blank-at-eol linguist-generated=true
+client/priv/static/assets/*.js whitespace=-blank-at-eol linguist-generated=true
+client/priv/static/assets/*.css linguist-generated=true
+client/priv/static/math.css linguist-generated=true

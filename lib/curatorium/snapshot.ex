@@ -141,6 +141,8 @@ defmodule Curatorium.Snapshot do
     )
   end
 
+  def definitions(files, names), do: Map.take(manifests(files), names)
+
   defp manifests(files) do
     for {p, v} <- Enum.sort(files),
         ["containers", name, "manifest.json"] <- [String.split(p, "/")],

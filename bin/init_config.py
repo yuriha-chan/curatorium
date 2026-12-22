@@ -27,7 +27,7 @@ def main():
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
-        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py", "conversation.py"], False, "user"),
+        ("dialogue", "task", "dialogue.py", ["sdk.py", "dialogue_tools.py", "workspace.py", "conversation.py", "widget_spec.md"], False, "user"),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),

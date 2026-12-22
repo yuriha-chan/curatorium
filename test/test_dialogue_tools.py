@@ -1,19 +1,32 @@
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
-from dialogue_tools import TOOLS, call_tool, dialogue_turn
+from dialogue_tools import TOOLS, call_tool, dialogue_turn, tool_result_text
 from llm import valid_tools
 from shell import DEFAULT_TIMEOUT_SECONDS, execute, handle
 
 
 class DialogueToolsTest(unittest.TestCase):
+    def test_widget_spec_is_discoverable(self):
+        spec = call_tool("widget_spec", {}, {}, None)
+        self.assertIn("WASM ABI", spec["ok"])
+        self.assertIn("draggable", spec["ok"])
+        self.assertIn("no imports", spec["ok"])
+        self.assertIn("RGBA8", spec["ok"])
+        self.assertIn("Custom RGB picker", spec["ok"])
+        self.assertIn("Structured text/view ABI", spec["ok"])
+        self.assertIn("Interactive novel", spec["ok"])
+        self.assertNotIn('"type":"diff"', spec["ok"])
+        self.assertEqual(json.loads(tool_result_text(spec)), spec)
+
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"shell", "definition", "propose", "proposal_review", "service", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"widget_spec", "shell", "definition", "propose", "proposal_review", "service", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
     def test_shell_writes_and_reads_private_workspace(self):

@@ -134,6 +134,17 @@ class DialogueWorkflowTest(unittest.TestCase):
         self.assertEqual(service.call_count, 1)
         messages = service.call_args.args[1]["messages"]
         self.assertIn("generation-bound Unix socket", messages[0]["content"])
+        for requirement in (
+            "every named secret has its own explicit consumer type/instance",
+            "not a wildcard grant to other secrets",
+            "future definition, grant or service policy change requires its own authorization",
+            "not in themselves findings",
+            "actual reachable",
+            "specific configuration precondition to verify",
+            "absence of a rate limit, quota, retention period or fixed execution deadline",
+            "If there are no supported findings, say so",
+        ):
+            self.assertIn(requirement, messages[0]["content"])
         context = json.loads(messages[1]["content"])
         self.assertEqual(context["proposal"]["changes"], proposal["changes"])
         self.assertEqual(context["review_preferences"], {"language": "日本語", "length": "簡潔"})

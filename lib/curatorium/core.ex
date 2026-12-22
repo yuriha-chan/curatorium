@@ -632,7 +632,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "proposal", "id" => id}=request) when is_binary(id) do
-    if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id, request["commit"])), s}, else: {err("denied"), s}
+    if root_privilege?(s, name, "inspect"), do: {ok(proposal(s, id, request["commit"], true)), s}, else: {err("denied"), s}
   end
 
   defp rpc(s, name, %{"op" => "audit"} = request) do
@@ -763,7 +763,7 @@ defmodule Curatorium.Core do
     Store.query(s.db,"INSERT INTO proposal_comments(thread,commit_hash,actor,at,body) VALUES(?,?,?,?,?)",[id,commit,actor,now(),body])
   end
 
-  defp proposal(s,id,requested) do
+  defp proposal(s,id,requested,presentation \\ false) do
     with [[actor,storage,title,status,created,decided,latest,selected]] <- Store.query(s.db,"SELECT actor,actor_storage,title,status,created,decided,latest,selected FROM proposals WHERE id=?",[id]),
          commit = requested || selected || latest,
          [[base,author,author_storage,epoch,ops,reservations,bindings]] <- Store.query(s.db,"SELECT base_hash,actor,actor_storage,epoch,operations,reservations,bindings FROM proposal_versions WHERE thread=? AND commit_hash=?",[id,commit]) do
@@ -777,12 +777,20 @@ defmodule Curatorium.Core do
       reviews = for [a,at,e,r] <- Store.query(s.db,"SELECT actor,at,epoch,review FROM proposal_reviews WHERE thread=? AND commit_hash=? ORDER BY id",[id,commit]),
         do: %{"actor"=>a,"at"=>at,"epoch"=>e,"review"=>r}
       last = List.last(reviews) || %{}
-      %{"id"=>id,"actor"=>author,"actor_storage"=>author_storage,"thread_actor"=>actor,"thread_storage"=>storage,"title"=>title,
+      details = %{"id"=>id,"actor"=>author,"actor_storage"=>author_storage,"thread_actor"=>actor,"thread_storage"=>storage,"title"=>title,
         "status"=>status,"created"=>created,"decided"=>decided,"commit"=>commit,"latest"=>latest,"selected"=>selected,"base"=>base,
         "head"=>s.head,"stale"=>base != s.head,"epoch"=>s.epoch,"created_epoch"=>epoch,"changes"=>changes,
         "operations"=>ops,"reservations"=>Jason.decode!(reservations),"bindings"=>Jason.decode!(bindings),
         "review_required"=>Policy.review_required?(changes) or changes==[],"review"=>last["review"],"review_epoch"=>last["epoch"],
         "versions"=>versions,"comments"=>comments,"reviews"=>reviews}
+      if presentation do
+        thread_reviews = for [hash,a,at,e,r] <- Store.query(s.db,"SELECT commit_hash,actor,at,epoch,review FROM proposal_reviews WHERE thread=? ORDER BY id",[id]),
+          do: %{"commit"=>hash,"actor"=>a,"at"=>at,"epoch"=>e,"review"=>r}
+        names = for %{"action"=>"define","manifest"=>%{"name"=>n}} <- changes, do: n
+        Map.merge(details, %{"thread_reviews"=>thread_reviews,"before_definitions"=>Snapshot.definitions(base_files,names)})
+      else
+        details
+      end
     else
       _ -> nil
     end

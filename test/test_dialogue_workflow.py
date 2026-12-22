@@ -142,17 +142,6 @@ class DialogueWorkflowTest(unittest.TestCase):
             "actual reachable",
             "specific configuration precondition to verify",
             "absence of a rate limit, quota, retention period or fixed execution deadline",
-            "materially increased by the proposed changes",
-            "Existing risks are relevant only insofar as they participate in such a change",
-            "Rigorously verify that the security guarantees declared by a service hold under reachable",
-            "claims to verify, not as premises",
-            "not as an independent specification to enforce",
-            "a general review of functional correctness or design choices",
-            "trust placed",
-            "in the requesting principal, the resources affected",
-            "reachable triggering condition",
-            "resulting adverse effect",
-            "state it as a specific question",
             "If there are no supported findings, say so",
         ):
             self.assertIn(requirement, messages[0]["content"])

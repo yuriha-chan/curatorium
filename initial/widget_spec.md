@@ -4,12 +4,10 @@ In a response, emit a fenced `widget` block containing JSON:
 ```widget
 {"path":"/shared/workspace/example.json","data":{"slope":2}}
 ```
-The referenced JSON and optional WASM are ordinary files in /shared. Paths are
-absolute /shared paths and may not traverse directories or symlinks. Existing
-conversation widgets reload the definition and WASM after execution events (or
-when the conversation is opened again); their meaning is not permanently
-snapshotted. Unchanged definitions preserve local widget state. Use unique
-paths if the old behavior must remain visible.
+Definition and optional WASM paths must be absolute /shared paths without
+directory or symlink traversal. Widgets reload after execution events and
+conversation opening; unchanged definitions preserve local state. Use unique
+paths to preserve old behavior.
 
 A v2 definition contains:
 ```json
@@ -60,8 +58,9 @@ local to a single mounted component. Numeric references have the exact shape
   {"x":"state-id","y":"state-id","pressed":"state-id"} maps physical pointer
   coordinates and press state to distinct declared numeric states.
   Multiple framebuffers can display different regions of the same memory.
-- diff: before and after strings. The application computes a line diff and
-  colors additions/removals, escaping all text.
+- view: version 2. A generic styled display tree, either `content` (a
+  literal tree) or `id`, `offset`, `length` (a tree produced by WASM).
+  The tree can include text runs, layouts, and action buttons. See below.
 
 ## WASM ABI
 Optional. Use an ordinary WebAssembly module with **no imports**, not WASI,
@@ -70,7 +69,7 @@ Inputs are numbers in declared state order, then any appended inputs, then
 the action number (0 on initial load and normal input updates). Use f64
 parameters and results (or i32 where integer math is intended). Return one
 finite number or a WebAssembly multi-value tuple of finite numbers. A module
-with framebuffer outputs may also return no numeric values (void). Use
+with framebuffer or view outputs may also return no numeric values (void). Use
 writeback to map return slots to state IDs; other outputs can reference
 result indices. Omit writeback to avoid changing controls. Sequential calls
 are handled by a dedicated worker. State changes on normal input use action
@@ -86,10 +85,8 @@ The host invokes compute on initial load and after input, then checks each
 requested range against the actual allocated memory, copies only that
 region, and transfers the independent ArrayBuffer from its Worker to
 the renderer. It is not necessary to return pixel values individually.
-There are no arbitrary size or frame-count quotas; dimensions must be
-positive safe integers and the bytes must actually fit the exported memory
-and the browser's canvas implementation. Invalid regions produce an error,
-not a read outside the WASM memory.
+Dimensions must be positive safe integers; bytes must fit exported memory
+and browser canvas capabilities. Invalid regions produce an error.
 
 The optional pointer binding is independent of drawing. After pointer-down,
 the host captures that pointer and updates x and y in logical pixel
@@ -98,11 +95,39 @@ coordinates, clamped to 0..width-1 and 0..height-1. It also sets pressed to
 cancel/lost capture clears pressed without changing the position. All
 invoke compute with action 0. Continuous input may be coalesced while a
 calculation is running, but down/up/cancel transitions are delivered in
-order. No raw pointer events, browser objects, canvas APIs or host
-capabilities are passed to WASM. A custom widget can draw its own
-handles, gradients, shapes, selection markers, and preview surfaces in
-the pixel buffer. The SVG canvas component remains available for
-declarative draggable vertices.
+order. No browser objects or host APIs are passed to WASM. Draw gradients, markers
+and shapes in the pixels, or use SVG canvas for declarative vertices.
+
+### Structured text/view ABI
+
+A view is a tree of plain presentation data, not HTML or Markdown. Nodes:
+- `text`: text string, preserves whitespace/newlines; use inline for colored runs.
+- `inline`: children of type text or inline, flowing on the same line.
+- `column`, `row`, `grid`: children (any view nodes); grid optionally has
+  positive integer columns (default 3), row wraps on narrow screens.
+- `button`: label, finite nonzero numeric action (compute's last argument),
+  optional disabled boolean. The next view after compute can change the text,
+  layout and actions. Buttons require WASM and are disabled while calculating.
+
+Each node optionally has a style object. Supported attributes:
+`color`, `background`, `borderColor` are #RRGGBB or #RRGGBBAA;
+`weight`: normal/bold; `font`: body/mono; `size`: small/normal/large;
+`align`: start/center/end (text alignment); `italic`: boolean;
+`padding` and `gap`: none/small/medium (application spacing tokens).
+Styles inherit where native text styles inherit. Unknown attributes or nodes
+are errors. No CSS strings, HTML, links, event handlers or host operations.
+
+A static view has the form {"type":"view","content":<tree>}. No WASM
+is required for static text. A dynamic view has the form
+{"type":"view","id":"scene","offset":"view_offset","length":"view_length"}.
+Declare distinct IDs for dynamic views. The module exports memory; offset
+(default 0) and length are byte integers or names of exported zero-argument
+functions/numeric globals. Each region contains exactly one UTF-8 JSON tree
+(no terminator). After compute the Worker resolves both values, checks the
+allocated memory bounds, decodes and parses JSON, and sends plain data.
+The renderer validates every node and style and renders with React; text is
+always literal. A memory region or tree error is displayed within the widget.
+WASM can keep state in memory/globals and emit a new tree after each action.
 
 For the line graph above, an example WAT is:
 ```wat
@@ -116,10 +141,56 @@ Compile to .wasm with an installed compiler, e.g. wat2wasm if available.
 
 ## Examples
 
-Colored file diff, no WASM:
+Colored file diff: compute in the task or WASM (not the host), then emit
+styled text runs, e.g.:
 ```json
-{"version":2,"layout":{"type":"diff","before":"a\nb\n","after":"a\nc\n"}}
+{"version":2,"layout":{"type":"view","content":{"type":"column",
+ "style":{"font":"mono","gap":"none"},"children":[
+ {"type":"text","text":"  a"},
+ {"type":"text","text":"- b","style":{"color":"#a12233","background":"#ffedf0"}},
+ {"type":"inline","style":{"color":"#09664f","background":"#e6f6ed"},"children":[
+  {"type":"text","text":"+ "},{"type":"text","text":"c","style":{"weight":"bold"}}]}
+]}}}
 ```
+
+Interactive novel: WASM chooses the scene. Generate a WAT module using Python:
+```python
+import json
+from pathlib import Path
+def text(s): return {"type":"text","text":s}
+def button(s,a): return {"type":"button","label":s,"action":a}
+def column(*nodes): return {"type":"column","children":nodes}
+scenes = [column(text("Crossroads"),button("Enter forest",1)),
+          column(text("You find a cabin."),button("Return",2))]
+data = [json.dumps(s,ensure_ascii=False).encode() for s in scenes]
+n,m = map(len,data)
+def wat_bytes(b): return ''.join(f"\\{x:02x}" for x in b)
+Path("novel.wat").write_text(f"""
+(module
+  (memory (export "memory") 1)
+  (global $scene (mut i32) (i32.const 0))
+  (data (i32.const 0) "{wat_bytes(data[0])}")
+  (data (i32.const {n}) "{wat_bytes(data[1])}")
+  (func (export "compute") (param $action i32)
+    (if (i32.eq (local.get $action) (i32.const 1))
+      (then (global.set $scene (i32.const 1))))
+    (if (i32.eq (local.get $action) (i32.const 2))
+      (then (global.set $scene (i32.const 0)))))
+  (func (export "offset") (result i32)
+    (if (result i32) (global.get $scene)
+      (then (i32.const {n})) (else (i32.const 0))))
+  (func (export "length") (result i32)
+    (if (result i32) (global.get $scene)
+      (then (i32.const {m})) (else (i32.const {n})))))
+""")
+```
+Compile the WAT and place novel.wasm and the definition in /shared/workspace:
+```json
+{"version":2,"wasm":"/shared/workspace/novel.wasm",
+ "layout":{"type":"view","id":"scene","offset":"offset","length":"length"}}
+```
+The view can coexist with framebuffers, plots, inputs and numeric outputs in
+the outer layout.
 
 Calculator: create a state entry for the display, accumulator and operator.
 Use an output with ref:"display", followed by a grid with columns:4
@@ -157,8 +228,7 @@ separate selected-color swatch. The pointer directly moves the crosshair.
 }
 ```
 
-The following module can be compiled to color-picker.wasm. The host
-does not implement the color model or draw the crosshair.
+Compile this module to color-picker.wasm:
 
 ```wat
 (module
@@ -212,4 +282,6 @@ network requests, use browser storage, execute JS or render arbitrary HTML.
 The browser resolves only the definition and the specified WASM within /shared,
 and uses a dedicated worker with no imports or network. Framebuffer transfers
 carry only validated copies of RGBA8 pixels, not WASM memory or host objects.
-State changes do not modify definition files or server state. All displayed strings are text.
+Structured view outputs are validated data, and buttons pass numeric actions
+to the same WASM only. State changes do not modify definition files or server
+state. All displayed strings are text.

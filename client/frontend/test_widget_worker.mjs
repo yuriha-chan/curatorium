@@ -11,7 +11,10 @@ const wasm = await readFile(
   new URL("./test-fixtures/framebuffer-void.wasm", import.meta.url),
 );
 
-async function worker(framebuffers) {
+const novel = await readFile(
+  new URL("./test-fixtures/novel.wasm", import.meta.url),
+);
+async function worker(framebuffers, views = [], module = wasm) {
   const messages = [];
   const self = {
     postMessage(message, transfer = []) {
@@ -20,9 +23,15 @@ async function worker(framebuffers) {
       assert.ok(transfer.every((buffer) => buffer.byteLength === 0));
     },
   };
-  vm.runInNewContext(script, { self, WebAssembly });
+  vm.runInNewContext(script, { self, WebAssembly, TextDecoder });
   await self.onmessage({
-    data: { op: "init", wasm, exportName: "compute", framebuffers },
+    data: {
+      op: "init",
+      wasm: module,
+      exportName: "compute",
+      framebuffers,
+      views,
+    },
   });
   return { self, messages };
 }
@@ -64,4 +73,68 @@ test("reject missing offset export", async () => {
   ]);
   await self.onmessage({ data: { op: "compute", values: [] } });
   assert.match(messages.at(-1).error, /offset export not found/);
+});
+
+test("return dynamic view JSON from exported offset and byte length, including UTF-8", async () => {
+  const { self, messages } = await worker(
+    [],
+    [{ id: "scene", offset: "view_offset", length: "view_length" }],
+    novel,
+  );
+  assert.equal(messages[0].ready, true);
+  for (const [action, title] of [
+    [0, "The crossroads"],
+    [1, "Forest"],
+    [0, "Forest"],
+    [3, "The crossroads"],
+    [2, "River"],
+  ]) {
+    await self.onmessage({ data: { op: "compute", values: [action] } });
+    const m = messages.at(-1);
+    assert.deepEqual(m.result, []);
+    assert.equal(m.views[0].id, "scene");
+    assert.equal(m.views[0].content.children[0].text, title);
+  }
+  assert.equal(
+    messages.at(-1).views[0].content.children[1].text,
+    "水面に月が映る。",
+  );
+});
+
+test("reject invalid view ranges, descriptors and missing exports", async () => {
+  for (const view of [
+    { id: "scene", offset: 65535, length: 2 },
+    { id: "scene", offset: 0, length: 65537 },
+  ]) {
+    const { self, messages } = await worker([], [view], novel);
+    await self.onmessage({ data: { op: "compute", values: [0] } });
+    assert.match(messages.at(-1).error, /outside exported memory/);
+  }
+  for (const length of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    const { messages } = await worker(
+      [],
+      [{ id: "scene", offset: 0, length }],
+      novel,
+    );
+    assert.match(messages.at(-1).error, /Invalid view descriptor/);
+  }
+  const { self, messages } = await worker(
+    [],
+    [{ id: "scene", offset: "view_offset", length: "unknown" }],
+    novel,
+  );
+  await self.onmessage({ data: { op: "compute", values: [0] } });
+  assert.match(messages.at(-1).error, /View length export not found/);
+});
+
+test("reject invalid JSON and malformed UTF-8 in memory", async () => {
+  for (const length of [1, 4]) {
+    const { self, messages } = await worker(
+      [],
+      [{ id: "bad", offset: 4, length }],
+    );
+    await self.onmessage({ data: { op: "compute", values: [] } });
+    assert.equal(typeof messages.at(-1).error, "string");
+    assert.equal(messages.at(-1).views, undefined);
+  }
 });

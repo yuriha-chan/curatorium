@@ -3,6 +3,7 @@ from playwright.sync_api import sync_playwright, expect
 import base64, json, os, shlex, re
 
 static = Path(__file__).resolve().parent.parent / "priv" / "static"
+fixture = Path(__file__).resolve().parent / "test-fixtures"
 svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" onload="window.invalid=true"><script>window.invalid=true</script><rect width="64" height="64" fill="red"/></svg>'
 wasm = bytes.fromhex("0061736d0100000001060160017c017c03020100070b0107636f6d7075746500000a0901070020002000a20b")
 widget = {"widgets":[{"type":"text","text":"Square"},{"type":"number","id":"x","value":2},{"type":"output","label":"Result"}],"wasm":"/shared/workspace/square.wasm"}
@@ -15,17 +16,24 @@ widget2 = {"version":2,"state":[{"id":"total","value":0},{"id":"x","value":3},{"
     {"type":"graph","xMin":0,"xMax":10,"yMin":0,"yMax":10,"series":[{"points":[{"x":0,"y":0},{"x":{"ref":"x"},"y":5}]}]},
     {"type":"canvas","shapes":[{"type":"polygon","draggable":True,"points":[{"x":{"ref":"x"},"y":1},{"x":9,"y":1},{"x":9,"y":9},{"x":1,"y":9}]}]},
     {"type":"color","id":"rgb","label":"Color"},
-    {"type":"diff","before":"old\n","after":"new\n"}
+    json.loads((fixture/"view-diff.json").read_text())["layout"]
 ]}}
 # compute signature accepts all three state values, then action.
 adder = bytes.fromhex("0061736d0100000001090160047c7c7c7c017c03020100070b0107636f6d7075746500000a0901070020002003a00b")
 shared.update({"workspace/adder.wasm":adder,"workspace/widget2.json":json.dumps(widget2).encode()})
 # A custom RGB picker that renders two independent pixel surfaces in WASM.
-fixture = Path(__file__).resolve().parent / "test-fixtures"
 picker = json.loads((fixture/"color-picker.json").read_text())
 picker["layout"]["children"].append({"type":"output","ref":"pressed","label":"Pressed"})
 shared.update({"workspace/color-picker.wasm":(fixture/"color-picker.wasm").read_bytes(),
                "workspace/color-picker.json":json.dumps(picker).encode()})
+novel = json.loads((fixture/"novel.json").read_text())
+# Separate widget intentionally requests a malformed output after a click.
+bad_novel = {**novel, "layout":{"type":"column","children":[
+    novel["layout"], {"type":"button","label":"Invalid view","action":99}
+]}}
+shared.update({"workspace/novel.wasm":(fixture/"novel.wasm").read_bytes(),
+               "workspace/novel.json":json.dumps(novel).encode(),
+               "workspace/bad-novel.json":json.dumps(bad_novel).encode()})
 messages = [{"role":"assistant","id":1,"content": """![SVG](/shared/workspace/picture.svg)
 
 $\\frac{1}{2}$
@@ -45,6 +53,14 @@ A --> B
 
 ```widget
 {"path":"/shared/workspace/color-picker.json"}
+```
+
+```widget
+{"path":"/shared/workspace/novel.json"}
+```
+
+```widget
+{"path":"/shared/workspace/bad-novel.json"}
 ```
 """}]
 settings = {1:{"selection":{"provider":"chatgpt","model":"a"},"effort":"high"},2:{"selection":None,"effort":None}}
@@ -98,8 +114,11 @@ with sync_playwright() as p:
     expect(v2.locator('.widget-output output')).to_have_text('2')
     v2.get_by_role('button',name='Add 1').click()
     expect(v2.locator('.widget-output output')).to_have_text('3')
-    expect(v2.locator('.diff .added')).to_have_text('new\n')
-    expect(v2.locator('.diff .removed')).to_have_text('old\n')
+    view = v2.locator('.widget-view')
+    expect(view.get_by_text('− old', exact=True)).to_have_css('background-color','rgb(255, 237, 240)')
+    expect(view.locator('.widget-view-inline')).to_have_css('background-color','rgb(230, 246, 237)')
+    expect(view.get_by_text('new', exact=True)).to_have_css('font-weight','700')
+    assert v2.locator('.diff').count()==0
     expect(v2.locator('input[type=color]')).to_have_value('#ff0000')
     expect(v2.locator('polygon')).to_be_visible()
     # parameterized graph shares numeric state with draggable polygon
@@ -141,6 +160,29 @@ with sync_playwright() as p:
     assert pixel(plane,120,140)==[135,115,55,255]
     assert pixel(plane,10,20)==[10,20,200,255]
 
+    v4=page.locator('.dynamic-widget').nth(3)
+    expect(v4.get_by_text('The crossroads')).to_be_visible()
+    expect(v4.get_by_text('lantern')).to_have_css('color','rgb(180, 83, 9)')
+    v4.get_by_role('button',name='Forest').click()
+    expect(v4.get_by_text('木々の間に小屋が見える。')).to_have_css('background-color','rgb(220, 252, 231)')
+    expect(v4.get_by_role('button',name='Return')).to_be_enabled()
+    v4.get_by_role('button',name='Return').click()
+    expect(v4.get_by_text('The crossroads')).to_be_visible()
+    v4.get_by_role('button',name='River').click()
+    expect(v4.get_by_text('水面に月が映る。')).to_have_css('background-color','rgb(219, 234, 254)')
+    expect(v4.get_by_role('button',name='Cross')).to_be_disabled()
+    expect(v4.get_by_text('<img src="/api/never" onerror="window.invalid=true">',exact=True)).to_be_visible()
+    assert v4.locator('img').count()==0
+    v4.get_by_role('button',name='Return').click()
+    expect(v4.get_by_text('The crossroads')).to_be_visible()
+
+    v5=page.locator('.dynamic-widget').nth(4)
+    v5.get_by_role('button',name='Invalid view').click()
+    expect(v5).to_contain_text('viewの色はRGB/RGBAの16進表記で指定する。')
+    expect(v5.get_by_role('button',name='再起動')).to_be_visible()
+    v5.get_by_role('button',name='再起動').click()
+    expect(v5.get_by_text('The crossroads')).to_be_visible()
+
     assert not page.evaluate("window.invalid === true")
     page.locator('button[aria-label="メニュー"]').click()
     page.locator("[data-conversation='2']").click()
@@ -180,4 +222,4 @@ with sync_playwright() as p:
     assert writes[-1]["path"].startswith("attachment/")
     assert not errors, errors
     browser.close()
-    print("Conversation selection, preferences, token usage, Mermaid, sanitized SVG, WASM, vertex dragging, custom WASM color picker, live definition reload and upload error verified")
+    print("Conversation selection, preferences, token usage, Mermaid, sanitized SVG, WASM, vertex dragging, custom WASM color picker, structured colored text, WASM branching novel, invalid view rejection, live definition reload and upload error verified")

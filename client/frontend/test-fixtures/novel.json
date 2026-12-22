@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "wasm": "/shared/workspace/novel.wasm",
+  "layout": {
+    "type": "view",
+    "id": "scene",
+    "offset": "view_offset",
+    "length": "view_length"
+  }
+}

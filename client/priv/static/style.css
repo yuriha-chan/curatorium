@@ -1148,3 +1148,15 @@ input[type="range"] {
   touch-action: none;
   cursor: crosshair;
 }
+
+/* Structured text output shares the application's layout tokens. Text is
+   selectable and retains whitespace without interpreting HTML. */
+.widget-view {
+  min-width: 0;
+}
+.widget-view-text,
+.widget-view-inline {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

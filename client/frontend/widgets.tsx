@@ -1,7 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { readShared, explain, type Reply } from "./api";
 import { Action, Check, Notice, TextInput, useUI } from "./ui";
-import { diffLines } from "diff";
 import {
   Framebuffer,
   type FramebufferDescriptor,
@@ -9,6 +8,7 @@ import {
   type FramebufferPointer,
   type UpdateWidgetState,
 } from "./framebuffer";
+import { WidgetView, parseView, type ViewDescriptor } from "./widget-view";
 type Value = number | { ref: string };
 type State = Record<string, number>;
 type NodeDef = {
@@ -37,8 +37,8 @@ type NodeDef = {
   xMax?: number;
   yMin?: number;
   yMax?: number;
-  before?: string;
-  after?: string;
+  content?: unknown;
+  length?: number | string;
   width?: number;
   height?: number;
   offset?: number | string;
@@ -75,6 +75,8 @@ function validate(d: Definition, params: Reply) {
   const ids = new Set<string>();
   const stateKeys: string[] = [];
   const framebuffers: FramebufferDescriptor[] = [];
+  const views: ViewDescriptor[] = [];
+  const staticViews = new Map<NodeDef, ReturnType<typeof parseView>>();
   for (const x of defaults) {
     if (typeof x.id !== "string" || !x.id || ids.has(x.id) || !finite(x.value))
       throw new Error("stateの定義が不正である。");
@@ -103,7 +105,7 @@ function validate(d: Definition, params: Reply) {
         "button",
         "graph",
         "canvas",
-        "diff",
+        "view",
         "framebuffer",
       ].includes(type)
     )
@@ -135,6 +137,32 @@ function validate(d: Definition, params: Reply) {
     if (type === "output") return { ...n, index: n.index ?? outputs++ };
     if (type === "button" && !finite(n.action))
       throw new Error("buttonのactionが必要である。");
+    if (type === "view") {
+      if (d.version !== 2) throw new Error("viewにはversion 2が必要である。");
+      if (n.content !== undefined) {
+        if (n.offset !== undefined || n.length !== undefined)
+          throw new Error("viewのcontentとメモリ参照は併用できない。");
+        staticViews.set(n, parseView(n.content));
+        return n;
+      }
+      const { id, length } = n;
+      const offset = n.offset ?? 0;
+      const location = (v: unknown) =>
+        (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) ||
+        (typeof v === "string" && v.length > 0);
+      if (
+        !d.wasm ||
+        typeof id !== "string" ||
+        !id ||
+        views.some((v) => v.id === id) ||
+        !location(offset) ||
+        length === undefined ||
+        !location(length)
+      )
+        throw new Error("viewのメモリ参照が不正である。");
+      views.push({ id, offset, length });
+      return n;
+    }
     if (type === "framebuffer") {
       const { id, width, height, pointer } = n;
       const offset = n.offset ?? 0;
@@ -222,6 +250,8 @@ function validate(d: Definition, params: Reply) {
     tree,
     state,
     framebuffers,
+    views,
+    staticViews,
     keys: d.version === 2 ? stateKeys : inputIds,
   };
 }
@@ -341,6 +371,9 @@ function WidgetEngine({
   const [state, setState] = useState<State>(validated.state),
     [outputs, setOutputs] = useState<number[]>([]),
     [frames, setFrames] = useState<Map<string, FramebufferImage>>(new Map()),
+    [viewContents, setViewContents] = useState<
+      Map<string, ReturnType<typeof parseView>>
+    >(new Map()),
     [error, setError] = useState(""),
     [working, setWorking] = useState(false),
     [generation, setGeneration] = useState(0),
@@ -416,6 +449,7 @@ function WidgetEngine({
     setStopped(false);
     setWorking(true);
     setFrames(new Map());
+    setViewContents(new Map());
     // Queue the initial frame before accepting any user inputs.
     compute(latest.current, 0, false);
     w.onmessage = (e) => {
@@ -430,6 +464,27 @@ function WidgetEngine({
       if (e.data.ready) {
         ready.current = true;
         pump();
+        return;
+      }
+      // Dynamic views are data only. Validate before constructing React nodes.
+      try {
+        const views = new Map<string, ReturnType<typeof parseView>>();
+        for (const v of e.data.views ?? []) {
+          if (
+            !validated.views.some((descriptor) => descriptor.id === v.id) ||
+            views.has(v.id)
+          )
+            throw new Error("viewのIDが不正である。");
+          views.set(v.id, parseView(v.content));
+        }
+        if (views.size !== validated.views.length)
+          throw new Error("viewの出力が不足している。");
+        setViewContents(views);
+      } catch (err) {
+        setError(explain(err));
+        w.terminate();
+        worker.current = null;
+        setWorking(false);
         return;
       }
       const result = Array.isArray(e.data.result)
@@ -482,6 +537,7 @@ function WidgetEngine({
       wasm,
       exportName: typeof def.export === "string" ? def.export : "compute",
       framebuffers: validated.framebuffers,
+      views: validated.views,
     });
     return () => {
       w.terminate();
@@ -598,19 +654,19 @@ function WidgetEngine({
             change={update}
           />
         );
-      case "diff":
-        return (
-          <pre key={key} className="diff">
-            {diffLines(text(n.before), text(n.after)).map((p, i) => (
-              <span
-                key={i}
-                className={p.added ? "added" : p.removed ? "removed" : ""}
-              >
-                {p.value}
-              </span>
-            ))}
-          </pre>
+      case "view": {
+        const content = validated.staticViews.get(n) ?? viewContents.get(id);
+        return content ? (
+          <WidgetView
+            key={key}
+            content={content}
+            disabled={!wasm || working || stopped || !!error}
+            run={(action) => compute(latest.current, action, false)}
+          />
+        ) : (
+          <small key={key}>表示を待機中</small>
         );
+      }
       default:
         return null;
     }

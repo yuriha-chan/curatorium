@@ -19,6 +19,9 @@ class DialogueToolsTest(unittest.TestCase):
         self.assertIn("no imports", spec["ok"])
         self.assertIn("RGBA8", spec["ok"])
         self.assertIn("Custom RGB picker", spec["ok"])
+        self.assertIn("Structured text/view ABI", spec["ok"])
+        self.assertIn("Interactive novel", spec["ok"])
+        self.assertNotIn('"type":"diff"', spec["ok"])
         self.assertEqual(json.loads(tool_result_text(spec)), spec)
 
     def test_native_tool_schemas(self):

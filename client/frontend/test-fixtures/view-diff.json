@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "layout": {
+    "type": "view",
+    "content": {
+      "type": "column",
+      "children": [
+        {
+          "type": "text",
+          "text": "  unchanged"
+        },
+        {
+          "type": "text",
+          "text": "− old",
+          "style": {
+            "background": "#ffedf0",
+            "color": "#a12233"
+          }
+        },
+        {
+          "type": "inline",
+          "style": {
+            "background": "#e6f6ed",
+            "color": "#09664f"
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "+ "
+            },
+            {
+              "type": "text",
+              "text": "new",
+              "style": {
+                "weight": "bold"
+              }
+            },
+            {
+              "type": "text",
+              "text": " text"
+            }
+          ]
+        }
+      ],
+      "style": {
+        "font": "mono",
+        "gap": "none"
+      }
+    }
+  }
+}

@@ -13,16 +13,18 @@ from shell import DEFAULT_TIMEOUT_SECONDS, execute, handle
 
 class DialogueToolsTest(unittest.TestCase):
     def test_widget_spec_is_discoverable(self):
-        spec = call_tool("widget_spec", {}, {}, None)
-        self.assertIn("WASM ABI", spec["ok"])
-        self.assertIn("draggable", spec["ok"])
-        self.assertIn("no imports", spec["ok"])
-        self.assertIn("RGBA8", spec["ok"])
-        self.assertIn("Custom RGB picker", spec["ok"])
-        self.assertIn("Structured text/view ABI", spec["ok"])
-        self.assertIn("Interactive novel", spec["ok"])
-        self.assertNotIn('"type":"diff"', spec["ok"])
-        self.assertEqual(json.loads(tool_result_text(spec)), spec)
+        offset = 0
+        parts = []
+        while offset is not None:
+            spec = call_tool("widget_spec", {"offset":offset}, {}, None)
+            self.assertEqual(json.loads(tool_result_text(spec)), spec)
+            parts.append(spec["ok"])
+            offset = spec["next_offset"]
+        text = "".join(parts)
+        self.assertEqual(text,(Path(__file__).resolve().parents[1]/"initial/widget_spec.md").read_text())
+        self.assertIn("WASM ABI", text)
+        self.assertIn("Custom RGB picker", text)
+        self.assertIn("Interactive novel", text)
 
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
@@ -59,19 +61,19 @@ class DialogueToolsTest(unittest.TestCase):
 
     def test_shell_default_and_per_call_timeout(self):
         request = {"op": "run", "command": "pwd"}
-        with patch("shell.execute", return_value={"exit_code": 0}) as run:
+        with patch("shell.execute", return_value={"exit_code": 0,"stopped":None}) as run, patch("shell.rpc",return_value={"ok":1}):
             self.assertEqual(DEFAULT_TIMEOUT_SECONDS, 60)
-            handle("dialogue", request)
+            handle("agent-manager", request)
             run.assert_called_once_with("pwd", "/data", None, timeout_seconds=60)
             run.reset_mock()
-            handle("dialogue", {**request, "timeout_seconds": 150})
+            handle("agent-manager", {**request, "timeout_seconds": 150})
             run.assert_called_once_with("pwd", "/data", None, timeout_seconds=150)
-            self.assertEqual(handle("dialogue", {**request, "timeout_seconds": 0}), {"error": "invalid_timeout"})
+            self.assertEqual(handle("agent-manager", {**request, "timeout_seconds": 0}), {"error": "invalid_timeout"})
         with patch("dialogue_tools.service", return_value={"ok": True}) as service:
             self.assertEqual(call_tool("shell", {"command": "pwd", "timeout_seconds": 150}, {}, 4), {"ok": True})
-            service.assert_called_once_with({"type":"shell","instance":"workspace"}, {**request, "timeout_seconds": 150}, parent=4)
+            service.assert_called_once_with("agent-manager", {"op":"shell","request":{**request,"timeout_seconds":150}}, parent=4)
 
-    def test_shell_title_is_used_in_activity_not_service_request(self):
+    def test_shell_title_is_used_in_agent_and_shell_activity(self):
         title = "データを集計する"
         timed_title = "集計結果を検証する"
         calls = [
@@ -88,9 +90,9 @@ class DialogueToolsTest(unittest.TestCase):
              patch("dialogue_tools.rpc", side_effect=[{"ok": 2}, {"ok": 3}, {"ok": 4}, {"ok": 5}]) as rpc:
             answer = dialogue_turn(lambda: [], {}, {}, 1, "conversation")
         self.assertEqual(answer["ok"]["text"], "done")
-        self.assertEqual(service.call_args_list[1].args, ({"type":"shell","instance":"workspace"}, {"op": "run", "command": "printf hello"}))
+        self.assertEqual(service.call_args_list[1].args, ("agent-manager", {"op":"shell","request":{"op":"run","command":"printf hello","title":title}}))
         self.assertEqual(service.call_args_list[1].kwargs, {"parent": 2})
-        self.assertEqual(service.call_args_list[2].args, ({"type":"shell","instance":"workspace"}, {"op": "run", "command": "sleep 1", "timeout_seconds": 0.2}))
+        self.assertEqual(service.call_args_list[2].args, ("agent-manager", {"op":"shell","request":{"op":"run","command":"sleep 1","timeout_seconds":0.2,"title":timed_title}}))
         self.assertEqual(service.call_args_list[2].kwargs, {"parent": 4})
         self.assertEqual([x.kwargs for x in rpc.call_args_list], [
             {"title": title, "state": "start", "parent": 1},
@@ -104,7 +106,7 @@ class DialogueToolsTest(unittest.TestCase):
             self.assertEqual(call_tool("shell", {"command": "pwd", "title": ""}, {}, 1), {"error": "invalid_tool_arguments"})
             service.assert_not_called()
             self.assertEqual(call_tool("shell", {"command": "pwd"}, {}, 1), {"ok": True})
-            service.assert_called_once_with({"type":"shell","instance":"workspace"}, {"op": "run", "command": "pwd"}, parent=1)
+            service.assert_called_once_with("agent-manager", {"op":"shell","request":{"op":"run","command":"pwd"}}, parent=1)
 
     def test_generic_service_cannot_reach_dedicated_auth(self):
         context = {"containers": {"auth": {"protocol": "test", "running": True}},

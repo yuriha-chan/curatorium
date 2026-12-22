@@ -152,9 +152,16 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"op" => op} = payload)
-      when op in ["models", "conversations", "conversation_create", "conversation_settings", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put"] do
+      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_settings", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
     keys = case op do
       "cancel" -> ["request_id", "conversation"]
+      "project_create" -> ["name", "title"]
+      "conversation_create" -> ["project", "title"]
+      "fork" -> ["conversation", "message", "title"]
+      "steer" -> ["conversation", "text"]
+      "answer" -> ["conversation", "text", "question_id"]
+      "retry_create" -> ["conversation"]
+      "conversation_delete" -> ["conversation"]
       "history" -> ["conversation"]
       "clear_history" -> ["conversation"]
       "conversation_settings" -> ["conversation", "selection", "effort"]
@@ -167,7 +174,8 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"stream" => true} = payload) do
-    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream", "conversation"]) |> Map.put("op", "chat"))
+    op = if payload["op"] == "watch", do: "watch", else: "chat"
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream", "conversation"]) |> Map.put("op", op))
     conn = conn |> put_resp_content_type("application/x-ndjson") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
     case IPC.stream(:dialogue, request, conn, fn current, frame ->
       chunk(current, Jason.encode!(frame) <> "\n")

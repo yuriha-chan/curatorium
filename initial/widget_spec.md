@@ -2,7 +2,7 @@
 
 In a response, emit a fenced `widget` block containing JSON:
 ```widget
-{"path":"/shared/workspace/example.json","data":{"slope":2}}
+{"path":"/shared/conversation/1/workspace/example.json","data":{"slope":2}}
 ```
 Definition and optional WASM paths must be absolute /shared paths without
 directory or symlink traversal. Widgets reload after execution events and
@@ -14,7 +14,7 @@ A v2 definition contains:
 {
   "version":2,
   "state":[{"id":"slope","value":1},{"id":"y5","value":5}],
-  "wasm":"/shared/workspace/line.wasm",
+  "wasm":"/shared/conversation/1/workspace/line.wasm",
   "export":"compute",
   "writeback":["y5"],
   "layout":{"type":"column","children":[
@@ -199,7 +199,7 @@ view_offset and view_length. Use the following view definition (the data is
 read as UTF-8 JSON, so escape arbitrary text correctly):
 ```json
 {"version":2,"state":[{"id":"value","value":3.14159}],
- "wasm":"/shared/workspace/widget.wasm",
+ "wasm":"/shared/conversation/1/workspace/widget.wasm",
  "layout":{"type":"view","id":"result","offset":"view_offset","length":"view_length"}}
 ```
 Cargo can use the same target with local dependencies. Use /data for Cargo
@@ -259,7 +259,7 @@ Path("novel.wat").write_text(f"""
 ```
 Compile the WAT and place novel.wasm and the definition in /shared/workspace:
 ```json
-{"version":2,"wasm":"/shared/workspace/novel.wasm",
+{"version":2,"wasm":"/shared/conversation/1/workspace/novel.wasm",
  "layout":{"type":"view","id":"scene","offset":"offset","length":"length"}}
 ```
 The view can coexist with framebuffers, plots, inputs and numeric outputs in
@@ -290,7 +290,7 @@ separate selected-color swatch. The pointer directly moves the crosshair.
 {
   "version":2,
   "state":[{"id":"x","value":0},{"id":"y","value":0},{"id":"pressed","value":0},{"id":"blue","value":128}],
-  "wasm":"/shared/workspace/color-picker.wasm",
+  "wasm":"/shared/conversation/1/workspace/color-picker.wasm",
   "layout":{"type":"column","children":[
     {"type":"framebuffer","id":"plane","label":"Color plane","width":256,"height":256,
      "offset":0,"pointer":{"x":"x","y":"y","pressed":"pressed"}},

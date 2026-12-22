@@ -1,0 +1,89 @@
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import sys
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"initial"))
+import agent
+import agent_manager as manager
+import agent_tools
+import conversation
+import workspace
+import dialogue
+from sdk import Cancellation
+
+
+class AgentManagerTest(unittest.TestCase):
+    def test_project_allocations_and_message_authority(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(manager,"provision"), patch.object(manager,"kick"):
+            user = {"type":"dialogue","instance":"default","id":"generation"}
+            self.assertEqual(manager.handle(user,{"op":"project_create","name":"project-a","title":"Project A"}),{"ok":"project-a"})
+            parent = manager.create(title="Research",project="project-a")["ok"]
+            owner = manager.get_agent(parent)
+            child = manager.create(title="Review",parent=owner,project="project-a",share=True)["ok"]
+            sub = manager.get_agent(child)
+            self.assertEqual(owner["mounts"]["context/common"],"rw")
+            self.assertEqual(sub["mounts"]["context/common"],"ro")
+            self.assertEqual(sub["mounts"]["project/project-a"],"rw")
+            self.assertNotIn(f"conversation/{parent}",sub["mounts"])
+            self.assertEqual(sub["mounts"][f"attachment/{parent}"],"ro")
+            outside = manager.create(title="Other")["ok"]
+            child_identity={"type":"agent","instance":f"a-{child}","id":"generation"}
+            self.assertEqual(manager.handle(child_identity,{"op":"send_message","to":outside,"text":"secret"}),{"error":"agent_access_denied"})
+            self.assertEqual(manager.handle(child_identity,{"op":"send_message","to":parent,"text":"result"}),{"ok":True})
+            with manager.database() as db:
+                queued = db.execute("SELECT target,message FROM mailbox").fetchone()
+                self.assertEqual(queued["target"],parent)
+                self.assertEqual(json.loads(queued["message"])["sender"],child)
+            with self.assertRaises(ValueError):
+                manager.read_source(sub,f"conversation/{parent}/context/summary.md")
+            self.assertEqual(manager.handle(child_identity,{"op":"workspace_get","path":"anything"}),{"error":"unknown_operation"})
+            self.assertEqual(manager.handle(child_identity,{"op":"shell","instance":"s-999","request":{"op":"run","command":"pwd"}}),{"error":"shell_denied"})
+
+    def test_dialogue_does_not_forward_auth_or_cancel_on_disconnect(self):
+        req={"op":"chat","conversation":1,"text":"hi","session":"credential","sudo":"token"}
+        with patch.object(dialogue,"authenticate",return_value={"authenticated":True}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:
+            self.assertEqual(dialogue.handle(req),{"ok":"job"})
+            service.assert_called_once_with("agent-manager",{"op":"submit","conversation":1,"text":"hi"})
+
+    def test_wait_resumes_on_authenticated_durable_delivery(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(agent,"IDENTITY",Path(path,"identity.json")), patch.object(agent,"RUN",Path(path,"run.json")), patch.object(agent,"SCOPE",None), patch.object(agent,"STATE",{"state":"idle","inbox":0,"seen":0,"active":None,"partial":"","activity":""}), patch.object(agent,"TOKEN",None):
+            manager_source={"type":"agent-manager","instance":"default","id":"g"}
+            scope={"id":1,"default_context":"!messages[1-]\n"}
+            workspace.write_file(conversation.context_path(1),scope["default_context"].encode())
+            self.assertEqual(agent.handle(manager_source,{"op":"initialize","scope":scope}),{"ok":True})
+            def service(target,request,**kwargs):
+                if target=="llm":
+                    return {"ok":{"provider":"test","model":"m","context":"route"}}
+                return {"ok":True}
+            runs=[]
+            def turn(read_inputs,*args,**kwargs):
+                runs.append(read_inputs())
+                if len(runs)==1:
+                    return {"waiting":{"kind":"message","agents":[]}}
+                kwargs["on_event"]({"role":"assistant","content":"done"})
+                return {"ok":{"text":"done"}}
+            with patch.object(agent,"service",side_effect=service), patch.object(agent,"rpc",return_value={"ok":{}}), patch.object(agent,"dialogue_turn",side_effect=turn):
+                self.assertEqual(agent.handle(manager_source,{"op":"submit","text":"start","request_id":"turn"}),{"ok":"turn"})
+                with agent.LOCK:
+                    self.assertTrue(agent.LOCK.wait_for(lambda:agent.STATE["state"]=="waiting",timeout=3))
+                frame={"op":"deliver","delivery_id":1,"sender":2,"kind":"message","text":"continue"}
+                self.assertEqual(agent.handle(manager_source,frame),{"ok":True})
+                with agent.LOCK:
+                    self.assertTrue(agent.LOCK.wait_for(lambda:agent.STATE["state"]=="idle",timeout=3))
+                self.assertEqual(agent.handle(manager_source,frame),{"ok":True})
+                self.assertEqual(len([e for e in conversation.history(1) if e.get("delivery_id")==1]),1)
+                self.assertIn("continue",json.dumps(runs[-1]))
+
+    def test_nudge_and_tool_dispatch_scope(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            cid=conversation.create(initial="!messages[1-]\n!runningSubagents\n")
+            route={"provider":"test","model":"m"}
+            normal=conversation.inputs(cid,route,"prompt",{},lambda:"")
+            with_sub=conversation.inputs(cid,route,"prompt",{},lambda:"Subagents: 2:running")
+            self.assertEqual(with_sub[:-1],normal)
+            self.assertEqual(with_sub[-1]["content"],"Subagents: 2:running")
+            self.assertEqual(agent_tools.dispatch("agents",{"op":"report"},None,None),{"error":"invalid_tool_arguments"})

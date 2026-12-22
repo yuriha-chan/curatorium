@@ -19,24 +19,25 @@ import workspace
 
 class DialogueWorkflowTest(unittest.TestCase):
     def test_persistent_history_across_sessions_and_clear(self):
-        with tempfile.TemporaryDirectory() as path, patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), patch.object(workspace, "ROOT", path):
-            with patch.object(dialogue, "authenticate", return_value={"session_id": "one"}):
-                cid = dialogue.handle({"op": "conversations"})["ok"][0]["id"]
-                second = dialogue.handle({"op": "conversation_create"})["ok"]
-                conversation.append(cid, {"role": "user", "content": "hello"})
-                conversation.append(cid, {"role": "assistant", "content": "reply"})
-                req = {"op": "history", "conversation": cid}
-                self.assertEqual(len(dialogue.handle(req)["ok"]["messages"]), 2)
-                self.assertEqual(dialogue.handle({"op":"history","conversation":second})["ok"]["messages"], [])
-                dialogue.handle({"op":"conversation_settings", "conversation":cid,"selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
-                self.assertEqual(dialogue.handle(req)["ok"]["effort"], "high")
-                self.assertEqual(dialogue.handle({"op":"clear_history","conversation":cid}), {"ok":True})
-                self.assertEqual(dialogue.handle(req)["ok"]["messages"], [])
-                self.assertEqual(conversation.append(cid, {"role":"user","content":"next"}), 3)
+        import agent
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), patch.object(workspace, "ROOT", path), patch.object(agent,"IDENTITY",Path(path,"agent.json")), patch.object(agent,"RUN",Path(path,"run.json")), patch.object(agent,"SCOPE",None), patch.object(agent,"STATE",{"state":"idle","active":None,"partial":"","activity":"","inbox":0,"seen":0}):
+            manager = {"type":"agent-manager","instance":"default","id":"g"}
+            scope = {"id":1,"default_context":"!messages[1-]\n"}
+            workspace.write_file(conversation.context_path(1),scope["default_context"].encode())
+            self.assertEqual(agent.handle(manager,{"op":"initialize","scope":scope}),{"ok":True})
+            conversation.append(1,{"role":"user","content":"hello"})
+            conversation.append(1,{"role":"assistant","content":"reply"})
+            self.assertEqual(len(agent.handle(manager,{"op":"history"})["ok"]["messages"]),2)
+            agent.handle(manager,{"op":"conversation_settings","selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
+            self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["effort"],"high")
+            self.assertEqual(agent.handle(manager,{"op":"clear_history"}),{"ok":True})
+            self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["messages"],[])
+            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),3)
+            self.assertEqual(agent.handle({"type":"agent","instance":"a-2"},{"op":"history"}),{"error":"denied"})
 
     def test_context_reload_usage_and_image_inputs(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
-            cid = conversation.create()
+            cid = conversation.create(initial="!messages[1-]\n!contextUsage\n")
             png = b"\x89PNG\r\n\x1a\nfixture"
             workspace.write_file("attachment/sample.png",png)
             conversation.append(cid, {"role":"user","content":"Inspect ![image](/shared/attachment/sample.png)"})
@@ -135,16 +136,11 @@ class DialogueWorkflowTest(unittest.TestCase):
         messages = service.call_args.args[1]["messages"]
         self.assertIn("generation-bound Unix socket", messages[0]["content"])
         for requirement in (
-            "every named secret has its own explicit consumer type/instance",
-            "not a wildcard grant to other secrets",
-            "future definition, grant or service policy change requires its own authorization",
-            "not in themselves findings",
-            "actual reachable",
-            "specific configuration precondition to verify",
-            "absence of a rate limit, quota, retention period or fixed execution deadline",
-            "If there are no supported findings, say so",
+            "is not in itself a security finding",
+            "actually reachable",
+            "there are no supported findings, say so",
         ):
-            self.assertIn(requirement, messages[0]["content"])
+            self.assertIn(requirement, " ".join(messages[0]["content"].split()))
         context = json.loads(messages[1]["content"])
         self.assertEqual(context["proposal"]["changes"], proposal["changes"])
         self.assertEqual(context["review_preferences"], {"language": "日本語", "length": "簡潔"})

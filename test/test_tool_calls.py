@@ -119,7 +119,7 @@ class NativeToolsTest(unittest.TestCase):
         route = llm.route_reference({"provider": "opencode-go", "model": "model-a"})
         other = llm.route_reference({"provider": "chatgpt", "model": "model-b"})
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
-            cid=conversation.create()
+            cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
             conversation.append(cid, {"role":"user","content":"Inspect."})
             reasoning={"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"private-reasoning"}
             conversation.append(cid, {"call":{"id":"call_a","name":"shell","arguments":{"command":"pwd"}},"result":"ok","reasoning":[reasoning],"model":{k:route.get(k) for k in ("provider","model","context")}})
@@ -144,7 +144,7 @@ class NativeToolsTest(unittest.TestCase):
         replacement = llm.route_reference({"provider": "opencode-go", "model": "a"})
         self.assertNotEqual(route["context"], replacement["context"])
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
-            cid=conversation.create()
+            cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
             for n in range(26):
                 conversation.append(cid,{"role":"user","content":f"Request {n}"})
             self.assertEqual(len(conversation.history(cid)),26)

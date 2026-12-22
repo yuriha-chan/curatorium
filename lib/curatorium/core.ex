@@ -318,7 +318,7 @@ defmodule Curatorium.Core do
       when is_binary(title) and title != "" and state in ["start", "progress", "done", "error"] do
     parent = own_parent(s, name, request["parent"])
     if request["parent"] == nil or parent != nil do
-      {ok(Store.event(s.db, name, "activity", title, state, parent, nil)), s}
+      {ok(Store.event(s.db, name, "activity", title, state, parent, nil, Policy.instance_title(Policy.container(s.cfg, name)))), s}
     else
       {err("activity_invalid_parent"), s}
     end
@@ -377,8 +377,8 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp rpc(s, name, %{"op" => "instantiate", "type" => type, "instance" => instance} = request) when map_size(request) == 3 do
-    instance_change(s, name, %{"action" => "instantiate", "type" => type, "instance" => instance})
+  defp rpc(s, name, %{"op" => "instantiate", "type" => _, "instance" => _} = request) do
+    instance_change(s, name, request |> Map.delete("op") |> Map.put("action", "instantiate"))
   end
   defp rpc(s, name, %{"op" => "destroy_instance", "name" => target} = request) when map_size(request) == 2 do
     instance_change(s, name, %{"action" => "destroy_instance", "name" => Policy.target(target)})
@@ -533,7 +533,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "design_context"}) do
     if Policy.privileged?(s.cfg, name, "inspect:design") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d, ~w(running type instance generation allow_privileges deny_privileges)), Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint protocol instantiable)))}
+        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint protocol instantiable)), Map.take(d, ~w(running type instance generation allow_privileges deny_privileges workspace_allocation title)))}
       end)
       proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
@@ -562,7 +562,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.drop(d, ["manifest"]), Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint instantiable)))}
+        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable)), Map.drop(d, ["manifest"]))}
       end)
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
@@ -698,7 +698,7 @@ defmodule Curatorium.Core do
   defp instance_change(s, name, change) do
     with true <- Policy.privileged?(s.cfg, name, change["action"]),
          {:ok, cfg} <- Policy.apply_change(s.cfg, change) do
-      {reply, next} = apply_configuration(s, name, cfg, [change], change["action"], nil)
+      {reply, next} = apply_configuration(s, name, cfg, [change], instance_change_title(change), nil)
       reply = if change["action"] == "instantiate", do: put_in(reply, ["ok", "identity"], Policy.identity(cfg, Policy.address(change["type"], change["instance"]))), else: reply
       {reply, next}
     else
@@ -706,6 +706,10 @@ defmodule Curatorium.Core do
       _ -> {err("instance_management_denied"), s}
     end
   end
+
+  defp instance_change_title(%{"action" => "instantiate", "type" => type, "instance" => instance} = change),
+    do: "インスタンスを生成: " <> (change["title"] || Policy.address(type, instance))
+  defp instance_change_title(%{"action" => "destroy_instance", "name" => name}), do: "インスタンスを削除: " <> name
 
   defp type_status(s) do
     Map.new(s.cfg["types"], fn {type, d} ->
@@ -716,7 +720,7 @@ defmodule Curatorium.Core do
         result -> "build_failed"
         true -> "building"
       end
-      {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace endpoint instantiable protocol)),
+      {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable protocol)),
         %{"revision" => d["revision"], "build_status" => state, "build_result" => result,
           "resolved_image" => s.cfg["runtime_bindings"][d["manifest"]["runtime"]], "has_build" => d["manifest"]["build"] != nil})}
     end)
@@ -812,7 +816,7 @@ defmodule Curatorium.Core do
       if author != name, do: comment(s,id,commit,name,"統合候補を追加")
       if is_binary(message) and String.trim(message) != "", do: comment(s,id,commit,name,message)
       Store.audit(s.db,name,"proposed",%{"id"=>id,"commit"=>commit,"title"=>title})
-      Store.event(s.db,name,"change_proposed",title,"done",own_parent(s,name,parent),id)
+      Store.event(s.db,name,"change_proposed",title,"done",own_parent(s,name,parent),id,Policy.instance_title(Policy.container(s.cfg,name)))
     end)
     {ok(id),s}
   end
@@ -897,7 +901,7 @@ defmodule Curatorium.Core do
       end
       Store.audit(s.db, actor, if(proposal_id, do: "approved", else: "applied_directly"),
         %{"id" => proposal_id, "epoch" => epoch, "head"=>head,"title" => title, "changes" => Enum.map(changes, & &1["action"])})
-      Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id)
+      Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id, Policy.instance_title(Policy.container(s.cfg, actor)))
     end)
     if head != s.head, do: ConfigGit.publish(s.repo,head)
     {ok(%{"epoch" => epoch, "head"=>head,"runtime" => "reconciling"}), configuration_committed(%{s|head: head}, cfg, epoch)}

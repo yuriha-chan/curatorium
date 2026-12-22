@@ -2,6 +2,13 @@ import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { readShared, explain, type Reply } from "./api";
 import { Action, Check, Notice, TextInput, useUI } from "./ui";
 import { diffLines } from "diff";
+import {
+  Framebuffer,
+  type FramebufferDescriptor,
+  type FramebufferImage,
+  type FramebufferPointer,
+  type UpdateWidgetState,
+} from "./framebuffer";
 type Value = number | { ref: string };
 type State = Record<string, number>;
 type NodeDef = {
@@ -32,6 +39,10 @@ type NodeDef = {
   yMax?: number;
   before?: string;
   after?: string;
+  width?: number;
+  height?: number;
+  offset?: number | string;
+  pointer?: FramebufferPointer;
 };
 type Definition = {
   version?: number;
@@ -62,10 +73,13 @@ function validate(d: Definition, params: Reply) {
   const defaults = d.state ?? [];
   const layout = d.layout ?? { type: "column", children: d.widgets ?? [] };
   const ids = new Set<string>();
+  const stateKeys: string[] = [];
+  const framebuffers: FramebufferDescriptor[] = [];
   for (const x of defaults) {
     if (typeof x.id !== "string" || !x.id || ids.has(x.id) || !finite(x.value))
       throw new Error("stateの定義が不正である。");
     ids.add(x.id);
+    stateKeys.push(x.id);
     state[x.id] = finite(params[x.id]) ? params[x.id] : x.value;
   }
   let ordinal = 0,
@@ -90,6 +104,7 @@ function validate(d: Definition, params: Reply) {
         "graph",
         "canvas",
         "diff",
+        "framebuffer",
       ].includes(type)
     )
       throw new Error("未対応のウィジェット: " + type);
@@ -102,6 +117,7 @@ function validate(d: Definition, params: Reply) {
       if (!ids.has(id)) {
         if (!finite(n.value)) throw new Error("数値の初期値を指定する。");
         ids.add(id);
+        stateKeys.push(id);
         state[id] = finite(params[id]) ? params[id] : n.value;
       }
       if (!inputIds.includes(id)) inputIds.push(id);
@@ -119,6 +135,53 @@ function validate(d: Definition, params: Reply) {
     if (type === "output") return { ...n, index: n.index ?? outputs++ };
     if (type === "button" && !finite(n.action))
       throw new Error("buttonのactionが必要である。");
+    if (type === "framebuffer") {
+      const { id, width, height, pointer } = n;
+      const offset = n.offset ?? 0;
+      if (d.version !== 2 || !d.wasm)
+        throw new Error("framebufferにはversion 2とWASMが必要である。");
+      if (
+        typeof id !== "string" ||
+        !id ||
+        framebuffers.some((f) => f.id === id) ||
+        typeof width !== "number" ||
+        !Number.isSafeInteger(width) ||
+        width <= 0 ||
+        typeof height !== "number" ||
+        !Number.isSafeInteger(height) ||
+        height <= 0 ||
+        !Number.isSafeInteger(width * height * 4) ||
+        !(
+          (typeof offset === "number" &&
+            Number.isSafeInteger(offset) &&
+            offset >= 0) ||
+          (typeof offset === "string" && offset.length > 0)
+        )
+      )
+        throw new Error("framebufferの定義が不正である。");
+      if (pointer !== undefined) {
+        if (
+          !pointer ||
+          typeof pointer !== "object" ||
+          typeof pointer.x !== "string" ||
+          typeof pointer.y !== "string" ||
+          (pointer.pressed !== undefined && typeof pointer.pressed !== "string")
+        )
+          throw new Error("pointerの定義が不正である。");
+        const refs = [
+          pointer.x,
+          pointer.y,
+          ...(pointer.pressed === undefined ? [] : [pointer.pressed]),
+        ];
+        if (
+          refs.some((ref) => !ids.has(ref)) ||
+          new Set(refs).size !== refs.length
+        )
+          throw new Error("pointerには異なる宣言済み状態IDを指定する。");
+      }
+      framebuffers.push({ id, width, height, offset });
+      return n;
+    }
     if (type === "graph" || type === "canvas") {
       const validValue = (v: unknown) =>
         finite(v) ||
@@ -155,7 +218,12 @@ function validate(d: Definition, params: Reply) {
   const tree = walk(layout);
   if (d.version === 2 && d.writeback?.some((k) => !ids.has(k)))
     throw new Error("writebackに未定義のstateがある。");
-  return { tree, state, keys: d.version === 2 ? Object.keys(state) : inputIds };
+  return {
+    tree,
+    state,
+    framebuffers,
+    keys: d.version === 2 ? stateKeys : inputIds,
+  };
 }
 export default function Widget({ source }: { source: string }) {
   const { revision } = useUI();
@@ -272,6 +340,7 @@ function WidgetEngine({
 }) {
   const [state, setState] = useState<State>(validated.state),
     [outputs, setOutputs] = useState<number[]>([]),
+    [frames, setFrames] = useState<Map<string, FramebufferImage>>(new Map()),
     [error, setError] = useState(""),
     [working, setWorking] = useState(false),
     [generation, setGeneration] = useState(0),
@@ -280,8 +349,14 @@ function WidgetEngine({
     worker = useRef<Worker | null>(null),
     ready = useRef(false),
     busy = useRef(false),
-    pending = useRef<{ values: number[]; action: number }[]>([]),
-    inflight = useRef<{ values: number[]; action: number } | null>(null);
+    pending = useRef<
+      {
+        values: number[];
+        action: number;
+        coalesce: boolean;
+        changed: Set<string>;
+      }[]
+    >([]);
   const pump = () => {
     if (
       !worker.current ||
@@ -292,26 +367,43 @@ function WidgetEngine({
       return;
     const q = pending.current.shift()!;
     busy.current = true;
-    inflight.current = q;
     setWorking(true);
     worker.current.postMessage({
       op: "compute",
       values: def.version === 2 ? [...q.values, q.action] : q.values,
     });
   };
-  const compute = (s: State, action = 0) => {
+  const compute = (
+    s: State,
+    action = 0,
+    coalesce = action === 0,
+    changed: string[] = [],
+  ) => {
     if (!wasm || !worker.current) return;
-    const q = { values: validated.keys.map((k) => s[k]), action };
-    if (action === 0 && pending.current.at(-1)?.action === 0)
+    const q = {
+      values: validated.keys.map((k) => s[k]),
+      action,
+      coalesce,
+      changed: new Set(changed),
+    };
+    const prev = pending.current.at(-1);
+    // Only successive continuous inputs can be coalesced. Button presses
+    // and pointer down/up/cancel transitions are discrete invocations.
+    if (coalesce && prev?.coalesce && action === prev.action) {
+      q.changed = new Set([...prev.changed, ...q.changed]);
       pending.current[pending.current.length - 1] = q;
-    else pending.current.push(q);
+    } else pending.current.push(q);
     pump();
   };
-  const update = (patch: State, action = 0) => {
+  const update: UpdateWidgetState = (
+    patch,
+    action = 0,
+    coalesce = action === 0,
+  ) => {
     const next = { ...latest.current, ...patch };
     latest.current = next;
     setState(next);
-    compute(next, action);
+    compute(next, action, coalesce, Object.keys(patch));
   };
   useEffect(() => {
     if (!wasm) return;
@@ -323,7 +415,11 @@ function WidgetEngine({
     setError("");
     setStopped(false);
     setWorking(true);
+    setFrames(new Map());
+    // Queue the initial frame before accepting any user inputs.
+    compute(latest.current, 0, false);
     w.onmessage = (e) => {
+      if (worker.current !== w) return;
       if (e.data.error) {
         setError(String(e.data.error));
         w.terminate();
@@ -333,34 +429,49 @@ function WidgetEngine({
       }
       if (e.data.ready) {
         ready.current = true;
-        compute(latest.current);
+        pump();
         return;
       }
       const result = Array.isArray(e.data.result)
         ? e.data.result
         : [e.data.result];
       setOutputs(result);
+      setFrames(
+        new Map(
+          ((e.data.frames as FramebufferImage[]) ?? []).map((frame) => [
+            frame.id,
+            frame,
+          ]),
+        ),
+      );
       if (def.version === 2) {
-        const patch: State = {};
+        const patch: State = Object.create(null);
         def.writeback?.forEach((k, i) => {
           if (finite(result[i])) patch[k] = result[i];
         });
-        const next = { ...latest.current, ...patch };
-        latest.current = next;
-        setState(next);
-        if (pending.current.length)
-          pending.current = pending.current.map((q) => ({
+        // Advance the queued invocations with the calculation's state
+        // changes, without overwriting explicit input that happened later.
+        // This matters when a pointer moves while a frame is being drawn.
+        const carry: State = { ...patch };
+        pending.current = pending.current.map((q) => {
+          for (const k of q.changed) delete carry[k];
+          return {
             ...q,
             values: validated.keys.map((k, i) =>
-              Object.hasOwn(patch, k) ? patch[k] : q.values[i],
+              Object.hasOwn(carry, k) ? carry[k] : q.values[i],
             ),
-          }));
+          };
+        });
+        const next = { ...latest.current, ...carry };
+        latest.current = next;
+        setState(next);
       }
       busy.current = false;
       setWorking(false);
       pump();
     };
     w.onerror = () => {
+      if (worker.current !== w) return;
       setError("WASMの実行に失敗した。");
       setWorking(false);
       w.terminate();
@@ -370,6 +481,7 @@ function WidgetEngine({
       op: "init",
       wasm,
       exportName: typeof def.export === "string" ? def.export : "compute",
+      framebuffers: validated.framebuffers,
     });
     return () => {
       w.terminate();
@@ -475,6 +587,17 @@ function WidgetEngine({
       case "graph":
       case "canvas":
         return <Plot key={key} node={n} state={state} change={update} />;
+      case "framebuffer":
+        return (
+          <Framebuffer
+            key={key}
+            descriptor={validated.framebuffers.find((f) => f.id === id)!}
+            pointer={n.pointer}
+            frame={frames.get(id)}
+            label={n.label}
+            change={update}
+          />
+        );
       case "diff":
         return (
           <pre key={key} className="diff">
@@ -527,7 +650,10 @@ function Plot({
   change: (s: State) => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
-  const dragging = useRef<{ x: Value; y: Value } | null>(null);
+  const dragging = useRef<{
+    point: { x: Value; y: Value };
+    pointerId: number;
+  } | null>(null);
   const xmin = finite(n.xMin) ? n.xMin : 0,
     xmax = finite(n.xMax) && n.xMax > xmin ? n.xMax : xmin + 10,
     ymin = finite(n.yMin) ? n.yMin : 0,
@@ -537,23 +663,25 @@ function Plot({
   const points = (p: { x: Value; y: Value }[]) =>
     p.map((q) => X(q.x) + "," + Y(q.y)).join(" ");
   const move = (event: React.PointerEvent) => {
-    const p = dragging.current,
-      r = svg.current?.getBoundingClientRect();
-    if (!p || !r) return;
-    const x =
-        xmin +
-        ((((event.clientX - r.left) / r.width) * 400 - 24) / 352) *
-          (xmax - xmin),
-      y =
-        ymin +
-        ((220 - ((event.clientY - r.top) / r.height) * 244) / 196) *
-          (ymax - ymin);
-    const patch: State = {};
+    const drag = dragging.current,
+      matrix = svg.current?.getScreenCTM();
+    if (!drag || event.pointerId !== drag.pointerId || !matrix) return;
+    const p = drag.point;
+    const position = new DOMPoint(event.clientX, event.clientY).matrixTransform(
+      matrix.inverse(),
+    );
+    const x = xmin + ((position.x - 24) / 352) * (xmax - xmin);
+    const y = ymin + ((220 - position.y) / 196) * (ymax - ymin);
+    const patch: State = Object.create(null);
     if (typeof p.x === "object")
       patch[p.x.ref] = Math.max(xmin, Math.min(xmax, x));
     if (typeof p.y === "object")
       patch[p.y.ref] = Math.max(ymin, Math.min(ymax, y));
-    change(patch);
+    if (Object.keys(patch).length) change(patch);
+  };
+  const finish = (event: React.PointerEvent) => {
+    if (dragging.current?.pointerId === event.pointerId)
+      dragging.current = null;
   };
   return (
     <figure className="widget-plot">
@@ -564,8 +692,9 @@ function Plot({
         role="img"
         aria-label={n.label ?? "グラフ"}
         onPointerMove={move}
-        onPointerUp={() => (dragging.current = null)}
-        onPointerCancel={() => (dragging.current = null)}
+        onPointerUp={finish}
+        onPointerCancel={finish}
+        onLostPointerCapture={finish}
       >
         <path
           d="M24 24 V220 H376"
@@ -620,8 +749,12 @@ function Plot({
                   onPointerDown={
                     s.draggable
                       ? (e) => {
-                          dragging.current = p;
+                          if (dragging.current || e.button !== 0) return;
                           e.currentTarget.setPointerCapture(e.pointerId);
+                          dragging.current = {
+                            point: p,
+                            pointerId: e.pointerId,
+                          };
                         }
                       : undefined
                   }

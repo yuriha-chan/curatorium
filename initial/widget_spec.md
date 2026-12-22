@@ -41,7 +41,9 @@ local to a single mounted component. Numeric references have the exact shape
 - range: id, label, numeric value if not in state, min/max/step.
 - checkbox: id, label, initial number 0 or 1; writes 0 or 1.
 - color: id, label, initial packed RGB integer 0..16777215, changes write packed
-  RGB. Native graphical color selection.
+  RGB. Native graphical color selection (a convenience input, not needed for
+  a custom picker). For an independently implemented color picker, use the
+  framebuffer component and WASM as shown below.
 - button: label and numeric action. Calls WASM with action as last argument.
 - output: label and ref (state) or index (zero-based WASM result index).
 - graph: label, xMin/xMax/yMin/yMax and series array. Each series has points
@@ -50,6 +52,14 @@ local to a single mounted component. Numeric references have the exact shape
   points, points array, optional color, optional draggable:true. A draggable
   vertex must reference a state coordinate; it can update both x and y
   independently. Updates invoke WASM. Literal coordinates cannot be moved.
+- framebuffer: version 2, WASM required. id (unique among framebuffers),
+  width and height (positive integer logical pixel dimensions), offset
+  (nonnegative byte offset into exported memory; default 0; or a string
+  naming an exported zero-argument function or numeric WebAssembly global
+  returning the offset). Optional label. Optional pointer object
+  {"x":"state-id","y":"state-id","pressed":"state-id"} maps physical pointer
+  coordinates and press state to distinct declared numeric states.
+  Multiple framebuffers can display different regions of the same memory.
 - diff: before and after strings. The application computes a line diff and
   colors additions/removals, escaping all text.
 
@@ -59,12 +69,40 @@ JavaScript or Emscripten host APIs. The default exported function is compute.
 Inputs are numbers in declared state order, then any appended inputs, then
 the action number (0 on initial load and normal input updates). Use f64
 parameters and results (or i32 where integer math is intended). Return one
-finite number or a WebAssembly multi-value tuple of finite numbers. Use
+finite number or a WebAssembly multi-value tuple of finite numbers. A module
+with framebuffer outputs may also return no numeric values (void). Use
 writeback to map return slots to state IDs; other outputs can reference
 result indices. Omit writeback to avoid changing controls. Sequential calls
 are handled by a dedicated worker. State changes on normal input use action
 0; use distinct nonzero numbers for buttons. The user can stop calculation.
 A definition or module update terminates the old worker.
+
+### Framebuffer and pointer ABI
+
+The module exports its WebAssembly memory under the name `memory`. Each
+framebuffer contains width × height × 4 consecutive bytes, RGBA8, in
+row-major order: R, G, B, A, each 0–255. Origin is the top-left pixel.
+The host invokes compute on initial load and after input, then checks each
+requested range against the actual allocated memory, copies only that
+region, and transfers the independent ArrayBuffer from its Worker to
+the renderer. It is not necessary to return pixel values individually.
+There are no arbitrary size or frame-count quotas; dimensions must be
+positive safe integers and the bytes must actually fit the exported memory
+and the browser's canvas implementation. Invalid regions produce an error,
+not a read outside the WASM memory.
+
+The optional pointer binding is independent of drawing. After pointer-down,
+the host captures that pointer and updates x and y in logical pixel
+coordinates, clamped to 0..width-1 and 0..height-1. It also sets pressed to
+1 (if specified). Drag moves update coordinates. Release sets pressed to 0;
+cancel/lost capture clears pressed without changing the position. All
+invoke compute with action 0. Continuous input may be coalesced while a
+calculation is running, but down/up/cancel transitions are delivered in
+order. No raw pointer events, browser objects, canvas APIs or host
+capabilities are passed to WASM. A custom widget can draw its own
+handles, gradients, shapes, selection markers, and preview surfaces in
+the pixel buffer. The SVG canvas component remains available for
+declarative draggable vertices.
 
 For the line graph above, an example WAT is:
 ```wat
@@ -100,9 +138,68 @@ four current vertices for each point, return count and map it through
 writeback:["count"]. Use output ref:"count". The graph and polygon rendering
 are declarative, and WASM performs the geometry only.
 
-Color picker, no WASM:
+Custom RGB picker (not a native color input). The WASM draws a red/green
+plane with adjustable blue, a crosshair at the selected pixel, and a
+separate selected-color swatch. The pointer directly moves the crosshair.
+
 ```json
-{"version":2,"state":[{"id":"rgb","value":16711680}],"layout":{"type":"column","children":[{"type":"color","id":"rgb","label":"Color"},{"type":"output","ref":"rgb","label":"Packed RGB"}]}}
+{
+  "version":2,
+  "state":[{"id":"x","value":0},{"id":"y","value":0},{"id":"pressed","value":0},{"id":"blue","value":128}],
+  "wasm":"/shared/workspace/color-picker.wasm",
+  "layout":{"type":"column","children":[
+    {"type":"framebuffer","id":"plane","label":"Color plane","width":256,"height":256,
+     "offset":0,"pointer":{"x":"x","y":"y","pressed":"pressed"}},
+    {"type":"range","id":"blue","label":"Blue","min":0,"max":255,"step":1},
+    {"type":"framebuffer","id":"swatch","label":"Selected color","width":64,"height":24,"offset":"swatch"},
+    {"type":"output","index":0,"label":"Packed RGB"}
+  ]}
+}
+```
+
+The following module can be compiled to color-picker.wasm. The host
+does not implement the color model or draw the crosshair.
+
+```wat
+(module
+  (memory (export "memory") 5)
+  (global (export "swatch") i32 (i32.const 262144))
+  (func (export "compute") (param $x i32) (param $y i32)
+        (param $pressed i32) (param $blue i32) (param $action i32)
+        (result i32)
+    (local $i i32) (local $r i32) (local $g i32)
+    (local $mask i32) (local $pixel i32)
+    (local.set $x (i32.and (local.get $x) (i32.const 255)))
+    (local.set $y (i32.and (local.get $y) (i32.const 255)))
+    (local.set $blue (i32.and (local.get $blue) (i32.const 255)))
+    (local.set $mask (i32.or (i32.const -16777216)
+                           (i32.shl (local.get $blue) (i32.const 16))))
+    (loop $plane
+      (local.set $r (i32.and (local.get $i) (i32.const 255)))
+      (local.set $g (i32.shr_u (local.get $i) (i32.const 8)))
+      (local.set $pixel (i32.or (local.get $mask)
+                         (i32.or (local.get $r)
+                            (i32.shl (local.get $g) (i32.const 8)))))
+      ;; Draw a crosshair by inverting pixels within three pixels of center.
+      (if (i32.or
+            (i32.and (i32.eq (local.get $r) (local.get $x))
+              (i32.le_u (i32.add (i32.sub (local.get $g) (local.get $y)) (i32.const 3)) (i32.const 6)))
+            (i32.and (i32.eq (local.get $g) (local.get $y))
+              (i32.le_u (i32.add (i32.sub (local.get $r) (local.get $x)) (i32.const 3)) (i32.const 6))))
+        (then (local.set $pixel (i32.xor (local.get $pixel) (i32.const 16777215)))))
+      (i32.store (i32.shl (local.get $i) (i32.const 2)) (local.get $pixel))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $plane (i32.lt_u (local.get $i) (i32.const 65536))))
+    ;; Fill the second region with the selected color.
+    (local.set $pixel
+      (i32.or (local.get $mask)
+        (i32.or (local.get $x) (i32.shl (local.get $y) (i32.const 8)))))
+    (loop $swatch
+      (i32.store (i32.shl (local.get $i) (i32.const 2)) (local.get $pixel))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $swatch (i32.lt_u (local.get $i) (i32.const 67072))))
+    (i32.or (i32.shl (local.get $x) (i32.const 16))
+      (i32.or (i32.shl (local.get $y) (i32.const 8)) (local.get $blue)))))
 ```
 
 The earlier layout format (widgets array, number/range/checkbox/text/output
@@ -113,5 +210,6 @@ for existing widget definitions.
 The widget cannot read or write arbitrary paths, send dialogue messages, send
 network requests, use browser storage, execute JS or render arbitrary HTML.
 The browser resolves only the definition and the specified WASM within /shared,
-and uses a dedicated worker with no imports or network. State changes do not
-modify definition files or server state. All displayed strings are text.
+and uses a dedicated worker with no imports or network. Framebuffer transfers
+carry only validated copies of RGBA8 pixels, not WASM memory or host objects.
+State changes do not modify definition files or server state. All displayed strings are text.

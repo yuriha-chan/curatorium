@@ -20,6 +20,12 @@ widget2 = {"version":2,"state":[{"id":"total","value":0},{"id":"x","value":3},{"
 # compute signature accepts all three state values, then action.
 adder = bytes.fromhex("0061736d0100000001090160047c7c7c7c017c03020100070b0107636f6d7075746500000a0901070020002003a00b")
 shared.update({"workspace/adder.wasm":adder,"workspace/widget2.json":json.dumps(widget2).encode()})
+# A custom RGB picker that renders two independent pixel surfaces in WASM.
+fixture = Path(__file__).resolve().parent / "test-fixtures"
+picker = json.loads((fixture/"color-picker.json").read_text())
+picker["layout"]["children"].append({"type":"output","ref":"pressed","label":"Pressed"})
+shared.update({"workspace/color-picker.wasm":(fixture/"color-picker.wasm").read_bytes(),
+               "workspace/color-picker.json":json.dumps(picker).encode()})
 messages = [{"role":"assistant","id":1,"content": """![SVG](/shared/workspace/picture.svg)
 
 $\\frac{1}{2}$
@@ -35,6 +41,10 @@ A --> B
 
 ```widget
 {"path":"/shared/workspace/widget2.json"}
+```
+
+```widget
+{"path":"/shared/workspace/color-picker.json"}
 ```
 """}]
 settings = {1:{"selection":{"provider":"chatgpt","model":"a"},"effort":"high"},2:{"selection":None,"effort":None}}
@@ -105,6 +115,32 @@ with sync_playwright() as p:
     page.mouse.up()
     assert float(vertex.get_attribute('cx'))<270.4
 
+    v3=page.locator('.dynamic-widget').nth(2)
+    plane=v3.get_by_label("Color plane")
+    swatch=v3.get_by_label("Selected color")
+    expect(plane).to_be_visible()
+    expect(swatch).to_be_visible()
+    assert v3.locator('input[type=color]').count()==0
+    pixel=lambda canvas,x,y: canvas.evaluate("(c,p)=>Array.from(c.getContext('2d').getImageData(p[0],p[1],1,1).data)",[x,y])
+    assert pixel(plane,10,20)==[10,20,128,255]
+    assert pixel(swatch,10,10)==[0,0,128,255]
+    v3.get_by_label('Blue').fill('200')
+    page.wait_for_function("(c)=>c.getContext('2d').getImageData(10,20,1,1).data[2]===200",arg=plane.element_handle())
+    plane.scroll_into_view_if_needed()
+    box=plane.bounding_box()
+    pos=lambda x,y: (box["x"]+(x+0.5)*box["width"]/256,box["y"]+(y+0.5)*box["height"]/256)
+    page.mouse.move(*pos(20,30))
+    page.mouse.down()
+    expect(v3.locator('.widget-output output').last).to_have_text("1")
+    page.mouse.move(*pos(120,140),steps=5)
+    page.mouse.up()
+    expect(v3.locator('.widget-output output').last).to_have_text("0")
+    expect(v3.locator('.widget-output output').first).to_have_text(str((120<<16)|(140<<8)|200))
+    assert pixel(swatch,10,10)==[120,140,200,255]
+    # Crosshair belongs to the module, not the host.
+    assert pixel(plane,120,140)==[135,115,55,255]
+    assert pixel(plane,10,20)==[10,20,200,255]
+
     assert not page.evaluate("window.invalid === true")
     page.locator('button[aria-label="メニュー"]').click()
     page.locator("[data-conversation='2']").click()
@@ -144,4 +180,4 @@ with sync_playwright() as p:
     assert writes[-1]["path"].startswith("attachment/")
     assert not errors, errors
     browser.close()
-    print("Conversation selection, preferences, token usage, Mermaid, sanitized SVG, WASM, live definition reload and upload error verified")
+    print("Conversation selection, preferences, token usage, Mermaid, sanitized SVG, WASM, vertex dragging, custom WASM color picker, live definition reload and upload error verified")

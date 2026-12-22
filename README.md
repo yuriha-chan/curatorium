@@ -245,4 +245,4 @@ Markdownの `![説明](/shared/attachment/example.png)` はPNG、JPEG、GIF、We
 {"widgets":[{"type":"text","text":"二乗"},{"type":"range","id":"x","label":"x","min":0,"max":10,"step":1,"value":2},{"type":"output","label":"結果"}],"wasm":"/shared/workspace/square.wasm","export":"compute"}
 ```
 
-上記は従来の定義である。新しいversion 2では、状態IDと参照、行・列・グリッドのレイアウト、ボタン、数値・範囲・チェック・色入力、出力、グラフ、ドラッグ可能な図形、色付き差分を定義できる。WASMのcomputeは数値状態を受け取り、multi-valueの結果を状態と出力へ割り当てる。仕様と実装例は `initial/widget_spec.md`、対話エージェントからは `widget_spec` ツールで取得できる。Markdownの数式は `$...$` と `$$...$$` をTemmlでMathMLに描画する。WASMはimportsを持たない専用Workerで動作する。共有ファイルへの書込み、ネットワーク、dialogueへの送信を許さない。定義とWASMは表示のたび、実行完了イベント及びWebアップロード完了時に再取得され、保存済みメッセージ自体は参照のみを保持する。
+上記は従来の定義である。新しいversion 2では、状態IDと参照、行・列・グリッドのレイアウト、ボタン、数値・範囲・チェック・色入力、出力、グラフ、ドラッグ可能な図形、色付き差分、WASMのRGBA8画素バッファを定義できる。画素バッファにはポインタの座標・押下状態を割り当てられるため、カラーピッカー自体の描画と色計算もWASMで実装できる。WASMのcomputeは数値状態を受け取り、multi-valueの結果を状態と出力へ割り当てる。仕様と実装例は `initial/widget_spec.md`、対話エージェントからは `widget_spec` ツールで取得できる。Markdownの数式は `$...$` と `$$...$$` をTemmlでMathMLに描画する。WASMはimportsを持たない専用Workerで動作する。共有ファイルへの書込み、ネットワーク、dialogueへの送信を許さない。定義とWASMは表示のたび、実行完了イベント及びWebアップロード完了時に再取得され、保存済みメッセージ自体は参照のみを保持する。

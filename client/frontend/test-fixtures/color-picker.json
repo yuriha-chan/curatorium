@@ -1,0 +1,61 @@
+{
+  "version": 2,
+  "state": [
+    {
+      "id": "x",
+      "value": 0
+    },
+    {
+      "id": "y",
+      "value": 0
+    },
+    {
+      "id": "pressed",
+      "value": 0
+    },
+    {
+      "id": "blue",
+      "value": 128
+    }
+  ],
+  "wasm": "/shared/workspace/color-picker.wasm",
+  "layout": {
+    "type": "column",
+    "children": [
+      {
+        "type": "framebuffer",
+        "id": "plane",
+        "label": "Color plane",
+        "width": 256,
+        "height": 256,
+        "offset": 0,
+        "pointer": {
+          "x": "x",
+          "y": "y",
+          "pressed": "pressed"
+        }
+      },
+      {
+        "type": "range",
+        "id": "blue",
+        "label": "Blue",
+        "min": 0,
+        "max": 255,
+        "step": 1
+      },
+      {
+        "type": "framebuffer",
+        "id": "swatch",
+        "label": "Selected color",
+        "width": 64,
+        "height": 24,
+        "offset": "swatch"
+      },
+      {
+        "type": "output",
+        "index": 0,
+        "label": "Packed RGB"
+      }
+    ]
+  }
+}

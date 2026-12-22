@@ -3,8 +3,9 @@
   "private": true,
   "scripts": {
     "build": "tsc --project tsconfig.json --noEmit && node build.mjs",
-    "format": "prettier --write \"*.ts\" \"*.tsx\" build.mjs ../priv/static/style.css",
-    "format:check": "prettier --check \"*.ts\" \"*.tsx\" build.mjs ../priv/static/style.css"
+    "format": "prettier --write \"*.ts\" \"*.tsx\" build.mjs test_widget_worker.mjs ../priv/static/style.css",
+    "format:check": "prettier --check \"*.ts\" \"*.tsx\" build.mjs test_widget_worker.mjs ../priv/static/style.css",
+    "test:widget": "node --test test_widget_worker.mjs"
   },
   "devDependencies": {
     "@types/react": "19.3.4",

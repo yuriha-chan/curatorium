@@ -15,6 +15,24 @@ defmodule CuratoriumClient.RouterTest do
     assert c.status == 400
   end
 
+  test "HTML issues a fresh style nonce and serves only named compiled assets" do
+    a = Router.call(conn(:get, "/"), [])
+    b = Router.call(conn(:get, "/"), [])
+    [policy] = get_resp_header(a, "content-security-policy")
+    [_, nonce] = Regex.run(~r/style-src 'self' 'nonce-([^']+)'/, policy)
+    assert a.resp_body =~ ~s(content="#{nonce}")
+    refute b.resp_body =~ nonce
+    refute policy =~ "unsafe-inline"
+    assert Router.call(conn(:get, "/math.css"), []).status == 200
+    asset = Application.app_dir(:curatorium_client, "priv/static/assets") |> File.ls!() |> Enum.find(&String.ends_with?(&1, ".js"))
+    c = Router.call(conn(:get, "/assets/" <> asset), [])
+    assert c.status == 200
+    assert get_resp_header(c, "cache-control") == ["public, max-age=31536000, immutable"]
+    assert Router.call(conn(:get, "/assets/invalid.js"), []).status == 404
+    worker = Router.call(conn(:get, "/widget-worker.js"), [])
+    assert get_resp_header(worker, "content-security-policy") == ["default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'"]
+  end
+
   test "bootstrap and arbitrary administrative operations cannot be forwarded" do
     for {path, op} <- [{"/api/auth", "bootstrap"}, {"/api/admin", "connect"}] do
       c = conn(:post, path, Jason.encode!(%{"op" => op}))

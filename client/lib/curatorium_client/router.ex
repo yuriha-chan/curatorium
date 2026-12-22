@@ -43,13 +43,30 @@ defmodule CuratoriumClient.Router do
     |> send_file(200, Path.join(static_dir(), "widget-worker.js"))
   end
 
-  defp route(%{method: "GET", request_path: path} = conn) when path in ["/", "/app.js", "/style.css"] do
-    {file, type} = case path do
-      "/" -> {"index.html", "text/html; charset=utf-8"}
-      "/app.js" -> {"app.js", "text/javascript; charset=utf-8"}
-      "/style.css" -> {"style.css", "text/css; charset=utf-8"}
+  defp route(%{method: "GET", request_path: "/"} = conn) do
+    nonce = Base.encode64(:crypto.strong_rand_bytes(24))
+    [policy] = get_resp_header(conn, "content-security-policy")
+    html = File.read!(Path.join(static_dir(), "index.html")) |> String.replace("__CSP_NONCE__", nonce)
+    conn
+    |> put_resp_header("content-security-policy", String.replace(policy, "style-src 'self'", "style-src 'self' 'nonce-#{nonce}'"))
+    |> put_resp_content_type("text/html")
+    |> send_resp(200, html)
+  end
+
+  defp route(%{method: "GET", request_path: path} = conn) when path in ["/app.js", "/style.css", "/math.css"] do
+    type = if path == "/app.js", do: "text/javascript", else: "text/css"
+    conn |> put_resp_content_type(type) |> send_file(200, Path.join(static_dir(), String.trim_leading(path, "/")))
+  end
+
+  defp route(%{method: "GET", request_path: "/assets/" <> name} = conn) do
+    types = %{".js" => "text/javascript", ".css" => "text/css", ".woff2" => "font/woff2", ".woff" => "font/woff", ".ttf" => "font/ttf"}
+    file = Path.join([static_dir(), "assets", name])
+    if Regex.match?(~r/\A[A-Za-z0-9_-]+\.(js|css|woff2|woff|ttf)\z/, name) and File.regular?(file) do
+      conn |> put_resp_header("cache-control", "public, max-age=31536000, immutable")
+      |> put_resp_content_type(Map.fetch!(types, Path.extname(name))) |> send_file(200, file)
+    else
+      send_resp(conn, 404, "Not found")
     end
-    conn |> put_resp_content_type(type) |> send_file(200, Path.join(static_dir(), file))
   end
 
   defp route(%{method: "GET", request_path: "/api/session"} = conn) do

@@ -1,0 +1,152 @@
+import type { Reply } from "./api";
+export const changeNames: Record<string, string> = {
+  define: "コンテナ定義",
+  state: "起動状態",
+  privilege: "権限",
+  access: "サービス接続",
+  message_access: "メッセージ送信",
+  scheduler: "スケジューラー",
+  build: "ビルド",
+  instantiate: "インスタンス生成",
+  destroy_instance: "インスタンス削除",
+  instance_privilege: "個別権限",
+  instance_access: "個別サービス接続",
+  instance_message_access: "個別メッセージ送信",
+  hooks: "構成変更フック",
+};
+export const proposalStates: Record<string, string> = {
+  pending: "承認待ち",
+  approved: "承認済み",
+  rejected: "拒否",
+  stale: "失効",
+};
+export const privilegeNames: Record<string, string> = {
+  review: "レビューの記録",
+  inspect: "管理用構成の参照",
+  "inspect:design": "設計情報の参照",
+  "events:read": "実行イベントの参照",
+  "events:stream": "実行イベントの購読",
+  instantiate: "インスタンス自律生成",
+  destroy_instance: "インスタンス自律削除",
+  "discussion:read": "提案スレッド参照",
+  "discussion:comment": "提案スレッドへのコメント",
+  "discussion:amend": "提案候補追加",
+  "proposal:merge": "候補の意味的統合",
+  "remote:read": "配信リポジトリ参照",
+  "remote:import": "配信オブジェクトの登録",
+  "remote:propose": "配信構成の提案",
+};
+for (const [key, label] of Object.entries(changeNames)) {
+  privilegeNames["propose:" + key] = label + "の提案";
+  privilegeNames["approve:" + key] = label + "の承認";
+}
+export const privilegeLabel = (p: string) =>
+  privilegeNames[p] ? privilegeNames[p] + " (" + p + ")" : p;
+export const onOff = (v: boolean) => (v ? "有効" : "無効");
+export const runLabel = (v: boolean) => (v ? "起動" : "停止");
+export const kindLabel = (v: string) =>
+  v === "task" ? "タスク" : v === "service" ? "サービス" : v;
+export const endpointNames: Record<string, string> = {
+  "": "なし",
+  admin: "管理 (admin)",
+  user: "対話 (user)",
+  auth: "認証 (auth)",
+};
+export const runtimeLabel = (v: string) =>
+  (
+    ({
+      running: "稼働中",
+      stopped: "停止中",
+      reconciling: "反映中",
+      building: "ビルド中",
+      build_failed: "ビルド失敗",
+      ready: "準備完了",
+      removal_failed: "除去失敗",
+    }) as Record<string, string>
+  )[v] ??
+  v ??
+  "不明";
+export const address = (type: string, instance: string) =>
+  instance === "default" ? type : type + "/" + instance;
+export const selectorLabel = (s: Reply) =>
+  s.instance ? address(s.type, s.instance) : s.type + "（全インスタンス）";
+export function draftStatus(status: Reply, draftChanges: Reply[]) {
+  const preview = structuredClone(status);
+  for (const c of draftChanges) {
+    if (c.action === "define") {
+      const m = c.manifest;
+      const type = {
+        kind: m.kind,
+        runtime: m.runtime,
+        network: m.network,
+        shared: m.shared,
+        workspace: m.workspace,
+        endpoint: m.endpoint,
+        instantiable: m.instantiable,
+        has_build: !!m.build,
+        build_status: m.build ? "building" : "ready",
+        draft: true,
+      };
+      if (!preview.types[m.name])
+        preview.containers[m.name] = {
+          ...type,
+          type: m.name,
+          instance: "default",
+          running: false,
+          allow_privileges: [],
+          deny_privileges: [],
+        };
+      preview.types[m.name] = { ...preview.types[m.name], ...type };
+      for (const d of Object.values<Reply>(preview.containers))
+        if (d.type === m.name) Object.assign(d, type);
+    } else if (c.action === "instantiate") {
+      preview.containers[address(c.type, c.instance)] = {
+        ...preview.types[c.type],
+        type: c.type,
+        instance: c.instance,
+        running: true,
+        allow_privileges: [],
+        deny_privileges: [],
+        draft: true,
+      };
+    } else if (c.action === "destroy_instance") {
+      delete preview.containers[c.name];
+    } else if (c.action === "build") {
+      preview.types[c.name].build_status = "building";
+    } else if (c.action === "hooks") {
+      preview.hooks = c.targets;
+    } else if (c.action === "instance_privilege") {
+      Object.assign(preview.containers[c.name], {
+        allow_privileges: c.allow,
+        deny_privileges: c.deny,
+      });
+    } else if (
+      c.action === "instance_access" ||
+      c.action === "instance_message_access"
+    ) {
+      const key =
+        c.action === "instance_access"
+          ? "instance_access"
+          : "instance_messages";
+      preview[key] = preview[key].filter(
+        (r: Reply) =>
+          JSON.stringify(r.from) !== JSON.stringify(c.from) ||
+          JSON.stringify(r.to) !== JSON.stringify(c.to),
+      );
+      if (c.allow !== null)
+        preview[key].push({ from: c.from, to: c.to, allow: c.allow });
+    } else if (c.action === "state" && preview.containers[c.name]) {
+      preview.containers[c.name].running = c.running;
+      preview.containers[c.name].draft = true;
+    } else if (c.action === "privilege") {
+      preview.privileges[c.name] = c.privileges;
+    } else if (c.action === "access" || c.action === "message_access") {
+      const key = c.action === "access" ? "access" : "messages";
+      preview[key] = preview[key].filter(
+        ([f, t]: string[]) => f !== c.from || t !== c.to,
+      );
+      if (c.allow) preview[key].push([c.from, c.to]);
+    } else if (c.action === "scheduler") preview.scheduler = c.settings;
+  }
+  return preview;
+}

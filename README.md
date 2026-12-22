@@ -233,7 +233,7 @@ bin/curatorium
 
 `!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。ツール呼出し及び結果は1記録である。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは共有領域の通常ファイルのみを許し、再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
 
-Markdownの `![説明](/shared/attachment/example.png)` はPNG、JPEG、GIF、WebPの画像入力となり、ツール結果にも使用できる。SVGはサニタイズした表示用画像として扱う。Mermaidは `mermaid` フェンス、動的コンポーネントは `widget` フェンスで参照する。
+Markdownの `![description](/shared/path/to/image.png)` のような実在する共有ファイルへの画像埋め込みはPNG、JPEG、GIF、WebPの画像入力となり、ツール結果にも使用できる。Markdownとしてパースし、コード例やエスケープされた記法は画像入力としない。画像を読めない場合はモデル入力に短い説明を付加して応答を続ける。SVGはサニタイズした表示用画像として扱う。Mermaidは `mermaid` フェンス、動的コンポーネントは `widget` フェンスで参照する。
 
 ```widget
 {"path":"/shared/workspace/widget.json","data":{"x":3}}

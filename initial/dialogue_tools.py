@@ -20,8 +20,8 @@ Each line is @/shared/<text file>, !messages[ID-ID], !messages[ID-], !messages[I
 The file is reloaded before every LLM call. Create immutable summary files first, then atomically
 replace the context definition (write a sibling temporary file then rename). Keep the current
 request and recent tool history in an open message range. Use shell(instance="context") to write.
-Use Markdown image references ![description](/shared/path.png) for shared raster image inputs,
-including in tool output. Use fenced mermaid diagrams, or fenced widget JSON with
+Use Markdown image references (for example, `![description](/shared/path/to/image.png)`) for shared raster image inputs,
+including in tool output; use the actual existing shared file path. Use fenced mermaid diagrams, or fenced widget JSON with
 {"path":"/shared/workspace/widget.json","data":{...}} to display a shared widget definition.
 Call widget_spec before designing a custom widget; it describes supported components, the WASM ABI and examples.
 Use /shared for artifacts and code files. Definition tool export writes source files and manifest there.

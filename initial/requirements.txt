@@ -1,6 +1,8 @@
 cbor2==6.3.0
 cffi==2.1.1
 cryptography==51.0.1
+markdown-it-py==4.4.0
+mdurl==0.1.2
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pycparser==3.12

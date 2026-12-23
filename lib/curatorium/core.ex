@@ -262,7 +262,7 @@ defmodule Curatorium.Core do
     case Policy.identity(s.cfg, name) do
       nil ->
         Enum.find_value(Map.get(s, :build_jobs, %{}), fn {_, job} ->
-          if build_actor?(s, {name, job.id}), do: %{"type" => job.type, "instance" => "$build", "id" => job.id}
+          if build_actor?(s, {name, job.id}), do: %{"type" => job.type, "instance" => "$build", "subtype" => nil, "id" => job.id}
         end)
       identity -> identity
     end
@@ -293,8 +293,8 @@ defmodule Curatorium.Core do
     next = %{s | cfg: cfg, epoch: epoch}
     next = if Map.has_key?(next, :build_results), do: %{next | build_results: Map.take(next.build_results, Enum.map(cfg["types"], fn {_, d} -> d["revision"] end))}, else: next
     next = close_invalid_streams(s, next)
-    status = Map.new(cfg["containers"], fn {name, definition} ->
-      unchanged = Policy.container(s.cfg, name) == Map.merge(cfg["types"][definition["type"]], definition) and
+    status = Map.new(cfg["containers"], fn {name, _definition} ->
+      unchanged = Policy.container(s.cfg, name) == Policy.container(cfg, name) and
         Runtime.proxy_enabled?(s.cfg, name) == Runtime.proxy_enabled?(cfg, name)
       {name, if(unchanged, do: Map.get(s.runtime.status, name, "reconciling"), else: "reconciling")}
     end)
@@ -532,10 +532,10 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "design_context"}) do
     if Policy.privileged?(s.cfg, name, "inspect:design") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint protocol instantiable scopes)), Map.take(d, ~w(running type instance generation allow_privileges deny_privileges workspace_allocation title)))}
+        {n, Map.put(Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint protocol instantiable scopes)), Map.take(d, ~w(running type instance subtype generation allow_privileges deny_privileges workspace_allocation title))), "effective_security_models", security_models(s.cfg, d["type"], d["subtype"]))}
       end)
       proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
-      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "subtypes" => subtype_status(s.cfg), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "effective_privileges" => Enum.filter(Policy.privileges(), &Policy.privileged?(s.cfg, name, &1)),
@@ -549,7 +549,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "design_definition", "name" => target}) when is_binary(target) do
-    definition = Policy.container(s.cfg, target) || s.cfg["types"][target]
+    definition = inspected_definition(s.cfg, target)
     if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil do
       {ok(definition), s}
     else
@@ -560,9 +560,9 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable scopes)), Map.drop(d, ["manifest"]))}
+        {n, Map.put(Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable scopes)), Map.drop(d, ["manifest"])), "effective_security_models", security_models(s.cfg, d["type"], d["subtype"]))}
       end)
-      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
+      {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "subtypes" => subtype_status(s.cfg), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
         "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"]}), s}
@@ -572,7 +572,7 @@ defmodule Curatorium.Core do
   end
 
   defp rpc(s, name, %{"op" => "definition", "name" => target}) do
-    if root_privilege?(s, name, "inspect"), do: {ok(Policy.container(s.cfg, target) || s.cfg["types"][target]), s}, else: {err("denied"), s}
+    if root_privilege?(s, name, "inspect"), do: {ok(inspected_definition(s.cfg, target)), s}, else: {err("denied"), s}
   end
 
   defp rpc(s, name, %{"op" => "task_history", "name" => target}) when is_binary(target) do
@@ -709,6 +709,26 @@ defmodule Curatorium.Core do
     do: "インスタンスを生成: " <> (change["title"] || Policy.address(type, instance))
   defp instance_change_title(%{"action" => "destroy_instance", "name" => name}), do: "インスタンスを削除: " <> name
 
+  defp security_models(cfg, type, subtype) do
+    parent = %{"type" => type, "subtype" => nil, "security" => cfg["types"][type]["manifest"]["security"]}
+    if subtype == nil, do: [parent], else: [parent, %{"type" => type, "subtype" => subtype, "security" => cfg["subtypes"][type][subtype]["security"]}]
+  end
+
+  defp inspected_definition(cfg, target) do
+    case Policy.container(cfg, target) || cfg["types"][target] do
+      nil -> nil
+      d -> Map.put(d, "effective_security_models", security_models(cfg, d["type"] || target, d["subtype"]))
+    end
+  end
+
+  defp subtype_status(cfg) do
+    Map.new(cfg["subtypes"] || %{}, fn {type, definitions} ->
+      {type, Map.new(definitions, fn {name, d} ->
+        {name, Map.put(d, "effective_security_models", security_models(cfg, type, name))}
+      end)}
+    end)
+  end
+
   defp type_status(s) do
     Map.new(s.cfg["types"], fn {type, d} ->
       result = Map.get(Map.get(s, :build_results, %{}), d["revision"])
@@ -719,7 +739,7 @@ defmodule Curatorium.Core do
         true -> "building"
       end
       {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable protocol scopes)),
-        %{"revision" => d["revision"], "build_status" => state, "build_result" => result,
+        %{"effective_security_models" => security_models(s.cfg, type, nil), "revision" => d["revision"], "build_status" => state, "build_result" => result,
           "resolved_image" => s.cfg["runtime_bindings"][d["manifest"]["runtime"]], "has_build" => d["manifest"]["build"] != nil})}
     end)
   end
@@ -932,7 +952,7 @@ defmodule Curatorium.Core do
   defp enqueue(s, sender, target, body, parent \\ nil) do
     encoded = Jason.encode!(body)
     event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
-    identity = if sender in ["$scheduler","$hook"], do: %{"type" => sender, "instance" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
+    identity = if sender in ["$scheduler","$hook"], do: %{"type" => sender, "instance" => nil, "subtype" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
     Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id,source_identity) VALUES(?,?,?,?,?)", [sender, target, encoded, event_id, Jason.encode!(identity)])
     ok()
   end

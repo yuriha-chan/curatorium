@@ -71,7 +71,7 @@ def main():
     changes.extend([{"action":"privilege","name":"dialogue","privileges":["events:read","events:stream"]},
                     {"action":"privilege","name":"agent-manager","privileges":["inspect:design","instantiate","destroy_instance"]}])
     changes.append({"action": "privilege", "name": "agent", "privileges": ["events:read", "events:stream", "inspect:design", "discussion:read", "discussion:comment", "discussion:amend", "remote:read", "remote:propose",
-                      *["propose:" + a for a in ("define", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access", "hooks")]]})
+                      *["propose:" + a for a in ("define", "define_subtype", "destroy_subtype", "subtype_privilege", "state", "privilege", "access", "message_access", "scheduler", "build", "instantiate", "destroy_instance", "instance_privilege", "instance_access", "instance_message_access", "hooks")]]})
     changes.extend([
         {"action": "privilege", "name": "git-fetch", "privileges": ["remote:read", "remote:import"]},
         {"action": "privilege", "name": "integrator", "privileges": ["proposal:merge"]},

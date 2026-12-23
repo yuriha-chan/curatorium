@@ -342,7 +342,7 @@ defmodule Curatorium.Snapshot do
           Map.new(definitions, fn {type, entries} ->
             {type, Map.new(entries, fn {name, d} ->
               d = %{d | "allow_privileges" => [], "deny_privileges" => []}
-              d = if Map.has_key?(d, "workspace_allocatable"),
+              d = if ms[type] != cfg["types"][type]["manifest"] and Map.has_key?(d, "workspace_allocatable"),
                 do: Map.put(d, "workspace_allocatable", %{}), else: d
               {name, d}
             end)}

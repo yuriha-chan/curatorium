@@ -156,6 +156,9 @@ defmodule Curatorium.SnapshotTest do
       |> apply!(%{"action" => "define", "manifest" => manifest})
       |> define_subtype("restricted", %{"workspace_allocatable" => %{"project" => "rw"}})
 
+    assert {:ok, unchanged} = Snapshot.transition(cfg, Snapshot.files(cfg), [], %{}, %{})
+    assert unchanged["containers"]["worker"]["generation"] == cfg["containers"]["worker"]["generation"]
+
     target =
       cfg
       |> define_subtype("restricted", %{"workspace_allocatable" => %{"project" => "ro"}})

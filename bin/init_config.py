@@ -12,18 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--image", required=True, help="locally installed, administrator-reviewed Python runtime image")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--image", help="locally installed, administrator-reviewed Python runtime image")
+    mode.add_argument("--distribution", action="store_true", help="generate declarative configuration without a local runtime binding")
     parser.add_argument("--origin", default="https://localhost:8443", help="exact external HTTPS application origin")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     origin = urlsplit(args.origin)
     if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
         raise SystemExit("origin must be an exact HTTPS origin without a path")
-    image = subprocess.check_output(["podman", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
-    if not image.startswith("sha256:"):
-        image = "sha256:" + image
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        raise SystemExit("image ID could not be resolved")
     manifests = []
     for name, kind, script, files, network, endpoint in [
         ("root", "task", "root.py", ["sdk.py"], False, "admin"),
@@ -80,14 +77,20 @@ def main():
     changes.extend({"action":"destroy_instance","name":name} for name in ("agent","shell"))
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    runtime_path = Path(os.environ.get("CURATORIUM_RUNTIMES") or args.output.parent / "runtimes.json")
-    if not runtime_path.exists():
-        runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        with runtime_path.open("x") as file:
-            json.dump({"python": image}, file, indent=2)
-        runtime_path.chmod(0o600)
-    elif json.loads(runtime_path.read_text()).get("python") != image:
-        raise SystemExit("python runtime mapping already exists with a different image ID: update it as infrastructure maintainer")
+    if not args.distribution:
+        image = subprocess.check_output(["podman", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
+        if not image.startswith("sha256:"):
+            image = "sha256:" + image
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise SystemExit("image ID could not be resolved")
+        runtime_path = Path(os.environ.get("CURATORIUM_RUNTIMES") or args.output.parent / "runtimes.json")
+        if not runtime_path.exists():
+            runtime_path.parent.mkdir(parents=True, exist_ok=True)
+            with runtime_path.open("x") as file:
+                json.dump({"python": image}, file, indent=2)
+            runtime_path.chmod(0o600)
+        elif json.loads(runtime_path.read_text()).get("python") != image:
+            raise SystemExit("python runtime mapping already exists with a different image ID: update it as infrastructure maintainer")
     with args.output.open("x") as file:
         json.dump({"manifests": manifests, "changes": changes}, file, ensure_ascii=False, indent=2)
 

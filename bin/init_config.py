@@ -32,7 +32,7 @@ def main():
         ("agent", "service", "agent.py", ["sdk.py", "dialogue_tools.py", "agent_tools.py", "workspace.py", "conversation.py", "widget_spec.md"], False, None),
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
-        ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py"], True, None),
+        ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py", "model_capabilities.py", "model_capabilities.jsonl"], True, None),
         ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
         ("shell", "service", "shell.py", ["sdk.py"], False, None),
         ("secrets", "service", "secrets_service.py", ["sdk.py"], False, None),

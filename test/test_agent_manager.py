@@ -93,8 +93,8 @@ class AgentManagerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
             cid=conversation.create(initial="!messages[1-]\n!runningSubagents\n")
             route={"provider":"test","model":"m"}
-            normal=conversation.inputs(cid,route,"prompt",{},lambda:"")
-            with_sub=conversation.inputs(cid,route,"prompt",{},lambda:"Subagents: 2:running")
+            normal=conversation.context_request(cid,route,"prompt",{},lambda:"")["input"]
+            with_sub=conversation.context_request(cid,route,"prompt",{},lambda:"Subagents: 2:running")["input"]
             self.assertEqual(with_sub[:-1],normal)
             self.assertEqual(with_sub[-1]["content"],"Subagents: 2:running")
             self.assertEqual(agent_tools.dispatch("agents",{"op":"report"},None,None),{"error":"invalid_tool_arguments"})

@@ -240,15 +240,17 @@ Agentはspawn_agent、send_message、answer_question、agents、wait、question�
 会話IDが1の場合、`/shared/conversation/1/context/context.txt` が送信コンテキストを定義する。各行を記述順に展開する。例えば:
 
 ```
-@/shared/context/common/AGENTS.md
+system:@/shared/context/common/AGENTS.md
 @./summaries/summary1.md
 !messages[34-42]
 !messages[62-]
-!runningSubagents
-!contextUsage
+system:!runningSubagents
+system:!contextUsage
 ```
 
-`!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。ツール呼出し及び結果は1記録である。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは割り当て済み共有領域の通常ファイルのみを許し、@./ は自身のcontextディレクトリを起点とする。!runningSubagentsは空なら省略し、存在する場合は短いIDと状態だけを挿入する。再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
+`!messages[ID]` は1記録、`!messages[A-B]` は両端を含む、`!messages[A-]` は以降の記録を指定する。一回のAPI出力に含まれるすべてのツール呼出し及びその結果を順序付きの1記録として扱う。ファイル参照と動的指示には `system:`、`user:`、`assistant:` を付けてロールを指定できる（省略時user）。履歴範囲は記録固有のロールを維持する。参照ファイルを不変として作成し、すべての準備を終えたら定義ファイルを原子的に置換する。次のLLM呼出しから反映される。参照ファイルは割り当て済み共有領域の通常ファイルのみを許し、@./ は自身のcontextディレクトリを起点とする。!runningSubagentsは空なら省略し、存在する場合は短いIDと状態だけを挿入する。再帰的な定義展開はしない。履歴消去は対象会話のみでコンテキスト定義を初期化するが、連番を再利用せず、共有ファイルを削除しない。
+
+LLMサービスの `initial/model_capabilities.jsonl` が provider・API・モデル名の組合せごとに `reasoningValidatesPrefix`（未確認はnull）、`systemRole`、`systemInstructionsAfterContext` を定義する。通常対話はResponsesを使用する。GPT-6.2以降では永続system指示をdeveloperメッセージに変換し、最後の開放型履歴範囲の後にあるsystem指示だけをトップレベルinstructionsとして送る。既存のcontext.txtは書き換えないので、この形式を使うには上記のように明示する。モデル・接続・APIが一致し、prefixを検証するモデルでは実効入力のハッシュが一致する場合に保存済みreasoningを再投入する。圧縮前には `compression_instructions` ツールを呼び出してモデル固有の手順を確認する。明示的なChat Completions利用では `resolve_model` に `api:"chat_completions"` を指定できる。
 
 Markdownの `![description](/shared/path/to/image.png)` のような実在する共有ファイルへの画像埋め込みはPNG、JPEG、GIF、WebPの画像入力となり、ツール結果にも使用できる。Markdownとしてパースし、コード例やエスケープされた記法は画像入力としない。画像を読めない場合はモデル入力に短い説明を付加して応答を続ける。SVGはサニタイズした表示用画像として扱う。Mermaidは `mermaid` フェンス、動的コンポーネントは `widget` フェンスで参照する。
 

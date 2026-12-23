@@ -54,8 +54,8 @@ class DialogueWorkflowTest(unittest.TestCase):
                 workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[2-]\n!contextUsage\n")
                 return {"ok":"![image](/shared/attachment/sample.png)"}
             with patch.object(dialogue_tools,"service",side_effect=inference), patch.object(dialogue_tools,"call_tool",side_effect=rewrite), patch.object(dialogue_tools,"rpc",return_value={"ok":1}):
-                answer=dialogue_tools.dialogue_turn(lambda:conversation.inputs(cid,route,"prompt",{}),route,{},None,str(cid),
-                                                      on_event=lambda event:conversation.append(cid,event),on_usage=lambda usage:conversation.usage(cid,usage))
+                answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt",{}),route,{},None,str(cid),
+                                                      on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
             self.assertIn("input_image",json.dumps(observed[0]))
             self.assertIn("Immutable summary",json.dumps(observed[1]))
@@ -65,7 +65,7 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(conversation.preferences(cid)["usage"],{"input_tokens":100,"cached_tokens":None})
             workspace.write_file(conversation.context_path(cid),b"@/data/secret")
             with self.assertRaisesRegex(ValueError,"invalid_context_definition"):
-                conversation.inputs(cid,route,"prompt",{})
+                conversation.context_request(cid,route,"prompt",{})
 
     def test_upload_binary_and_report_failure(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):

@@ -54,7 +54,7 @@ class AgentManagerTest(unittest.TestCase):
 
     def test_dialogue_does_not_forward_auth_or_cancel_on_disconnect(self):
         req={"op":"chat","conversation":1,"text":"hi","session":"credential","sudo":"token"}
-        with patch.object(dialogue,"authenticate",return_value={"authenticated":True}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:
+        with patch.object(dialogue,"authenticate",return_value={"ok":{"authenticated":True}}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:
             self.assertEqual(dialogue.handle(req),{"ok":"job"})
             service.assert_called_once_with("agent-manager",{"op":"submit","conversation":1,"text":"hi"})
 

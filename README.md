@@ -209,6 +209,8 @@ export CURATORIUM_INITIAL_COMMIT="$(git --git-dir=distribution.git rev-parse app
 bin/curatorium
 ```
 
+配信から追加された種類のdefaultインスタンスは停止状態で登録される。起動・停止設定はGitの対象外であるため、追加サービスは承認後に構成管理画面から起動する。例えばAgent Managerを含む初期構成への更新では、agent-managerの起動設定とdialogueからの接続許可を確認する。agentとshellの各実行インスタンスはManagerが作るため、defaultを起動する必要はない。
+
 配信されるツリーの形式は docs/architecture.md の「Git構成リポジトリと提案スレッド」を参照する。配信から種類定義をなくすことは種類を削除する操作として適用しない。取得用サービスは公開HTTPSのみ対応し、非公開配信元の認証情報やGit署名の検証・強制は実装していない。
 
 ### ランタイム

@@ -116,10 +116,10 @@ def handle(request):
     op = request.get("op")
     if op not in READ | ADMIN:
         return {"error": "unknown_operation"}
-    try:
-        identity = authenticate(request, sudo=op in ADMIN)
-    except (RuntimeError, OSError, ValueError):
-        return {"error": "sudo_required" if op in ADMIN else "session_required"}
+    authorization = authenticate(request, sudo=op in ADMIN)
+    if "error" in authorization:
+        return authorization
+    identity = authorization["ok"]
     if op in ("remote_register", "remote_remove", "remote_files", "remote_propose", "merge_proposal", "thread_comment"):
         fields = {
             "remote_register": ("name", "url", "ref"), "remote_remove": ("name",), "remote_files": ("name", "path"),

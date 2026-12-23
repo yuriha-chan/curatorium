@@ -67,12 +67,12 @@ class ChatGPTCatalogTest(unittest.TestCase):
                 self.assertTrue(providers.status()["chatgpt"]["connected"])
 
     def test_catalogue_read_requires_session_but_not_sudo(self):
-        with patch.object(root, "authenticate", return_value={"session_id": "test"}) as auth, \
+        with patch.object(root, "authenticate", return_value={"ok": {"session_id": "test"}}) as auth, \
                 patch.object(root, "service", return_value={"ok": []}) as service:
             self.assertEqual(root.handle({"op": "provider_models", "provider": "chatgpt"}), {"ok": []})
             auth.assert_called_once_with({"op": "provider_models", "provider": "chatgpt"}, sudo=False)
             service.assert_called_once_with("llm", {"op": "provider_models", "provider": "chatgpt"})
             root.handle({"op": "provider_select", "provider": "chatgpt", "model": "model"})
             self.assertTrue(auth.call_args.kwargs["sudo"])
-        with patch.object(root, "authenticate", side_effect=RuntimeError("session_required")):
+        with patch.object(root, "authenticate", return_value={"error": "session_required"}):
             self.assertEqual(root.handle({"op": "provider_models", "provider": "chatgpt"}), {"error": "session_required"})

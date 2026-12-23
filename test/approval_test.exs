@@ -38,7 +38,7 @@ defmodule Curatorium.ApprovalTest do
       |> task("dialogue", "user")
       |> task("worker", nil)
       |> change(%{"action"=>"privilege","name"=>"root","privileges"=>Policy.privileges()})
-      |> change(%{"action"=>"privilege","name"=>"dialogue","privileges"=>~w(propose:define propose:state propose:privilege discussion:comment discussion:amend)})
+      |> change(%{"action"=>"privilege","name"=>"dialogue","privileges"=>~w(propose:define propose:state propose:privilege discussion:comment discussion:amend inspect:design)})
     Store.query(db,"INSERT INTO config VALUES(1,0,?)",[Jason.encode!(cfg)])
     s = Curatorium.TestConfig.state(db,cfg,0)
     privilege = fn p -> %{"action"=>"privilege","name"=>"worker","privileges"=>p} end
@@ -67,12 +67,14 @@ defmodule Curatorium.ApprovalTest do
     assert {%{"ok"=>%{"epoch"=>3}},s3} = approve(s2,stop,stop_commit,nil)
     assert s3.head==s2.head
     refute s3.cfg["containers"]["worker"]["running"]
+    assert {%{"ok" => %{"manifest" => %{"files" => %{"main.py" => "pass"}}}}, ^s3} =
+      call(s3, "dialogue", %{"op" => "design_definition", "name" => "root"})
     manifest = put_in(s3.cfg["types"]["root"]["manifest"], ["files","main.py"], "print(1)")
     assert {%{"ok"=>definition_id},^s3} =
       call(s3,"dialogue",%{"op"=>"propose","changes"=>[%{"action"=>"define","manifest"=>manifest}]})
     assert {%{"ok"=>%{"changes"=>[%{"manifest"=>protected}]}},^s3} =
       call(s3,"dialogue",%{"op"=>"proposal_review","id"=>definition_id})
-    refute Map.has_key?(protected,"files")
+    assert protected["files"] == %{"main.py" => "print(1)"}
     assert {%{"ok"=>%{"changes"=>[%{"manifest"=>%{"files"=>%{"main.py"=>"print(1)"}}}]}},^s3} =
       call(s3,"root",%{"op"=>"proposal_review","id"=>definition_id})
     Exqlite.Sqlite3.close(db)

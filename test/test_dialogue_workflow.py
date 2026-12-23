@@ -118,7 +118,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 providers.infer("compatible","model","dialogue",[{"role":"user","content":"x"}],credential=credential)
 
     def test_review_whole_set_with_security_premises_and_preferences(self):
-        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "changes": [
+        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "before_definitions":{"worker":{"files":{"main.py":"current implementation"}}}, "changes": [
             {"action": "state", "name": "worker", "running": True},
             {"action": "access", "from": "worker", "to": "llm", "allow": True}]}
         def rpc(op, **fields):
@@ -143,9 +143,16 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertIn(requirement, " ".join(messages[0]["content"].split()))
         context = json.loads(messages[1]["content"])
         self.assertEqual(context["proposal"]["changes"], proposal["changes"])
+        self.assertNotIn("before_definitions", context["proposal"])
         self.assertEqual(context["review_preferences"], {"language": "日本語", "length": "簡潔"})
         self.assertNotIn("files", context["related_definitions"]["llm"]["manifest"])
-        self.assertIn("files", context["related_definitions"]["worker"]["manifest"])
+        self.assertNotIn("files", context["related_definitions"]["worker"]["manifest"])
+        self.assertEqual(context["related_definitions"]["llm"]["manifest"]["security"], "contract")
+        with patch.object(root, "rpc", side_effect=rpc), patch.object(root, "service", return_value={"ok": "advice"}) as full:
+            self.assertEqual(root.review("p", include_related_implementation=True), {"ok": True})
+        included = json.loads(full.call_args.args[1]["messages"][1]["content"])
+        self.assertIn("files", included["related_definitions"]["llm"]["manifest"])
+        self.assertIn("files", included["related_definitions"]["worker"]["manifest"])
         review = next(call for call in core.call_args_list if call.args[0] == "record_review")
         self.assertEqual(review.kwargs["epoch"], 2)
 

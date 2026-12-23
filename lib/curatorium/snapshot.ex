@@ -47,11 +47,13 @@ defmodule Curatorium.Snapshot do
           into: %{},
           do: {"policy/privileges/#{n}/#{p}.json", "true"}
 
+    access =
+      for [a, b, scopes] <- cfg["access"], scope <- scopes, into: %{},
+        do: {scope_path("access", a, b, scope), "true"}
+
     edges =
-      for f <- ~w(access messages),
-          [a, b] <- cfg[f],
-          into: %{},
-          do: {"policy/#{f}/#{a}/#{b}.json", "true"}
+      for [a, b] <- cfg["messages"], into: %{},
+        do: {"policy/messages/#{a}/#{b}.json", "true"}
 
     ips =
       for {_, d} <- cfg["containers"],
@@ -60,21 +62,25 @@ defmodule Curatorium.Snapshot do
           into: %{},
           do: {"policy/instance-privileges/#{instance_key(d)}/#{mode}/#{p}.json", "true"}
 
-    ies =
-      for field <- ~w(instance_access instance_messages),
-          r <- cfg[field],
-          into: %{},
-          do:
-            {"policy/#{field}/#{selector(cfg, r["from"])}/#{selector(cfg, r["to"])}.json",
-             json(r["allow"])}
+    ia =
+      for r <- cfg["instance_access"], scope <- r["scope"], into: %{},
+        do: {scope_path("instance_access", selector(cfg, r["from"]), selector(cfg, r["to"]), scope), json(r["allow"])}
 
-    acc = Enum.reduce([privileges, edges, ips, ies], types, &Map.merge/2)
+    ies =
+      for r <- cfg["instance_messages"], into: %{},
+        do: {"policy/instance_messages/#{selector(cfg, r["from"])}/#{selector(cfg, r["to"])}.json", json(r["allow"])}
+
+    acc = Enum.reduce([privileges, access, edges, ips, ia, ies], types, &Map.merge/2)
     acc = if cfg["scheduler"], do: put(acc, "policy/scheduler.json", cfg["scheduler"]), else: acc
 
     if cfg["hooks"] != [] and cfg["hooks"] != nil,
       do: put(acc, "policy/hooks.json", Enum.sort(cfg["hooks"])),
       else: acc
   end
+
+  # One flag per scope; the basic scope uses the unqualified edge path.
+  defp scope_path(field, from, to, "basic"), do: "policy/#{field}/#{from}/#{to}.json"
+  defp scope_path(field, from, to, scope), do: "policy/#{field}/#{from}/#{to}/#{scope}.json"
 
   def normalize(files) do
     true = Curatorium.ConfigGit.valid_files?(files)
@@ -189,9 +195,11 @@ defmodule Curatorium.Snapshot do
             do: flag(priv)
 
       access =
-        for {p, "true"} <- files,
-            ["policy", "access", ^name, to] <- [String.split(p, "/")],
-            do: [name, flag(to)]
+        for {{^name, to, scope}, true} <- scoped_edges(files, "access"),
+            reduce: %{} do
+          acc -> Map.update(acc, to, [scope], &[scope | &1])
+        end
+      access = for {to, scopes} <- access, do: [name, to, Enum.sort(scopes)]
 
       messages =
         for {p, "true"} <- files,
@@ -318,15 +326,16 @@ defmodule Curatorium.Snapshot do
                 "privileges" => [flag(p) | Map.get(acc["privileges"], n, [])]
               })
 
-            ["policy", f, a, b] when f in ~w(access messages) ->
+            ["policy", "messages", a, b] ->
               true = value == "true"
+              apply!(acc, %{"action" => "message_access", "from" => a, "to" => flag(b), "allow" => true})
 
-              apply!(acc, %{
-                "action" => if(f == "access", do: "access", else: "message_access"),
-                "from" => a,
-                "to" => flag(b),
-                "allow" => true
-              })
+            ["policy", f, a, b] when f in ~w(access instance_access) ->
+              apply_scoped!(acc, f, a, flag(b), "basic", value)
+
+            ["policy", f, a, b, scope] when f in ~w(access instance_access) ->
+              true = flag(scope) != "basic"
+              apply_scoped!(acc, f, a, b, flag(scope), value)
 
             ["policy", "instance-privileges", key, mode, p] when mode in ~w(allow deny) ->
               true = value == "true"
@@ -342,16 +351,12 @@ defmodule Curatorium.Snapshot do
                 "deny" => if(mode == "deny", do: [flag(p) | b], else: b)
               })
 
-            ["policy", f, a, b] when f in ~w(instance_access instance_messages) ->
+            ["policy", "instance_messages", a, b] ->
               allow = Jason.decode!(value)
               true = is_boolean(allow)
 
               apply!(acc, %{
-                "action" =>
-                  if(f == "instance_access",
-                    do: "instance_access",
-                    else: "instance_message_access"
-                  ),
+                "action" => "instance_message_access",
                 "from" => decode_selector(acc, a),
                 "to" => decode_selector(acc, flag(b)),
                 "allow" => allow
@@ -380,6 +385,16 @@ defmodule Curatorium.Snapshot do
     end
   end
 
+  defp apply_scoped!(cfg, "access", a, b, scope, value) do
+    true = value == "true"
+    apply!(cfg, %{"action" => "access", "from" => a, "to" => b, "allow" => true, "scope" => [scope]})
+  end
+  defp apply_scoped!(cfg, "instance_access", a, b, scope, value) do
+    allow = Jason.decode!(value)
+    true = is_boolean(allow)
+    apply!(cfg, %{"action" => "instance_access", "from" => decode_selector(cfg, a), "to" => decode_selector(cfg, b), "allow" => allow, "scope" => [scope]})
+  end
+
   # Derive differences from the two immutable trees, never persist a second
   # representation of the candidate's configuration delta.
   def changes(before, after_cfg, ops), do: diff(files(before), files(after_cfg), ops)
@@ -405,6 +420,35 @@ defmodule Curatorium.Snapshot do
         ["policy", ^field, a, b] <- [String.split(path, "/")],
         into: %{},
         do: {{a, flag(b)}, Jason.decode!(v)}
+  end
+
+  defp scoped_edges(files, field) do
+    Enum.reduce(files, %{}, fn {path, value}, acc ->
+      case String.split(path, "/") do
+        ["policy", ^field, a, b] -> Map.put(acc, {a, flag(b), "basic"}, Jason.decode!(value))
+        ["policy", ^field, a, b, scope] -> Map.put(acc, {a, b, flag(scope)}, Jason.decode!(value))
+        _ -> acc
+      end
+    end)
+  end
+
+  defp scoped_diff(base, target, field, ops) do
+    old = scoped_edges(base, field)
+    new = scoped_edges(target, field)
+    individual = field == "instance_access"
+    groups =
+      for key = {a, b, scope} <- Enum.uniq(Map.keys(old) ++ Map.keys(new)), old[key] != new[key],
+          allow <- [if(individual, do: new[key], else: Map.has_key?(new, key))],
+          cleanup <- [individual and not Map.has_key?(new, key) and (destroyed?(a, ops) or destroyed?(b, ops))],
+          reduce: %{} do
+        acc -> Map.update(acc, {a, b, allow, cleanup}, [scope], &[scope | &1])
+      end
+    for {{a, b, allow, cleanup}, scopes} <- groups do
+      result = %{"action" => field, "from" => if(individual, do: display_selector(a), else: a),
+        "to" => if(individual, do: display_selector(b), else: b), "allow" => allow,
+        "scope" => Enum.sort(scopes)}
+      if individual, do: Map.put(result, "implicit_cleanup", cleanup), else: result
+    end
   end
 
   defp display_selector(key) do
@@ -456,7 +500,8 @@ defmodule Curatorium.Snapshot do
           }
 
     edges =
-      Enum.flat_map([{"access", "access"}, {"messages", "message_access"}], fn {field, action} ->
+      scoped_diff(base, target, "access", ops) ++
+      Enum.flat_map([{"messages", "message_access"}], fn {field, action} ->
         old = rule_edges(base, field)
         new = rule_edges(target, field)
 
@@ -494,11 +539,9 @@ defmodule Curatorium.Snapshot do
       end
 
     ie =
+      scoped_diff(base, target, "instance_access", ops) ++
       Enum.flat_map(
-        [
-          {"instance_access", "instance_access"},
-          {"instance_messages", "instance_message_access"}
-        ],
+        [{"instance_messages", "instance_message_access"}],
         fn {field, action} ->
           old = rule_edges(base, field)
           new = rule_edges(target, field)

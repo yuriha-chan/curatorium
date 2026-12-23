@@ -36,7 +36,7 @@ class ChatGPTCatalogTest(unittest.TestCase):
         entries[1]["metadata"] = "x" * 600_000
         raw = json.dumps({"models": entries}).encode()
         with patch.object(providers, "public_http", return_value=(200, "application/json", raw)) as request:
-            admin = llm.handle("root", {"op": "provider_models", "provider": "chatgpt"})
+            admin = llm.handle("root", {"op": "provider_models", "provider": "chatgpt"}, scopes=("basic", "admin"))
             catalogue = admin["ok"]
             self.assertEqual(len(catalogue), 121)
             self.assertEqual(catalogue[0], {"id": "model-0", "name": "Model 0"})
@@ -47,7 +47,7 @@ class ChatGPTCatalogTest(unittest.TestCase):
             self.assertEqual(dialogue["errors"], {})
             self.assertEqual(dialogue["models"], [
                 {"provider": "chatgpt", "model": m["id"], "name": m["name"]} for m in catalogue])
-            self.assertEqual(llm.handle("root", {"op": "provider_select", "provider": "chatgpt", "model": "model-119"}),
+            self.assertEqual(llm.handle("root", {"op": "provider_select", "provider": "chatgpt", "model": "model-119"}, scopes=("basic", "admin")),
                              {"ok": True})
             self.assertEqual(providers.read_file("active-provider.json"), {"provider": "chatgpt", "model": "model-119"})
 
@@ -60,7 +60,7 @@ class ChatGPTCatalogTest(unittest.TestCase):
             ((200, "application/json", b'{"models":[{"slug":"hidden","visibility":"hide"}]}'), {"error": "chatgpt_no_models"}),
         ]:
             with self.subTest(expected=expected), patch.object(providers, "public_http", return_value=reply):
-                self.assertEqual(llm.handle("root", {"op": "provider_models", "provider": "chatgpt"}), expected)
+                self.assertEqual(llm.handle("root", {"op": "provider_models", "provider": "chatgpt"}, scopes=("basic", "admin")), expected)
                 dialogue = llm.handle("dialogue", {"op": "available_models"})["ok"]
                 self.assertEqual(dialogue["errors"], {"chatgpt": expected})
                 self.assertEqual(dialogue["models"], [])

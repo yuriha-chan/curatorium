@@ -82,6 +82,7 @@ export function draftStatus(status: Reply, draftChanges: Reply[]) {
         shared: m.shared,
         workspace: m.workspace,
         endpoint: m.endpoint,
+        scopes: m.scopes,
         instantiable: m.instantiable,
         has_build: !!m.build,
         build_status: m.build ? "building" : "ready",
@@ -128,13 +129,22 @@ export function draftStatus(status: Reply, draftChanges: Reply[]) {
         c.action === "instance_access"
           ? "instance_access"
           : "instance_messages";
-      preview[key] = preview[key].filter(
-        (r: Reply) =>
-          JSON.stringify(r.from) !== JSON.stringify(c.from) ||
-          JSON.stringify(r.to) !== JSON.stringify(c.to),
-      );
-      if (c.allow !== null)
-        preview[key].push({ from: c.from, to: c.to, allow: c.allow });
+      const same = (r: Reply) =>
+        JSON.stringify(r.from) === JSON.stringify(c.from) &&
+        JSON.stringify(r.to) === JSON.stringify(c.to);
+      if (key === "instance_access") {
+        const scope: string[] = c.scope ?? ["basic"];
+        const matches = preview[key].filter(same);
+        preview[key] = preview[key].filter((r: Reply) => !same(r));
+        for (const allow of [true, false]) {
+          const remaining = matches.filter((r: Reply)=>r.allow===allow).flatMap((r:Reply)=>r.scope ?? ["basic"]).filter((x:string)=>!scope.includes(x));
+          const result = [...new Set([...remaining,...(c.allow===allow?scope:[])])].sort();
+          if (result.length) preview[key].push({from:c.from,to:c.to,allow,scope:result});
+        }
+      } else {
+        preview[key] = preview[key].filter((r:Reply)=>!same(r));
+        if (c.allow !== null) preview[key].push({from:c.from,to:c.to,allow:c.allow});
+      }
     } else if (c.action === "state" && preview.containers[c.name]) {
       preview.containers[c.name].running = c.running;
       preview.containers[c.name].draft = true;
@@ -142,10 +152,17 @@ export function draftStatus(status: Reply, draftChanges: Reply[]) {
       preview.privileges[c.name] = c.privileges;
     } else if (c.action === "access" || c.action === "message_access") {
       const key = c.action === "access" ? "access" : "messages";
-      preview[key] = preview[key].filter(
-        ([f, t]: string[]) => f !== c.from || t !== c.to,
-      );
-      if (c.allow) preview[key].push([c.from, c.to]);
+      const same = (edge: Reply) => edge[0] === c.from && edge[1] === c.to;
+      if (key === "access") {
+        const scope: string[] = c.scope ?? ["basic"];
+        const current: string[] = preview[key].filter(same).flatMap((edge:Reply)=>edge[2] ?? ["basic"]);
+        const result = (c.allow ? [...new Set([...current,...scope])] : current.filter(x=>!scope.includes(x))).sort();
+        preview[key] = preview[key].filter((edge:Reply)=>!same(edge));
+        if (result.length) preview[key].push([c.from,c.to,result]);
+      } else {
+        preview[key] = preview[key].filter((edge:Reply)=>!same(edge));
+        if (c.allow) preview[key].push([c.from,c.to]);
+      }
     } else if (c.action === "scheduler") preview.scheduler = c.settings;
   }
   return preview;

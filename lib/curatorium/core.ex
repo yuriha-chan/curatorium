@@ -54,7 +54,7 @@ defmodule Curatorium.Core do
 
   defp load_config(db) do
     case Store.query(db, "SELECT epoch, document FROM config WHERE id=1") do
-      [[epoch, doc]] -> {epoch, Jason.decode!(doc)}
+      [[epoch, doc]] -> {epoch, Policy.normalize_access(Jason.decode!(doc))}
       [] ->
         input = System.fetch_env!("CURATORIUM_BOOTSTRAP") |> File.read!() |> Jason.decode!()
         cfg = Map.put(Policy.empty(), "instance", String.slice(Policy.token(), 0, 12))
@@ -267,11 +267,21 @@ defmodule Curatorium.Core do
       identity -> identity
     end
   end
-  defp connection_allowed?(s, name, target) do
-    Policy.active?(s.cfg, target) and
-      (Policy.allowed?(s.cfg, "access", name, target) or
-        (target == "http" and stream_identity(s, name) != nil and not Map.has_key?(s.cfg["containers"], name)))
+  defp connection_scopes(s, name, target) do
+    cond do
+      not Policy.active?(s.cfg, target) -> []
+      target == "http" and stream_identity(s, name) != nil and not Map.has_key?(s.cfg["containers"], name) -> Enum.filter(["basic"], &(&1 in Policy.service_scopes(Policy.container(s.cfg, target)["manifest"])))
+      true -> Policy.connection_scopes(s.cfg, name, target)
+    end
   end
+  defp connection_allowed?(s, name, target), do: connection_scopes(s, name, target) != []
+  defp access_metadata(cfg) do
+    Enum.map(cfg["access"], fn
+      [from, to, ["basic"]] -> [from, to]
+      edge -> edge
+    end)
+  end
+
 
   defp request_reconcile(%{runtime: %{inflight: nil}} = s) do
     GenServer.cast(Runtime, {:reconcile, self(), s.epoch, Map.put(s.cfg, "build_results", s.build_results)})
@@ -426,18 +436,7 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "proposal_review", "id" => id} = request) when is_binary(id) do
     if can_participate?(s,name,id,"discussion:read") do
-      p = proposal(s,id,request["commit"])
-      # Non-root participants receive discussion/review and metadata, not protected source.
-      {ok(if(p, do: Map.update!(p,"changes",fn changes ->
-        Enum.map(changes,fn c ->
-          m = c["manifest"]
-          if is_map(m) and (m["name"] in ~w(root auth llm secrets) or m["endpoint"] != nil) and name != "root" do
-            put_in(c,["manifest"],Map.drop(m,~w(files build)))
-          else
-            c
-          end
-        end)
-      end))), s}
+      {ok(proposal(s,id,request["commit"])), s}
     else
       {err("denied"),s}
     end
@@ -533,12 +532,12 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "design_context"}) do
     if Policy.privileged?(s.cfg, name, "inspect:design") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint protocol instantiable)), Map.take(d, ~w(running type instance generation allow_privileges deny_privileges workspace_allocation title)))}
+        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint protocol instantiable scopes)), Map.take(d, ~w(running type instance generation allow_privileges deny_privileges workspace_allocation title)))}
       end)
       proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
-        "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
+        "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "effective_privileges" => Enum.filter(Policy.privileges(), &Policy.privileged?(s.cfg, name, &1)),
         "available_services" => Enum.filter(Map.keys(defs), &(Policy.allowed?(s.cfg, "access", name, &1) and Policy.active?(s.cfg, &1))),
         "scheduler" => s.cfg["scheduler"], "proposals" => Enum.map(proposals, fn [id, status, title] ->
@@ -551,8 +550,7 @@ defmodule Curatorium.Core do
 
   defp rpc(s, name, %{"op" => "design_definition", "name" => target}) when is_binary(target) do
     definition = Policy.container(s.cfg, target) || s.cfg["types"][target]
-    if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil and
-       (target == name or (definition["manifest"]["endpoint"] == nil and definition["manifest"]["name"] not in ["root", "auth", "llm", "secrets"])) do
+    if Policy.privileged?(s.cfg, name, "inspect:design") and definition != nil do
       {ok(definition), s}
     else
       {err("denied"), s}
@@ -562,11 +560,11 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "status"}) do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
-        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable)), Map.drop(d, ["manifest"]))}
+        {n, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable scopes)), Map.drop(d, ["manifest"]))}
       end)
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
-        "privileges" => s.cfg["privileges"], "access" => s.cfg["access"], "messages" => s.cfg["messages"],
+        "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"]}), s}
     else
       {err("denied"), s}
@@ -720,7 +718,7 @@ defmodule Curatorium.Core do
         result -> "build_failed"
         true -> "building"
       end
-      {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable protocol)),
+      {type, Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable protocol scopes)),
         %{"revision" => d["revision"], "build_status" => state, "build_result" => result,
           "resolved_image" => s.cfg["runtime_bindings"][d["manifest"]["runtime"]], "has_build" => d["manifest"]["build"] != nil})}
     end)
@@ -996,7 +994,7 @@ defmodule Curatorium.Core do
   defp connect_peers(s, source, target, parent, caller, peer) do
     with :ok <- :inet.setopts(caller, active: false),
          :ok <- :inet.setopts(peer, active: false),
-         {:ok, pid} <- Relay.start(caller, peer, stream_identity(s, source)) do
+         {:ok, pid} <- Relay.start(caller, peer, Map.put(stream_identity(s, source), "scope", connection_scopes(s, source, target))) do
       if Map.get(Policy.container(s.cfg, target)["manifest"], "trace_connections", true) do
         Store.event(s.db, source, "service_connected", nil, "done", parent, target)
       end
@@ -1022,7 +1020,8 @@ defmodule Curatorium.Core do
     same = fn name -> stream_identity(previous, name) == stream_identity(next, name) end
     valid = fn source, target ->
       same.(source) and same.(target) and Policy.active?(next.cfg, target) and
-        connection_allowed?(next, source, target)
+        connection_allowed?(next, source, target) and
+        connection_scopes(previous, source, target) == connection_scopes(next, source, target)
     end
     offers = Map.new(previous.offers, fn {name, sockets} ->
       if same.(name) and Policy.active?(next.cfg, name) do

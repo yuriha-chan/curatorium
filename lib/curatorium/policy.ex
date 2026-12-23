@@ -25,7 +25,44 @@ defmodule Curatorium.Policy do
       d -> %{"type" => d["type"], "instance" => d["instance"], "id" => d["generation"]}
     end
   end
-  def allowed?(cfg, field, from, to) do
+  def service_scopes(manifest), do: Map.get(manifest, "scopes", ["basic"])
+  defp scopes?(scopes), do: is_list(scopes) and scopes != [] and Enum.all?(scopes, &name?/1)
+  defp scope_list(change), do: Map.get(change, "scope", ["basic"])
+
+  # Missing scope denotes basic at the persisted declaration boundary.
+  def normalize_access(cfg) do
+    cfg
+    |> Map.update!("access", fn edges ->
+      Enum.map(edges, fn
+        [from, to] -> [from, to, ["basic"]]
+        [from, to, scopes] -> [from, to, Enum.sort(Enum.uniq(scopes))]
+      end)
+    end)
+    |> Map.update!("instance_access", fn rules ->
+      Enum.map(rules, &Map.put_new(&1, "scope", ["basic"]))
+    end)
+  end
+
+  def connection_scopes(cfg, from, to) do
+    f = cfg["containers"][from]
+    t = cfg["containers"][to]
+    if f && t do
+      inherited = Enum.flat_map(cfg["access"], fn [a, b, scopes] ->
+        if a == f["type"] and b == t["type"], do: scopes, else: []
+      end)
+      rules = Enum.filter(cfg["instance_access"], fn r ->
+        matches?(r["from"], f) and matches?(r["to"], t)
+      end)
+      allowed = Enum.flat_map(rules, fn r -> if r["allow"], do: r["scope"], else: [] end)
+      denied = Enum.flat_map(rules, fn r -> if r["allow"], do: [], else: r["scope"] end)
+      Enum.sort(Enum.uniq(inherited ++ allowed) -- Enum.uniq(denied))
+    else
+      []
+    end
+  end
+
+  def allowed?(cfg, "access", from, to), do: connection_scopes(cfg, from, to) != []
+  def allowed?(cfg, "messages" = field, from, to) do
     f = cfg["containers"][from]
     t = cfg["containers"][to]
     if f && t do
@@ -68,7 +105,7 @@ defmodule Curatorium.Policy do
   end
 
   def manifest?(m) when is_map(m) do
-    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "workspace_allocatable", "title", "instantiable", "build"])) |> Enum.sort() ==
+    Map.keys(Map.drop(m, ["trace_connections", "protocol", "workspace", "workspace_allocatable", "title", "instantiable", "build", "scopes"])) |> Enum.sort() ==
       Enum.sort(~w(name kind runtime command files security network shared endpoint)) and
       name?(m["name"]) and m["kind"] in ~w(task service) and
       name?(m["runtime"]) and
@@ -86,6 +123,7 @@ defmodule Curatorium.Policy do
       mounts?(Map.get(m, "workspace_allocatable", %{})) and
       (not Map.has_key?(m, "title") or title?(m["title"])) and
        m["endpoint"] in [nil, "admin", "user", "auth"] and is_boolean(Map.get(m, "trace_connections", true)) and
+      (not Map.has_key?(m, "scopes") or (m["kind"] == "service" and scopes?(m["scopes"]) and Enum.uniq(m["scopes"]) == m["scopes"])) and
       (not Map.has_key?(m, "protocol") or (m["kind"] == "service" and is_binary(m["protocol"]) and String.trim(m["protocol"]) != "")) and
       (m["endpoint"] != "admin" or m["name"] == "root") and
       (m["endpoint"] != "user" or (m["name"] == "dialogue" and m["kind"] == "task")) and
@@ -150,7 +188,7 @@ defmodule Curatorium.Policy do
       %{"manifest" => %{"kind" => "task"} = manifest} when name != "root" ->
         %{"manifest" => manifest, "running" => active?(cfg, name),
           "privileges" => Enum.sort(Map.get(cfg["privileges"], name, [])),
-          "access" => Enum.filter(cfg["access"], fn [from, _] -> from == name end) |> Enum.sort(),
+          "access" => Enum.filter(cfg["access"], fn [from, _, _] -> from == name end) |> Enum.sort(),
           "messages" => Enum.filter(cfg["messages"], fn [from, to] -> from == name or to == name end) |> Enum.sort()}
       _ -> nil
     end
@@ -159,16 +197,16 @@ defmodule Curatorium.Policy do
   def restore_task(cfg, name, %{"manifest" => %{"name" => name, "kind" => "task"} = manifest,
         "running" => running, "privileges" => privileges, "access" => access, "messages" => messages}) do
     if task_snapshot(cfg, name) != nil and
-       Enum.all?(access, fn [from, _] -> from == name end) and
+       Enum.all?(access, fn [from, _, _] -> from == name end) and
        Enum.all?(messages, fn [from, to] -> from == name or to == name end) do
-      cfg = %{cfg | "access" => Enum.reject(cfg["access"], fn [from, _] -> from == name end),
+      cfg = %{cfg | "access" => Enum.reject(cfg["access"], fn [from, _, _] -> from == name end),
         "messages" => Enum.reject(cfg["messages"], fn [from, to] -> from == name or to == name end)}
       changes = [
         %{"action" => "define", "manifest" => manifest},
         %{"action" => "privilege", "name" => name, "privileges" => privileges}
       ] ++ (if cfg["containers"][name], do: [%{"action" => "state", "name" => name, "running" => running}], else: [])
-      ++ Enum.map(access, fn [from, to] ->
-        %{"action" => "access", "from" => from, "to" => to, "allow" => true}
+      ++ Enum.map(access, fn [from, to, scopes] ->
+        %{"action" => "access", "from" => from, "to" => to, "allow" => true, "scope" => scopes}
       end) ++ Enum.map(messages, fn [from, to] ->
         %{"action" => "message_access", "from" => from, "to" => to, "allow" => true}
       end)
@@ -201,8 +239,10 @@ defmodule Curatorium.Policy do
        not Enum.any?(cfg["types"], fn {n, d} ->
          n != m["name"] and m["endpoint"] != nil and d["manifest"]["endpoint"] == m["endpoint"]
        end) and (m["name"] != "root" or (m["kind"] == "task" and m["endpoint"] == "admin" and not m["shared"])) and
-       not (m["kind"] == "task" and (Enum.any?(cfg["access"], fn [_, to] -> to == m["name"] end) or
+       not (m["kind"] == "task" and (Enum.any?(cfg["access"], fn [_, to, _] -> to == m["name"] end) or
          Enum.any?(cfg["instance_access"], &(&1["to"]["type"] == m["name"])))) and
+       Enum.all?(cfg["access"], fn [_, to, scopes] -> to != m["name"] or scopes -- service_scopes(m) == [] end) and
+       Enum.all?(cfg["instance_access"], fn r -> r["to"]["type"] != m["name"] or r["scope"] -- service_scopes(m) == [] end) and
        (Map.get(m, "instantiable", false) or
          ((cfg["types"][m["name"]] == nil or cfg["containers"][m["name"]] != nil) and
           not Enum.any?(cfg["containers"], fn {_, d} -> d["type"] == m["name"] and d["instance"] != "default" end))) and
@@ -236,11 +276,15 @@ defmodule Curatorium.Policy do
       {:error, "invalid_privileges"}
     end
   end
-  def apply_change(cfg, %{"action" => "access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
-    if name?(f) and name?(t) and cfg["types"][f] != nil and
-      match?(%{"manifest" => %{"kind" => "service"}}, cfg["types"][t]) and is_boolean(a) do
-      entries = Enum.reject(cfg["access"], &(&1 == [f, t]))
-      {:ok, Map.put(cfg, "access", if(a, do: [[f, t] | entries], else: entries))}
+  def apply_change(cfg, %{"action" => "access", "from" => f, "to" => t, "allow" => a} = c) do
+    scopes = scope_list(c)
+    if Map.drop(c, ~w(action from to allow scope)) == %{} and name?(f) and name?(t) and cfg["types"][f] != nil and
+       match?(%{"manifest" => %{"kind" => "service"}}, cfg["types"][t]) and is_boolean(a) and
+       scopes?(scopes) and (not a or scopes -- service_scopes(cfg["types"][t]["manifest"]) == []) do
+      {same, entries} = Enum.split_with(cfg["access"], fn [from, to, _] -> from == f and to == t end)
+      current = Enum.flat_map(same, &Enum.at(&1, 2))
+      next = Enum.sort(if(a, do: Enum.uniq(current ++ scopes), else: current -- Enum.uniq(scopes)))
+      {:ok, Map.put(cfg, "access", if(next == [], do: entries, else: [[f, t, next] | entries]))}
     else
       {:error, "invalid_access"}
     end
@@ -304,13 +348,27 @@ defmodule Curatorium.Policy do
       {:error, "invalid_instance_privileges"}
     end
   end
-  def apply_change(cfg, %{"action" => action, "from" => f, "to" => t, "allow" => a} = c)
-      when action in ["instance_access", "instance_message_access"] and map_size(c) == 4 do
-    if selector?(cfg, f) and selector?(cfg, t) and (f["instance"] != nil or t["instance"] != nil) and
-       a in [true, false, nil] and (action != "instance_access" or cfg["types"][t["type"]]["manifest"]["kind"] == "service") do
-      field = if action == "instance_access", do: "instance_access", else: "instance_messages"
-      rules = Enum.reject(cfg[field], &(&1["from"] == f and &1["to"] == t))
-      {:ok, Map.put(cfg, field, if(a == nil, do: rules, else: [Map.take(c, ~w(from to allow)) | rules]))}
+  def apply_change(cfg, %{"action" => "instance_access", "from" => f, "to" => t, "allow" => a} = c) do
+    scopes = scope_list(c)
+    if Map.drop(c, ~w(action from to allow scope)) == %{} and selector?(cfg, f) and selector?(cfg, t) and
+       (f["instance"] != nil or t["instance"] != nil) and a in [true, false, nil] and scopes?(scopes) and
+       cfg["types"][t["type"]]["manifest"]["kind"] == "service" and
+       (a == nil or scopes -- service_scopes(cfg["types"][t["type"]]["manifest"]) == []) do
+      {same, others} = Enum.split_with(cfg["instance_access"], &(&1["from"] == f and &1["to"] == t))
+      rules = for allow <- [true, false],
+        existing = Enum.flat_map(same, fn r -> if r["allow"] == allow, do: r["scope"], else: [] end),
+        next = Enum.sort(Enum.uniq((existing -- Enum.uniq(scopes)) ++ if(a == allow, do: scopes, else: []))),
+        next != [],
+        do: %{"from" => f, "to" => t, "allow" => allow, "scope" => next}
+      {:ok, Map.put(cfg, "instance_access", rules ++ others)}
+    else
+      {:error, "invalid_instance_access"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "instance_message_access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
+    if selector?(cfg, f) and selector?(cfg, t) and (f["instance"] != nil or t["instance"] != nil) and a in [true, false, nil] do
+      rules = Enum.reject(cfg["instance_messages"], &(&1["from"] == f and &1["to"] == t))
+      {:ok, Map.put(cfg, "instance_messages", if(a == nil, do: rules, else: [Map.take(c, ~w(from to allow)) | rules]))}
     else
       {:error, "invalid_instance_access"}
     end

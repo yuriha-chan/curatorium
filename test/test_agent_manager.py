@@ -29,7 +29,16 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(sub["mounts"]["context/common"],"ro")
             self.assertEqual(sub["mounts"]["project/project-a"],"rw")
             self.assertNotIn(f"conversation/{parent}",sub["mounts"])
-            self.assertEqual(sub["mounts"][f"attachment/{parent}"],"ro")
+            self.assertNotIn(f"attachment/{parent}",sub["mounts"])
+            self.assertEqual(sub["mounts"][f"attachment/{child}"],"ro")
+            independent = manager.create(title="Independent")["ok"]
+            local = manager.create(title="Local",parent=manager.get_agent(independent),share=True)["ok"]
+            self.assertEqual(manager.get_agent(local)["mounts"],{
+                "context/common":"ro", f"conversation/{local}":"rw",
+                f"attachment/{local}":"ro", f"conversation/{independent}/workspace":"rw"})
+            isolated = manager.create(title="Isolated",parent=owner,project="project-a")["ok"]
+            self.assertEqual(manager.get_agent(isolated)["mounts"],{
+                "context/common":"ro", f"conversation/{isolated}":"rw", f"attachment/{isolated}":"ro"})
             outside = manager.create(title="Other")["ok"]
             child_identity={"type":"agent","instance":f"a-{child}","id":"generation"}
             self.assertEqual(manager.handle(child_identity,{"op":"send_message","to":outside,"text":"secret"}),{"error":"agent_access_denied"})
@@ -75,7 +84,9 @@ class AgentManagerTest(unittest.TestCase):
                 with agent.LOCK:
                     self.assertTrue(agent.LOCK.wait_for(lambda:agent.STATE["state"]=="idle",timeout=3))
                 self.assertEqual(agent.handle(manager_source,frame),{"ok":True})
-                self.assertEqual(len([e for e in conversation.history(1) if e.get("delivery_id")==1]),1)
+                delivered = [e for e in conversation.history(1) if e.get("delivery_id")==1]
+                self.assertEqual(len(delivered),1)
+                self.assertEqual(delivered[0]["sender"],2)
                 self.assertIn("continue",json.dumps(runs[-1]))
 
     def test_nudge_and_tool_dispatch_scope(self):

@@ -52,6 +52,17 @@ class ConversationImageTest(unittest.TestCase):
             self.assertEqual(conversation.content("No image syntax"), "No image syntax")
             parse.assert_not_called()
 
+    def test_agent_messages_do_not_read_recipient_images(self):
+        event = {"id": 1, "role": "user", "content": "![image](/shared/attachment/good.png)"}
+        with patch.object(workspace, "read_file", wraps=workspace.read_file) as read:
+            for metadata in ({"delivery_id": 1, "sender": 2}, {"delivery_id": 2}):
+                self.assertEqual(conversation.message_items({**event, **metadata}, ROUTE),
+                                 [{"role": "user", "content": "[message 1]\n" + event["content"]}])
+            read.assert_not_called()
+            for metadata in ({}, {"delivery_id": 3, "sender": None}):
+                parts = conversation.message_items({**event, **metadata}, ROUTE)[0]["content"]
+                self.assertEqual(parts[1]["type"], "input_image")
+
     def test_reference_links_and_literal_shared_paths(self):
         paths = ["attachment/(plot).png", "attachment/添付.png",
                  "attachment/a%20b.png", "attachment/a b.png"]

@@ -13,10 +13,16 @@ defmodule Curatorium.Snapshot do
   defp put(m, path, v), do: Map.put(m, path, json(v))
 
   defp selector(cfg, s) do
-    if s["instance"],
-      do:
-        Enum.join([s["type"], s["instance"], cfg["containers"][Policy.target(s)]["storage"]], "~"),
-      else: s["type"]
+    cond do
+      s["instance"] ->
+        Enum.join([s["type"], s["instance"], cfg["containers"][Policy.target(s)]["storage"]], "~")
+
+      Map.has_key?(s, "subtype") ->
+        s["type"] <> "~" <> (s["subtype"] || "")
+
+      true ->
+        s["type"]
+    end
   end
 
   defp instance_key(d), do: Enum.join([d["type"], d["instance"], d["storage"]], "~")
@@ -40,6 +46,24 @@ defmodule Curatorium.Snapshot do
           acc
         end
       end)
+
+    subtypes =
+      for {type, definitions} <- cfg["subtypes"],
+          {name, d} <- definitions,
+          reduce: %{} do
+        acc ->
+          root = "subtypes/#{type}/#{name}/"
+          acc = put(acc, root <> "manifest.json", Map.take(d, ["workspace_allocatable"]))
+          Map.put(acc, root <> "security.md", d["security"])
+      end
+
+    subtype_privileges =
+      for {type, definitions} <- cfg["subtypes"],
+          {name, d} <- definitions,
+          mode <- ~w(allow deny),
+          p <- d[mode <> "_privileges"],
+          into: %{},
+          do: {"policy/subtype-privileges/#{type}/#{name}/#{mode}/#{p}.json", "true"}
 
     privileges =
       for {n, ps} <- cfg["privileges"],
@@ -70,7 +94,7 @@ defmodule Curatorium.Snapshot do
       for r <- cfg["instance_messages"], into: %{},
         do: {"policy/instance_messages/#{selector(cfg, r["from"])}/#{selector(cfg, r["to"])}.json", json(r["allow"])}
 
-    acc = Enum.reduce([privileges, access, edges, ips, ia, ies], types, &Map.merge/2)
+    acc = Enum.reduce([subtypes, subtype_privileges, privileges, access, edges, ips, ia, ies], types, &Map.merge/2)
     acc = if cfg["scheduler"], do: put(acc, "policy/scheduler.json", cfg["scheduler"]), else: acc
 
     if cfg["hooks"] != [] and cfg["hooks"] != nil,
@@ -93,6 +117,7 @@ defmodule Curatorium.Snapshot do
        json? =
          case parts do
            ["containers", _, name] when name in ["manifest.json", "build.json"] -> true
+           ["subtypes", _, _, "manifest.json"] -> true
            ["policy" | _] -> true
            _ -> false
          end
@@ -185,6 +210,18 @@ defmodule Curatorium.Snapshot do
     end
   end
 
+  defp subtype_definitions(files) do
+    for {path, value} <- files,
+        ["subtypes", type, name, "manifest.json"] <- [String.split(path, "/")],
+        into: %{} do
+      definition = Jason.decode!(value)
+      true = is_map(definition) and Policy.name?(type) and Policy.name?(name)
+      security = files["subtypes/#{type}/#{name}/security.md"]
+      true = is_binary(security)
+      {{type, name}, Map.put(definition, "security", security)}
+    end
+  end
+
   def task_snapshot(files, name, running) do
     m = manifests(files)[name]
 
@@ -229,6 +266,9 @@ defmodule Curatorium.Snapshot do
       [type] ->
         %{"type" => type}
 
+      [type, subtype] ->
+        %{"type" => type, "subtype" => if(subtype == "", do: nil, else: subtype)}
+
       [type, name, _] ->
         instance(cfg, key)
         %{"type" => type, "instance" => name}
@@ -255,6 +295,10 @@ defmodule Curatorium.Snapshot do
     end)
   end
 
+  defp removed_subtype?(d, definitions) do
+    d["subtype"] != nil and not Map.has_key?(definitions, {d["type"], d["subtype"]})
+  end
+
   def transition(cfg, target, ops, reservations, bindings) do
     try do
       true = Enum.all?(bindings, fn {k, id} -> cfg["containers"][k]["storage"] == id end)
@@ -270,6 +314,7 @@ defmodule Curatorium.Snapshot do
 
       {:ok, target} = normalize(target)
       ms = manifests(target)
+      subtypes = subtype_definitions(target)
       # Removing entire types is not a lifecycle operation. No implicit data deletion.
       true = Enum.all?(Map.keys(cfg["types"]), &Map.has_key?(ms, &1))
 
@@ -291,24 +336,54 @@ defmodule Curatorium.Snapshot do
           end)
         end)
 
+      # Explicit envelopes are restored after parent definitions, within their target bounds.
+      clean =
+        update_in(clean["subtypes"], fn definitions ->
+          Map.new(definitions, fn {type, entries} ->
+            {type, Map.new(entries, fn {name, d} ->
+              d = %{d | "allow_privileges" => [], "deny_privileges" => []}
+              d = if Map.has_key?(d, "workspace_allocatable"),
+                do: Map.put(d, "workspace_allocatable", %{}), else: d
+              {name, d}
+            end)}
+          end)
+        end)
+
       # Destruction before definition allows narrowing a type to a singleton.
       {destroy, remaining} =
         Enum.split_with(
           ops,
           &(&1["action"] == "destroy_instance" and cfg["containers"][&1["name"]] != nil and
-              not Enum.any?(ops, fn o ->
-                o["action"] == "instantiate" and
-                  Policy.address(o["type"], o["instance"]) == &1["name"]
-              end))
+              (not Enum.any?(ops, fn o ->
+                 o["action"] == "instantiate" and
+                   Policy.address(o["type"], o["instance"]) == &1["name"]
+               end) or
+                 removed_subtype?(cfg["containers"][&1["name"]], subtypes)))
         )
 
       clean = Enum.reduce(destroy, clean, &apply!(&2, &1))
+
+      clean =
+        Enum.reduce(cfg["subtypes"], clean, fn {type, entries}, acc ->
+          Enum.reduce(entries, acc, fn {name, _}, acc ->
+            if Map.has_key?(subtypes, {type, name}),
+              do: acc,
+              else: apply!(acc, %{"action" => "destroy_subtype", "type" => type, "name" => name})
+          end)
+        end)
 
       clean =
         Enum.reduce(ms, clean, fn {n, m}, acc ->
           if cfg["types"][n]["manifest"] == m,
             do: acc,
             else: apply!(acc, %{"action" => "define", "manifest" => m})
+        end)
+
+      clean =
+        Enum.reduce(subtypes, clean, fn {{type, name}, definition}, acc ->
+          if Map.take(acc["subtypes"][type][name] || %{}, ~w(security workspace_allocatable)) == definition,
+            do: acc,
+            else: apply!(acc, Map.merge(definition, %{"action" => "define_subtype", "type" => type, "name" => name}))
         end)
 
       clean =
@@ -351,6 +426,20 @@ defmodule Curatorium.Snapshot do
                 "deny" => if(mode == "deny", do: [flag(p) | b], else: b)
               })
 
+            ["policy", "subtype-privileges", type, name, mode, p] when mode in ~w(allow deny) ->
+              true = value == "true"
+              d = acc["subtypes"][type][name]
+              a = d["allow_privileges"]
+              b = d["deny_privileges"]
+
+              apply!(acc, %{
+                "action" => "subtype_privilege",
+                "type" => type,
+                "name" => name,
+                "allow" => if(mode == "allow", do: [flag(p) | a], else: a),
+                "deny" => if(mode == "deny", do: [flag(p) | b], else: b)
+              })
+
             ["policy", "instance_messages", a, b] ->
               allow = Jason.decode!(value)
               true = is_boolean(allow)
@@ -367,6 +456,9 @@ defmodule Curatorium.Snapshot do
 
             ["policy", "hooks.json"] ->
               apply!(acc, %{"action" => "hooks", "targets" => Jason.decode!(value)})
+
+            ["subtypes" | _] ->
+              acc
 
             ["containers" | _] ->
               acc
@@ -415,6 +507,14 @@ defmodule Curatorium.Snapshot do
     end
   end
 
+  defp subtype_flags(files) do
+    for {path, "true"} <- files,
+        ["policy", "subtype-privileges", type, name, mode, p] <- [String.split(path, "/")],
+        reduce: %{} do
+      acc -> Map.update(acc, {{type, name}, mode}, [flag(p)], &[flag(p) | &1])
+    end
+  end
+
   defp rule_edges(files, field) do
     for {path, v} <- files,
         ["policy", ^field, a, b] <- [String.split(path, "/")],
@@ -456,6 +556,9 @@ defmodule Curatorium.Snapshot do
       [type] ->
         %{"type" => type}
 
+      [type, subtype] ->
+        %{"type" => type, "subtype" => if(subtype == "", do: nil, else: subtype)}
+
       [type, instance, storage] ->
         %{"type" => type, "instance" => instance, "registration" => storage}
     end
@@ -482,6 +585,35 @@ defmodule Curatorium.Snapshot do
       for {n, m} <- new_manifests,
           old_manifests[n] != m,
           do: %{"action" => "define", "manifest" => m}
+
+    old_subtypes = subtype_definitions(base)
+    new_subtypes = subtype_definitions(target)
+
+    subtype_defs =
+      for {{type, name} = key, definition} <- new_subtypes,
+          old_subtypes[key] != definition,
+          do: Map.merge(definition, %{"action" => "define_subtype", "type" => type, "name" => name})
+
+    subtype_destroy =
+      for {type, name} <- Map.keys(old_subtypes) -- Map.keys(new_subtypes),
+          do: %{"action" => "destroy_subtype", "type" => type, "name" => name}
+
+    old_sps = subtype_flags(base)
+    new_sps = subtype_flags(target)
+
+    subtype_ps =
+      for {type, name} = key <- Map.keys(new_subtypes),
+          old_a = Enum.sort(old_sps[{key, "allow"}] || []),
+          old_b = Enum.sort(old_sps[{key, "deny"}] || []),
+          a = Enum.sort(new_sps[{key, "allow"}] || []),
+          b = Enum.sort(new_sps[{key, "deny"}] || []),
+          {old_a, old_b} != {a, b},
+          do: %{
+            "action" => "subtype_privilege", "type" => type, "name" => name,
+            "allow" => a, "deny" => b,
+            "added_allow" => a -- old_a, "removed_allow" => old_a -- a,
+            "added_deny" => b -- old_b, "removed_deny" => old_b -- b
+          }
 
     old_ps = policy_flags(base, "privileges")
     new_ps = policy_flags(target, "privileges")
@@ -586,6 +718,6 @@ defmodule Curatorium.Snapshot do
         ],
         else: []
 
-    Enum.sort_by(defs ++ ps ++ edges ++ ip ++ ie ++ scheduler ++ hooks, &json/1) ++ ops
+    Enum.sort_by(defs ++ subtype_defs ++ subtype_destroy ++ subtype_ps ++ ps ++ edges ++ ip ++ ie ++ scheduler ++ hooks, &json/1) ++ ops
   end
 end

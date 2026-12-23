@@ -193,12 +193,24 @@ git --git-dir="${CURATORIUM_DATA:-data}/config.git" ls-tree -r approved
 
 #### 配信者用
 
-初期定義を格納するGitリポジトリはbootstrap.jsonから以下のコマンドで作成できる。特定用途の配信にはmanifests及びchangesをその用途に対応する範囲だけにしたJSONを渡す。既存の配信先bareリポジトリを指定すると配信履歴を継続する。ホスティング先へ approved branch を公開する。
+初期定義を格納するGitリポジトリはbootstrap.jsonから以下のコマンドで作成できる。特定用途の配信にはmanifests及びchangesをその用途に対応する範囲だけにしたJSONを渡す。既存の配信先bareリポジトリを指定すると配信履歴を継続する。配信者が手動で初期リポジトリを作成する場合は次を実行できる。
 
 ```sh
 mix run --no-start bin/export_distribution.exs -- data/bootstrap.json distribution.git
 git --git-dir=distribution.git push https://example.com/distribution.git refs/heads/approved
 ```
+
+#### curatorium-init の継続配信
+
+`yuriha-chan/curatorium` の main へのpush又は手動実行で、Actionsの **Update initial distribution** が `yuriha-chan/curatorium-init` をbare cloneし、正規化した初期定義を develop にpushする。配信候補の生成では `init_config.py --distribution` を使い、Podmanイメージの解決やruntimes.jsonの作成は行わない。配信元のapprovedにあるauthのoriginを維持する。配信コミットには生成元CuratoriumのコミットIDを記録し、同一内容の再生成では空コミットを作成しない。developとapprovedの履歴を引き継ぎ、force pushしない。
+
+初回の設定:
+
+1. GitHubでfine-grained PATを発行し、アクセス先を **curatorium-init のみ**、権限を **Contents: Read and write** にする。
+2. Curatoriumリポジトリの Settings → Secrets and variables → Actions に `CURATORIUM_INIT_TOKEN` として登録する。認証情報はpushステップだけに渡す。ワークフロー自身のGITHUB_TOKENはCuratoriumの読取専用である。
+3. curatorium-initのapprovedにブランチ保護/rulesetを設定し、PR経由の変更のみを許可し、直接pushへのバイパスとforce pushを無効にする。独立したレビュアーがいる場合は承認を必須とし、追加pushで承認を失効させる。単独の管理者がレビューする場合は必須承認数を設定せず、差分を確認して手動マージする。
+
+[develop → approved の比較・PR作成](https://github.com/yuriha-chan/curatorium-init/compare/approved...develop?expand=1) で候補の実装と権限等をレビューし、承認した内容を **Create a merge commit** で反映する。配信履歴の祖先を保持するためsquash/rebaseは使用しない。Actionsはapprovedを更新せず、PRの作成・レビュー・マージを自動実行しない。利用側では引き続き `refs/heads/approved` を登録し、承認済み配信だけを取得する。
 
 初期構成の配信祖先を初回起動時から含める場合は、インフラメンテナが発行済みブランチのbundleとコミットIDを指定できる。ローカルbootstrapと配信スナップショットがauthのorigin以外で一致しない場合は起動しない。
 

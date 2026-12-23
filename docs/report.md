@@ -101,3 +101,7 @@ Elixirの`mix test --no-start`は44件成功。Policyの所属不変・存在検
 ## モデル能力とコンテキスト再構成
 
 Python unittestは76件中75件成功、1件スキップ。モデル・APIによるロール変換、末尾instructionsの更新時の入力不変性、実ルートに基づくinstructionsの許可、混在するResponses outputの順序、通常応答のreasoningの保存と再投入、先行入力の変更とモデル切替、ツール結果の既存上限を確認した。LLM事業者の実エンドポイントによるreasoningの検証結果とキャッシュヒット率は未測定である。DeepSeekのResponses互換経路のprefix検証特性は未確認としている。
+
+## 初期構成配信
+
+`test/distribution_test.sh` でPodmanを使わない初期定義生成、承認済みbranchの不変性、候補の祖先、公開originの維持、同一内容の再生成、レビュー後のマージコミットへの追従、approvedの完全な履歴を含むGit bundleの検証を確認した。GitHub Actionsでの実行と、別リポジトリへの認証済みpushは未検証である。

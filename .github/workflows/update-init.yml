@@ -1,0 +1,53 @@
+name: Update initial distribution
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: curatorium-init-develop
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'yuriha-chan/curatorium' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18.3'
+      - name: Install dependencies
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+          mix compile
+      - name: Generate distribution candidate
+        run: |
+          git clone --bare https://github.com/yuriha-chan/curatorium-init.git "$RUNNER_TEMP/distribution.git"
+          bin/update_distribution "$RUNNER_TEMP/distribution.git"
+      - name: Push develop
+        env:
+          CURATORIUM_INIT_TOKEN: ${{ secrets.CURATORIUM_INIT_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          : "${CURATORIUM_INIT_TOKEN:?Configure the CURATORIUM_INIT_TOKEN repository secret}"
+          askpass=$(mktemp)
+          trap 'rm -f "$askpass"' EXIT
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$CURATORIUM_INIT_TOKEN"' > "$askpass"
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+          git --git-dir="$RUNNER_TEMP/distribution.git" push \
+            https://x-access-token@github.com/yuriha-chan/curatorium-init.git \
+            refs/heads/develop:refs/heads/develop
+          printf '%s\n' '[Review develop → approved](https://github.com/yuriha-chan/curatorium-init/compare/approved...develop?expand=1)' >> "$GITHUB_STEP_SUMMARY"

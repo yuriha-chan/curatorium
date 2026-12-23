@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(realpath "$1")
+cd "$(dirname "$0")/.."
+source_commit=$(git rev-parse HEAD)
+origin=$(git --git-dir="$repo" show refs/heads/approved:containers/auth/src/auth_config.json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["origin"])')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+python3 bin/init_config.py --distribution --origin "$origin" --output "$work/bootstrap.json"
+mix run --no-start bin/export_distribution.exs -- "$work/bootstrap.json" "$repo" develop "$source_commit"

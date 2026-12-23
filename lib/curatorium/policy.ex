@@ -1,12 +1,12 @@
 defmodule Curatorium.Policy do
-  @actions ~w(define state privilege access message_access scheduler build instantiate destroy_instance instance_privilege instance_access instance_message_access hooks)
+  @actions ~w(define state privilege access message_access scheduler build instantiate destroy_instance instance_privilege instance_access instance_message_access hooks define_subtype destroy_subtype subtype_privilege)
   @privileges Enum.flat_map(@actions, &["propose:" <> &1, "approve:" <> &1]) ++ ~w(review inspect inspect:design events:read events:stream instantiate destroy_instance discussion:read discussion:comment discussion:amend proposal:merge remote:read remote:import remote:propose)
   def privileges, do: @privileges
   def actions, do: @actions
   def name?(name), do: is_binary(name) and byte_size(name) <= 255 and Regex.match?(~r/\A[a-z][a-z0-9-]*\z/, name)
   def filename?(name), do: is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/, name)
   def token, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-  def empty, do: %{"types" => %{}, "containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [],
+  def empty, do: %{"types" => %{}, "subtypes" => %{}, "containers" => %{}, "privileges" => %{}, "access" => [], "messages" => [],
     "instance_access" => [], "instance_messages" => [], "retired" => %{}, "scheduler" => nil, "hooks" => []}
 
   def address(type, "default"), do: type
@@ -16,15 +16,29 @@ defmodule Curatorium.Policy do
   def target(name) when is_binary(name), do: name
   def target(_), do: nil
   def container(cfg, key) do
-    if instance = cfg["containers"][key], do: Map.merge(cfg["types"][instance["type"]], instance)
+    if instance = cfg["containers"][key] do
+      definition = Map.merge(cfg["types"][instance["type"]], instance)
+      subtype = subtype(cfg, instance["type"], instance["subtype"])
+      Map.put(definition, "subtype_definition", subtype)
+    end
   end
   def containers(cfg), do: Map.new(cfg["containers"], fn {key, _} -> {key, container(cfg, key)} end)
   def identity(cfg, key) do
     case cfg["containers"][key] do
       nil -> nil
-      d -> %{"type" => d["type"], "instance" => d["instance"], "id" => d["generation"]}
+      d -> %{"type" => d["type"], "instance" => d["instance"], "id" => d["generation"], "subtype" => d["subtype"]}
     end
   end
+  def subtype(cfg, type, name), do: get_in(cfg, ["subtypes", type, name])
+  def security_models(cfg, key) do
+    if d = container(cfg, key) do
+      [d["manifest"]["security"]] ++
+        if(d["subtype_definition"], do: [d["subtype_definition"]["security"]], else: [])
+    else
+      []
+    end
+  end
+
   def service_scopes(manifest), do: Map.get(manifest, "scopes", ["basic"])
   defp scopes?(scopes), do: is_list(scopes) and scopes != [] and Enum.all?(scopes, &name?/1)
   defp scope_list(change), do: Map.get(change, "scope", ["basic"])
@@ -32,6 +46,7 @@ defmodule Curatorium.Policy do
   # Missing scope denotes basic at the persisted declaration boundary.
   def normalize_access(cfg) do
     cfg
+    |> Map.put_new("subtypes", %{})
     |> Map.update!("access", fn edges ->
       Enum.map(edges, fn
         [from, to] -> [from, to, ["basic"]]
@@ -76,17 +91,21 @@ defmodule Curatorium.Policy do
     end
   end
   defp matches?(selector, instance), do: selector["type"] == instance["type"] and
+    (not Map.has_key?(selector, "subtype") or selector["subtype"] == instance["subtype"]) and
     (selector["instance"] == nil or selector["instance"] == instance["instance"])
   defp selector?(cfg, %{"type" => t} = selector) do
     name?(t) and cfg["types"][t] != nil and
-      (map_size(selector) == 1 or (map_size(selector) == 2 and name?(selector["instance"]) and
-        Map.has_key?(cfg["containers"], address(t, selector["instance"]))))
+      (map_size(selector) == 1 or (map_size(selector) == 2 and
+        ((name?(selector["instance"]) and Map.has_key?(cfg["containers"], address(t, selector["instance"]))) or
+         (Map.has_key?(selector, "subtype") and
+          (selector["subtype"] == nil or subtype(cfg, t, selector["subtype"]) != nil)))))
   end
   defp selector?(_, _), do: false
+  defp specific?(selector), do: Map.has_key?(selector, "instance") or Map.has_key?(selector, "subtype")
   defp delegable?(p), do: p in @privileges and
     (String.starts_with?(p, "propose:") or p in ~w(inspect:design events:read events:stream instantiate destroy_instance discussion:read discussion:comment discussion:amend proposal:merge remote:read remote:import remote:propose))
   defp new_instance(type, instance, running), do: %{"type" => type, "instance" => instance,
-    "generation" => token(), "storage" => token(), "running" => running, "allow_privileges" => [], "deny_privileges" => []}
+    "subtype" => nil, "generation" => token(), "storage" => token(), "running" => running, "allow_privileges" => [], "deny_privileges" => []}
   defp renew_instances(cfg, type) do
     Map.update!(cfg, "containers", fn instances ->
       Map.new(instances, fn {key, d} ->
@@ -97,8 +116,10 @@ defmodule Curatorium.Policy do
   def active?(cfg, name), do: match?(%{"running" => true}, cfg["containers"][name])
   def privileged?(cfg, name, privilege) do
     if d = cfg["containers"][name] do
-      privilege not in d["deny_privileges"] and
-        (privilege in d["allow_privileges"] or privilege in Map.get(cfg["privileges"], d["type"], []))
+      sub = subtype(cfg, d["type"], d["subtype"]) || %{}
+      denied = d["deny_privileges"] ++ Map.get(sub, "deny_privileges", [])
+      allowed = d["allow_privileges"] ++ Map.get(sub, "allow_privileges", []) ++ Map.get(cfg["privileges"], d["type"], [])
+      privilege not in denied and privilege in allowed
     else
       false
     end
@@ -162,13 +183,22 @@ defmodule Curatorium.Policy do
     end)
   end
 
+  defp workspace_manifest(manifest, sub) do
+    if sub && Map.has_key?(sub, "workspace_allocatable") do
+      envelope = Map.filter(sub["workspace_allocatable"], fn {path, mode} -> allocated?(manifest, path, mode) end)
+      Map.put(manifest, "workspace_allocatable", envelope)
+    else
+      manifest
+    end
+  end
+
   defp static_workspace(m, instance) do
     rules = Map.get(m, "workspace", %{})
     Map.get(rules, instance, Map.get(rules, "*", %{}))
   end
 
   def workspace_mounts(d) do
-    manifest = d["manifest"]
+    manifest = workspace_manifest(d["manifest"], d["subtype_definition"])
     static = static_workspace(manifest, d["instance"])
     selected = Map.get(d, "workspace_allocation", %{})
     # A definition replacement may narrow the approved directory envelope.
@@ -236,6 +266,9 @@ defmodule Curatorium.Policy do
 
   def apply_change(cfg, %{"action" => "define", "manifest" => m} = c) when map_size(c) == 2 do
     if manifest?(m) and
+       Enum.all?(Map.get(Map.get(cfg, "subtypes", %{}), m["name"], %{}), fn {_, d} ->
+         Enum.all?(Map.get(d, "workspace_allocatable", %{}), fn {path, mode} -> allocated?(m, path, mode) end)
+       end) and
        not Enum.any?(cfg["types"], fn {n, d} ->
          n != m["name"] and m["endpoint"] != nil and d["manifest"]["endpoint"] == m["endpoint"]
        end) and (m["name"] != "root" or (m["kind"] == "task" and m["endpoint"] == "admin" and not m["shared"])) and
@@ -258,6 +291,54 @@ defmodule Curatorium.Policy do
       {:ok, renew_instances(cfg, type)}
     else
       {:error, "invalid_manifest"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "define_subtype", "type" => type, "name" => name, "security" => security} = c) do
+    m = cfg["types"][type]["manifest"]
+    envelope = Map.get(c, "workspace_allocatable")
+    if Map.drop(c, ~w(action type name security workspace_allocatable)) == %{} and
+       name?(type) and name?(name) and is_map(m) and is_binary(security) and String.trim(security) != "" and
+       (not Map.has_key?(c, "workspace_allocatable") or
+         (mounts?(envelope) and Enum.all?(envelope, fn {path, mode} -> allocated?(m, path, mode) end))) do
+      existing = subtype(cfg, type, name) || %{"allow_privileges" => [], "deny_privileges" => []}
+      definition = existing |> Map.delete("workspace_allocatable") |> Map.merge(Map.take(c, ~w(security workspace_allocatable)))
+      subtypes = Map.get(cfg, "subtypes", %{})
+      next = Map.put(cfg, "subtypes", Map.put(subtypes, type, Map.put(Map.get(subtypes, type, %{}), name, definition)))
+      next = update_in(next["containers"], fn instances ->
+        Map.new(instances, fn {key, d} ->
+          changed = d["type"] == type and d["subtype"] == name and
+            workspace_mounts(container(cfg, key)) != workspace_mounts(container(next, key))
+          {key, if(changed, do: Map.put(d, "generation", token()), else: d)}
+        end)
+      end)
+      {:ok, next}
+    else
+      {:error, "invalid_subtype"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "destroy_subtype", "type" => type, "name" => name} = c) when map_size(c) == 3 do
+    if subtype(cfg, type, name) != nil and
+       not Enum.any?(cfg["containers"], fn {_, d} -> d["type"] == type and d["subtype"] == name end) do
+      remaining = Map.delete(cfg["subtypes"][type], name)
+      definitions = if remaining == %{}, do: Map.delete(cfg["subtypes"], type), else: Map.put(cfg["subtypes"], type, remaining)
+      cfg = Map.put(cfg, "subtypes", definitions)
+      cfg = Enum.reduce(~w(instance_access instance_messages), cfg, fn field, acc ->
+        Map.update!(acc, field, fn rules -> Enum.reject(rules, fn r ->
+          Enum.any?([r["from"], r["to"]], &(&1["type"] == type and &1["subtype"] == name))
+        end) end)
+      end)
+      {:ok, cfg}
+    else
+      {:error, "subtype_in_use_or_missing"}
+    end
+  end
+  def apply_change(cfg, %{"action" => "subtype_privilege", "type" => type, "name" => name, "allow" => allow, "deny" => deny} = c) when map_size(c) == 5 do
+    if subtype(cfg, type, name) != nil and is_list(allow) and is_list(deny) and
+       Enum.all?(allow, &delegable?/1) and Enum.all?(deny, &(&1 in @privileges)) do
+      {:ok, update_in(cfg, ["subtypes", type, name], &Map.merge(&1,
+        %{"allow_privileges" => Enum.uniq(allow), "deny_privileges" => Enum.uniq(deny)}))}
+    else
+      {:error, "invalid_subtype_privileges"}
     end
   end
   def apply_change(cfg, %{"action" => "state", "name" => n, "running" => r} = c) when map_size(c) == 3 do
@@ -306,17 +387,20 @@ defmodule Curatorium.Policy do
   end
   def apply_change(cfg, %{"action" => "instantiate", "type" => type, "instance" => instance} = c) do
     m = cfg["types"][type]["manifest"]
+    sub = subtype(cfg, type, c["subtype"])
+    effective = if is_map(m), do: workspace_manifest(m, sub), else: m
     allocation = Map.get(c, "workspace", %{})
-    if Enum.all?(Map.keys(c), &(&1 in ~w(action type instance workspace title))) and
+    if Enum.all?(Map.keys(c), &(&1 in ~w(action type instance workspace title subtype))) and
+       (c["subtype"] == nil or (name?(c["subtype"]) and sub != nil)) and
        name?(type) and name?(instance) and is_map(m) and m["instantiable"] == true and
        not Map.has_key?(cfg["containers"], address(type, instance)) and
        (not Map.has_key?(c, "title") or title?(c["title"])) and
        mounts?(allocation) and
-       Enum.all?(allocation, fn {path, mode} -> allocated?(m, path, mode) end) and
+       Enum.all?(allocation, fn {path, mode} -> allocated?(effective, path, mode) end) and
        Enum.all?(allocation, fn {path, _} ->
          not Enum.any?(static_workspace(m, instance), fn {root, _} -> beneath?(root, path) or beneath?(path, root) end)
        end) do
-      d = new_instance(type, instance, true) |> Map.put("workspace_allocation", allocation)
+      d = new_instance(type, instance, true) |> Map.put("subtype", c["subtype"]) |> Map.put("workspace_allocation", allocation)
       d = if c["title"], do: Map.put(d, "title", c["title"]), else: d
       {:ok, put_in(cfg, ["containers", address(type, instance)], d)}
     else
@@ -351,7 +435,7 @@ defmodule Curatorium.Policy do
   def apply_change(cfg, %{"action" => "instance_access", "from" => f, "to" => t, "allow" => a} = c) do
     scopes = scope_list(c)
     if Map.drop(c, ~w(action from to allow scope)) == %{} and selector?(cfg, f) and selector?(cfg, t) and
-       (f["instance"] != nil or t["instance"] != nil) and a in [true, false, nil] and scopes?(scopes) and
+       (specific?(f) or specific?(t)) and a in [true, false, nil] and scopes?(scopes) and
        cfg["types"][t["type"]]["manifest"]["kind"] == "service" and
        (a == nil or scopes -- service_scopes(cfg["types"][t["type"]]["manifest"]) == []) do
       {same, others} = Enum.split_with(cfg["instance_access"], &(&1["from"] == f and &1["to"] == t))
@@ -366,7 +450,7 @@ defmodule Curatorium.Policy do
     end
   end
   def apply_change(cfg, %{"action" => "instance_message_access", "from" => f, "to" => t, "allow" => a} = c) when map_size(c) == 4 do
-    if selector?(cfg, f) and selector?(cfg, t) and (f["instance"] != nil or t["instance"] != nil) and a in [true, false, nil] do
+    if selector?(cfg, f) and selector?(cfg, t) and (specific?(f) or specific?(t)) and a in [true, false, nil] do
       rules = Enum.reject(cfg["instance_messages"], &(&1["from"] == f and &1["to"] == t))
       {:ok, Map.put(cfg, "instance_messages", if(a == nil, do: rules, else: [Map.take(c, ~w(from to allow)) | rules]))}
     else

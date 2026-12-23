@@ -1,6 +1,6 @@
 # サブタイプ仕様
 
-この文書は実装対象の仕様を定める。フレームワークへの実装は未着手である。
+この文書はサブタイプのセキュリティ契約と所属・構成管理の仕様を定める。
 
 ## 意味と責任
 
@@ -55,4 +55,15 @@ subtypeの省略と明示的なnullは区別する。instanceとsubtypeの併記
 
 インスタンスの所属は登録情報として永続化し、再起動で維持する。生成・削除は既存のライフサイクル操作の扱いに従う。サブタイプ定義・ACL・認証済み所属・実効権限はinspect可能な設計情報に含める。
 
-具体的な変更action名、保存パス及びデータベース構造は、既存のPolicy・snapshot・Coreの責任分担に沿って実装時に定める。
+### 操作と保存形式
+
+- `define_subtype`は`type`、`name`、非空の`security`、任意の`workspace_allocatable`を受け付ける。実装属性は受け付けない。再定義は既存のprivilege設定を保持する。
+- `destroy_subtype`は`type`、`name`を指定する。所属登録がない場合にのみ削除する。
+- `subtype_privilege`は`type`、`name`、`allow`、`deny`を指定する。承認権限・reviewを許可へ委譲できない。
+- `instantiate`は任意の`subtype`を受け付ける。省略又はnullは直接所属である。`instance_access`と`instance_message_access`の両端でサブタイプセレクタを指定できる。
+
+各変更は同名の`propose:`及び`approve:`権限で認可する。サブタイプ削除で関連ACLを撤回する場合は、その意味的差分に対応するACL変更権限も必要になる。
+
+Gitでは`subtypes/<type>/<name>/manifest.json`に割当範囲、同ディレクトリの`security.md`に追加モデル、`policy/subtype-privileges/<type>/<name>/<allow|deny>/`に権限フラグを保存する。ACLパスのセレクタは`type~subtype`、直接所属は`type~`、個別登録は`type~instance~storage`で区別する。所属はSQLiteの構成JSONにある登録情報として保存し、Gitへの所属定義の追加だけでは登録や私有データを生成しない。
+
+初期agent-managerのcreate・spawn・forkは`subtype`及び`shell_subtype`を明示指定できる。shell_createも任意の`subtype`を受け付ける。省略時に親会話の所属を継承しない。

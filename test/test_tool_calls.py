@@ -74,7 +74,7 @@ class NativeToolsTest(unittest.TestCase):
         self.assertEqual(outcome["history"], items)
         self.assertEqual(outcome["calls"], [{"id": "call_1", "name": "shell", "arguments": {"command": "pwd"}}])
         output = [conversation.tool_items({"id":1,"call":{"id":"call_1","name":"shell","arguments":{}},"result":'{"ok":true}',"model":{"provider":None,"model":None,"context":None}}, {})[-1]]
-        self.assertEqual(output, [{"type": "function_call_output", "call_id": "call_1", "output": '{"ok":true}'}])
+        self.assertEqual(output, [{"type": "function_call_output", "call_id": "call_1", "output": '[message 1]\n{"ok":true}'}])
         follow = providers.responses_payload("model", MESSAGES + outcome["history"] + output, TOOLS, False)
         self.assertEqual(follow["input"][2:4], items)
         self.assertEqual(follow["input"][-1], output[0])
@@ -102,7 +102,8 @@ class NativeToolsTest(unittest.TestCase):
             self.assertEqual(outcome["history"][0]["content"], body)
             self.assertEqual(outcome["history"][0]["reasoning_content"], "r")
             outputs = conversation.tool_items({"id":1,"call":call,"result":'{"ok":[]}',"fallback":True}, {})
-            self.assertEqual(outputs[0]["role"], "user")
+            self.assertEqual(outputs[0]["role"], "assistant")
+            self.assertIn("[message 1]", outputs[-1]["content"])
             # A native call takes precedence over any leaked textual DSML.
             native = providers.chat_completion(chat_response({
                 "content": body, "tool_calls": [{"id": "real", "type": "function",
@@ -123,15 +124,15 @@ class NativeToolsTest(unittest.TestCase):
             conversation.append(cid, {"role":"user","content":"Inspect."})
             reasoning={"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"private-reasoning"}
             conversation.append(cid, {"call":{"id":"call_a","name":"shell","arguments":{"command":"pwd"}},"result":"ok","reasoning":[reasoning],"model":{k:route.get(k) for k in ("provider","model","context")}})
-            same=conversation.inputs(cid,route,"prompt",{})
+            same=conversation.context_request(cid,route,"prompt",{})["input"]
             self.assertIn(reasoning,same)
             self.assertTrue(llm.valid_responses_input(same))
-            switched=conversation.inputs(cid,other,"prompt",{})
+            switched=conversation.context_request(cid,other,"prompt",{})["input"]
             self.assertNotIn("private-reasoning",json.dumps(switched))
             self.assertTrue(llm.valid_responses_input(switched))
             self.assertIn("Inspect.",json.dumps(switched))
             workspace.write_file(conversation.context_path(cid),b"!messages[2-]\n")
-            self.assertNotIn("Inspect.",json.dumps(conversation.inputs(cid,other,"prompt",{})))
+            self.assertNotIn("Inspect.",json.dumps(conversation.context_request(cid,other,"prompt",{})["input"]))
 
     def test_model_route_change_and_context_retention(self):
         route = llm.route_reference({"provider": "opencode-go", "model": "a"})
@@ -148,7 +149,7 @@ class NativeToolsTest(unittest.TestCase):
             for n in range(26):
                 conversation.append(cid,{"role":"user","content":f"Request {n}"})
             self.assertEqual(len(conversation.history(cid)),26)
-            self.assertIn("Request 25",json.dumps(conversation.inputs(cid,replacement,"prompt",{})))
+            self.assertIn("Request 25",json.dumps(conversation.context_request(cid,replacement,"prompt",{})["input"]))
 
     def test_protocol_routing_and_stateless_contract(self):
         go = providers.GO + "/openai/v1/chat/completions"

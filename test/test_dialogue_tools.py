@@ -28,7 +28,7 @@ class DialogueToolsTest(unittest.TestCase):
 
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"widget_spec", "shell", "definition", "propose", "proposal_review", "service", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
     def test_shell_writes_and_reads_private_workspace(self):
@@ -88,7 +88,7 @@ class DialogueToolsTest(unittest.TestCase):
         ]
         with patch("dialogue_tools.service", side_effect=responses) as service, \
              patch("dialogue_tools.rpc", side_effect=[{"ok": 2}, {"ok": 3}, {"ok": 4}, {"ok": 5}]) as rpc:
-            answer = dialogue_turn(lambda: [], {}, {}, 1, "conversation")
+            answer = dialogue_turn(lambda: {"input": []}, {}, {}, 1, "conversation")
         self.assertEqual(answer["ok"]["text"], "done")
         self.assertEqual(service.call_args_list[1].args, ("agent-manager", {"op":"shell","request":{"op":"run","command":"printf hello","title":title}}))
         self.assertEqual(service.call_args_list[1].kwargs, {"parent": 2})

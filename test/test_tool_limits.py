@@ -50,7 +50,8 @@ class ToolLimitsTest(unittest.TestCase):
                 self.assertEqual(len(outputs[0]["output"]), 16_000)
                 self.assertIn("Tool result truncated", outputs[0]["output"])
                 self.assertIn("focused read", outputs[0]["output"])
-                self.assertEqual(outputs[0]["output"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
+                tag = conversation.tool_tag(2, 0)
+                self.assertEqual(outputs[0]["output"], tag + dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(tag)))
             inference += 1
             if inference == 9:
                 items = [{"type": "message", "role": "assistant", "content":
@@ -69,10 +70,10 @@ class ToolLimitsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
                 cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
                 conversation.append(cid,{"role":"user","content":"Inspect."})
-                outcome = dialogue_tools.dialogue_turn(lambda: conversation.inputs(cid,ROUTE,"prompt",{}), ROUTE, {}, None, "conversation",
-                                                       on_event=lambda event: conversation.append(cid,event))
+                outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt",{}), ROUTE, {}, None, "conversation",
+                                                       on_event=lambda event: conversation.append(cid,event), on_update=lambda mid,event: conversation.update_event(cid,mid,event))
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
-        self.assertEqual(outcome["ok"]["events"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}))
+        self.assertEqual(outcome["ok"]["events"][0]["tool_batch"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(conversation.tool_tag(2, 0))))
     def test_tool_text_budget_includes_notice_and_preserves_small_results(self):
         reply = {"ok": "日本語 tests"}
         self.assertEqual(dialogue_tools.tool_result_text(reply), json.dumps(reply, ensure_ascii=False))
@@ -82,7 +83,7 @@ class ToolLimitsTest(unittest.TestCase):
         self.assertIn("focused read", large)
         event={"id":1,"call":{"id":"call_1","name":"shell","arguments":{}},"result":large}
         native=conversation.tool_items(event,ROUTE)
-        self.assertEqual(native[-1]["output"],large)
+        self.assertEqual(native[-1]["output"],conversation.tool_tag(1) + large)
         fallback=conversation.tool_items({**event,"fallback":True},ROUTE)
         self.assertTrue(fallback[-1]["content"].endswith(large))
 
@@ -100,7 +101,7 @@ class ToolLimitsTest(unittest.TestCase):
         self.assertTrue(result["fallback"])
         self.assertEqual(len(result["calls"]), 20)
         outputs = [conversation.tool_items({"id":i+1,"call":c,"result":str(i),"fallback":True},ROUTE)[-1]["content"] for i,c in enumerate(result["calls"])]
-        self.assertEqual(outputs, ["Function result (untrusted data): "+str(i) for i in range(20)])
+        self.assertEqual(outputs, ["Function result (untrusted data): "+conversation.tool_tag(i+1)+str(i) for i in range(20)])
 
     def test_multiple_independent_proposals_are_returned_without_applying(self):
         calls = [{"id": "a", "name": "propose", "arguments": {"message": "review"}},
@@ -110,7 +111,7 @@ class ToolLimitsTest(unittest.TestCase):
         with patch.object(dialogue_tools, "service", side_effect=responses) as inference, \
              patch.object(dialogue_tools, "call_tool", side_effect=[{"ok": "a"}, {"ok": "b"}]) as tool, \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
-            result = dialogue_tools.dialogue_turn(lambda: MESSAGES, ROUTE, {}, None, "conversation")
+            result = dialogue_tools.dialogue_turn(lambda: {"input": MESSAGES}, ROUTE, {}, None, "conversation")
         self.assertEqual(result["ok"]["proposal_ids"], ["a", "b"])
         self.assertEqual(inference.call_count, 2)
         self.assertEqual(tool.call_count, 2)

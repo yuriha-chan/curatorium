@@ -148,6 +148,25 @@ defmodule Curatorium.SnapshotTest do
     assert restored["instance_messages"] == []
   end
 
+  test "no-op snapshots preserve subtype member generations and allocated mounts" do
+    cfg = config()
+    manifest = Map.put(cfg["types"]["worker"]["manifest"], "workspace_allocatable", %{"project" => "rw"})
+    cfg =
+      cfg
+      |> apply!(%{"action" => "define", "manifest" => manifest})
+      |> define_subtype("restricted", %{"workspace_allocatable" => %{"project" => "ro"}})
+      |> apply!(%{
+        "action" => "instantiate", "type" => "worker", "instance" => "member",
+        "subtype" => "restricted", "workspace" => %{"project/work" => "ro"}
+      })
+
+    assert Policy.workspace_mounts(Policy.container(cfg, "worker/member")) == %{"project/work" => "ro"}
+    assert {:ok, restored} = Snapshot.transition(cfg, Snapshot.files(cfg), [], %{}, %{})
+    assert restored["containers"] == cfg["containers"]
+    assert Policy.workspace_mounts(Policy.container(restored, "worker/member")) == %{"project/work" => "ro"}
+    assert Snapshot.changes(cfg, restored, []) == []
+  end
+
   test "parent and subtype workspace narrowing restores under the target parent bounds" do
     cfg = config()
     manifest = Map.put(cfg["types"]["worker"]["manifest"], "workspace_allocatable", %{"project" => "rw"})

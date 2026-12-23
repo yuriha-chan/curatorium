@@ -1,4 +1,6 @@
 import json
+from collections import Counter
+from difflib import SequenceMatcher, unified_diff
 
 from sdk import endpoint, rpc, service, result, authenticate
 
@@ -64,14 +66,67 @@ state it as a specific question rather than an established finding. If there are
 say so. Do not execute code or decide approval. Review the change set once as a whole."""
 
 
-def review_definition(definition, include_implementation):
-    if definition is None or include_implementation:
-        return definition
-    manifest = definition["manifest"]
+def manifest_metadata(manifest):
     metadata = {k: v for k, v in manifest.items() if k not in ("files", "build")}
     if "build" in manifest:
         metadata["build"] = {"network": manifest["build"]["network"]}
-    return {"manifest": metadata}
+    return metadata
+
+
+def review_definition(definition, include_implementation):
+    if definition is None or include_implementation:
+        return definition
+    return {"manifest": manifest_metadata(definition["manifest"])}
+
+
+def implementation_files(manifest):
+    files = {"src/" + name: text for name, text in manifest["files"].items()}
+    if "build" in manifest:
+        build = manifest["build"]
+        files["Containerfile"] = build["containerfile"]
+        files.update({"context/" + name: text for name, text in build["context"].items()})
+    return files
+
+
+def clean_diff(before, after, path):
+    def lf_lines(text):
+        *complete, last = text.split("\n")
+        return [line + "\n" for line in complete] + ([last] if last else [])
+
+    a, b = lf_lines(before), lf_lines(after)
+    ac, bc = Counter(a), Counter(b)
+    anchors = {line for line, count in ac.items() if count == bc[line] == 1 and line.strip()}
+    if [line for line in a if line in anchors] != [line for line in b if line in anchors]:
+        return None
+    operations = SequenceMatcher(None, a, b).get_opcodes()
+    for index, (tag, start, end, _, _) in enumerate(operations):
+        if tag == "equal":
+            if 0 < index < len(operations) - 1 and not any(line in anchors for line in a[start:end]):
+                return None
+        elif any(line in anchors for line in a[start:end]):
+            return None
+    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in unified_diff(a, b, fromfile="a/" + path, tofile="b/" + path))
+
+
+def definition_comparison(before, after):
+    if before is None:
+        return {"format": "added"}
+    previous = {"format": "previous", "manifest": before}
+    a, b = implementation_files(before), implementation_files(after)
+    changes = {}
+    for path in sorted(a.keys() & b.keys()):
+        if a[path] != b[path]:
+            patch = clean_diff(a[path], b[path], path)
+            if patch is None:
+                return previous
+            changes[path] = patch
+    diff = {"format": "diff", "before_metadata": manifest_metadata(before),
+            "modified_files": changes, "added_files": sorted(b.keys() - a.keys()),
+            "deleted_files": {path: a[path] for path in sorted(a.keys() - b.keys())}}
+    def size(data):
+        return len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    return diff if size(diff) < size(previous) else previous
 
 
 def review(proposal_id, language=None, length=None, commit=None, include_related_implementation=False):
@@ -84,6 +139,11 @@ def review(proposal_id, language=None, length=None, commit=None, include_related
     if proposal["stale"] or proposal["epoch"] != status["epoch"]:
         return {"error": "stale_proposal"}
     changes = proposal["changes"]
+    proposed_definitions = {change["manifest"]["name"]: change["manifest"] for change in changes
+                            if change["action"] == "define"}
+    before_definitions = proposal["before_definitions"]
+    comparisons = {name: definition_comparison(before_definitions.get(name), manifest)
+                   for name, manifest in proposed_definitions.items()}
     names = set()
     for change in changes:
         for key in ("name", "type", "from", "to"):
@@ -107,14 +167,20 @@ def review(proposal_id, language=None, length=None, commit=None, include_related
         if source in affected or target in affected:
             names.update((source, target))
     definitions = {name: review_definition(result(rpc("definition", name=name)), include_related_implementation)
-                   for name in sorted(names)}
-    if not include_related_implementation:
-        proposal = {k: v for k, v in proposal.items() if k != "before_definitions"}
+                   for name in sorted(names - proposed_definitions.keys())}
+    proposal = {k: v for k, v in proposal.items() if k != "before_definitions"}
     context = json.dumps({"proposal": proposal, "configuration": status, "related_definitions": definitions,
+                          "definition_comparisons": comparisons,
                           "review_preferences": {"language": language, "length": length}}, ensure_ascii=False)
     prompt = AUDIT_PROMPT + "\nFollow the administrator's review language and length preferences in review_preferences when provided."
+    prompt += ("\nFor every proposed definition, the complete proposed manifest is in proposal.changes. "
+               "definition_comparisons describes its base: added means no prior definition; previous gives the complete "
+               "prior manifest; diff gives prior non-implementation metadata, unified diffs (prior to proposed), added "
+               "file paths and deleted file contents. Files not listed in a diff are unchanged. "
+               "Implementation paths are src/<file>, Containerfile and context/<path>. Use both the comparison and "
+               "the complete proposed definition to evaluate actual changes.")
     if not include_related_implementation:
-        prompt += "\nRelated current definitions include security models and metadata only. Proposed implementation is included. Use related service contracts as premises and identify specific missing evidence rather than inventing findings."
+        prompt += "\nOther related current definitions include security models and metadata only. Use related service contracts as premises and identify specific missing evidence rather than inventing findings."
     started = rpc("activity", title="構成変更をレビュー", state="start").get("ok")
     try:
         advice = result(service("llm", {"op": "complete", "messages": [

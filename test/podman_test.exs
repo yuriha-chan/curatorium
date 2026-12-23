@@ -20,7 +20,7 @@ defmodule Curatorium.PodmanTest do
       {:ok, cfg} = Curatorium.Policy.apply_change(cfg, %{"action" => "define", "manifest" => m})
       cfg
     end)
-    cfg = Map.put(cfg, "access", [["shell", "http"], ["worker", "http"], ["dialogue", "llm"]])
+    cfg = Map.put(cfg, "access", [["shell", "http", ["basic"]], ["worker", "http", ["basic"]], ["dialogue", "llm", ["basic"]]])
     assert Curatorium.Runtime.proxy_enabled?(cfg, "shell")
     assert Curatorium.Runtime.proxy_enabled?(cfg, "worker")
     refute Curatorium.Runtime.proxy_enabled?(cfg, "dialogue")

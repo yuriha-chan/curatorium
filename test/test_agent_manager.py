@@ -19,7 +19,7 @@ from sdk import Cancellation
 class AgentManagerTest(unittest.TestCase):
     def test_project_allocations_and_message_authority(self):
         with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(manager,"provision"), patch.object(manager,"kick"):
-            user = {"type":"dialogue","instance":"default","id":"generation"}
+            user = {"type":"dialogue","instance":"default","id":"generation","scope":["admin"]}
             self.assertEqual(manager.handle(user,{"op":"project_create","name":"project-a","title":"Project A"}),{"ok":"project-a"})
             parent = manager.create(title="Research",project="project-a")["ok"]
             owner = manager.get_agent(parent)
@@ -40,7 +40,7 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(manager.get_agent(isolated)["mounts"],{
                 "context/common":"ro", f"conversation/{isolated}":"rw", f"attachment/{isolated}":"ro"})
             outside = manager.create(title="Other")["ok"]
-            child_identity={"type":"agent","instance":f"a-{child}","id":"generation"}
+            child_identity={"type":"agent","instance":f"a-{child}","id":"generation","scope":["basic"]}
             self.assertEqual(manager.handle(child_identity,{"op":"send_message","to":outside,"text":"secret"}),{"error":"agent_access_denied"})
             self.assertEqual(manager.handle(child_identity,{"op":"send_message","to":parent,"text":"result"}),{"ok":True})
             with manager.database() as db:
@@ -54,7 +54,7 @@ class AgentManagerTest(unittest.TestCase):
 
     def test_dialogue_does_not_forward_auth_or_cancel_on_disconnect(self):
         req={"op":"chat","conversation":1,"text":"hi","session":"credential","sudo":"token"}
-        with patch.object(dialogue,"authenticate",return_value={"authenticated":True}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:
+        with patch.object(dialogue,"authenticate",return_value={"ok":{"authenticated":True}}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:
             self.assertEqual(dialogue.handle(req),{"ok":"job"})
             service.assert_called_once_with("agent-manager",{"op":"submit","conversation":1,"text":"hi"})
 

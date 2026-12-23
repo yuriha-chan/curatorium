@@ -17,7 +17,7 @@ class ChatGPTAuthenticationTest(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as directory:
                 providers.DATA = Path(directory)
-                started = llm.handle("root", {"op": "oauth_begin", "owner": "session"})["ok"]
+                started = llm.handle("root", {"op": "oauth_begin", "owner": "session"}, scopes=("basic", "admin"))["ok"]
                 params = parse_qs(urlsplit(started["url"]).query)
                 self.assertEqual(params["redirect_uri"], [providers.CALLBACK])
                 state = params["state"][0]
@@ -25,13 +25,13 @@ class ChatGPTAuthenticationTest(unittest.TestCase):
                     "state": state, "code": "test-code", "client_id": "oaiapp_test",
                     "scope": providers.SCOPES})
                 self.assertEqual(providers.callback_fields(callback, providers.pending), ("test-code", "oaiapp_test"))
-                self.assertEqual(llm.handle("root", {"op": "oauth_finish", "owner": "other", "callback": callback}),
+                self.assertEqual(llm.handle("root", {"op": "oauth_finish", "owner": "other", "callback": callback}, scopes=("basic", "admin")),
                                  {"error": "chatgpt_authorization_expired"})
                 self.assertEqual(llm.handle("root", {"op": "oauth_finish", "owner": "session",
-                                                    "callback": callback.replace(state, "different")}),
+                                                    "callback": callback.replace(state, "different")}, scopes=("basic", "admin")),
                                  {"error": "chatgpt_invalid_state"})
                 self.assertEqual(llm.handle("root", {"op": "oauth_finish", "owner": "session",
-                                                    "callback": providers.CALLBACK + "?state=" + state + "&error=access_denied"}),
+                                                    "callback": providers.CALLBACK + "?state=" + state + "&error=access_denied"}, scopes=("basic", "admin")),
                                  {"error": "chatgpt_authorization_denied"})
                 self.assertIsNone(providers.pending)
         finally:

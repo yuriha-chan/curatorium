@@ -242,6 +242,7 @@ export default function Admin({
   };
   const connection = (action: string, pair?: Reply | string[]) => {
     const individual = action.startsWith("instance_");
+    const scoped = action === "access" || action === "instance_access";
     const names = Object.keys(s.types).sort();
     const choices = individual
       ? names.flatMap((type) => [
@@ -280,6 +281,7 @@ export default function Admin({
             ? JSON.stringify(p.to)
             : ""
           : ((pair as string[] | undefined)?.[1] ?? ""),
+        scope: scoped ? (individual ? p?.scope : p?.[2]) ?? ["basic"] : [],
         allow: individual
           ? p
             ? p.allow
@@ -293,6 +295,10 @@ export default function Admin({
       [
         { key: "from", label: "送信元", options: options(false) },
         { key: "to", label: "宛先", options: options(true) },
+        ...(scoped ? [{
+          key: "scope", label: "スコープ",
+          scopeOptions: (v: Reply) => v.to ? (s.types[individual ? JSON.parse(v.to).type : v.to]?.scopes ?? ["basic"]) : [],
+        }] : []),
         {
           key: "allow",
           label: "操作",
@@ -314,11 +320,13 @@ export default function Admin({
           to = individual ? JSON.parse(v.to) : v.to;
         if (individual && !from.instance && !to.instance)
           throw new Error("個別インスタンスを指定する。");
+        if (scoped && !v.scope.length) throw new Error("スコープを選択する。");
         return {
           action,
           from,
           to,
           allow: v.allow === "inherit" ? null : v.allow === "allow",
+          ...(scoped ? {scope: v.scope} : {}),
         };
       },
     );
@@ -492,15 +500,15 @@ export default function Admin({
                     )}
                     {d.instantiable && <span>インスタンス化</span>}
                     {(s.access ?? [])
-                      .filter((p: string[]) => p[0] === name)
-                      .map((p: string[]) => (
+                      .filter((p: [string, string, string[]?]) => p[0] === name)
+                      .map((p: [string, string, string[]?]) => (
                         <button
                           key={p[1]}
                           onClick={() => {
                             setTab("connections");
                           }}
                         >
-                          {p[1]} <ArrowRight size={12} />
+                          {p[1]} <small>{(p[2] ?? ["basic"]).join(", ")}</small> <ArrowRight size={12} />
                         </button>
                       ))}
                   </div>
@@ -639,6 +647,9 @@ export default function Admin({
                         ? selectorLabel(pair.to)
                         : pair[1]}
                     </strong>
+                    {(action === "access" || action === "instance_access") && (
+                      <small>{((action === "access" ? pair[2] : pair.scope) ?? ["basic"]).join(", ")}</small>
+                    )}
                     {action.startsWith("instance") && (
                       <Status tone={pair.allow ? "teal" : "red"}>
                         {pair.allow ? "許可" : "禁止"}
@@ -817,6 +828,7 @@ type EditField = {
   key: string;
   label: string;
   options?: { value: string; label: string }[];
+  scopeOptions?: (v: Reply) => string[];
 };
 function SimpleEditor({
   fields,
@@ -832,11 +844,24 @@ function SimpleEditor({
     <div className="form">
       {fields.map((f) => (
         <Field key={f.key} label={f.label}>
-          {f.options ? (
+          {f.scopeOptions ? (
+            <div className="check-grid">
+              {f.scopeOptions(v).map(scope => (
+                <Check key={scope} checked={v.scope.includes(scope)} onChange={checked =>
+                  setV({...v, scope: checked ? [...v.scope, scope] : v.scope.filter((x:string) => x !== scope)})}>{scope}</Check>
+              ))}
+              {!v.to && <small>先に宛先を選択する。</small>}
+            </div>
+          ) : f.options ? (
             <Select
               value={v[f.key]}
               options={f.options}
-              onChange={(x) => setV({ ...v, [f.key]: x })}
+              onChange={(x) => {
+                const next = {...v, [f.key]: x};
+                const scopes = fields.find(field => field.scopeOptions)?.scopeOptions;
+                if (f.key === "to" && scopes) next.scope = scopes(next).includes("basic") ? ["basic"] : [];
+                setV(next);
+              }}
             />
           ) : (
             <TextInput

@@ -4,6 +4,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import dialogue
+import root
+import sdk
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
@@ -42,6 +47,25 @@ class Passkey:
 
 
 class AuthenticationTest(unittest.TestCase):
+    def test_service_failure_is_not_a_login_requirement(self):
+        request = {"op": "workspace_list", "session": "session", "sudo": "sudo"}
+        admin_request = {**request, "op": "status"}
+        with patch.object(sdk, "service", return_value={"error": "service_denied", "detail": "auth"}), \
+             patch.object(dialogue, "service") as manager:
+            expected = {"error": "auth_service_failed", "detail": "service_denied"}
+            self.assertEqual(dialogue.handle(request), expected)
+            self.assertEqual(root.handle(admin_request), expected)
+            manager.assert_not_called()
+        with patch.object(sdk, "service", side_effect=OSError("socket closed")):
+            self.assertEqual(dialogue.handle(request), {"error": "auth_service_failed", "detail": "connection_failed"})
+        with patch.object(sdk, "service", return_value={"ok": {"authenticated": False, "sudo": False}}):
+            self.assertEqual(dialogue.handle(request), {"error": "session_required"})
+        with patch.object(sdk, "service", return_value={"ok": {"authenticated": True, "sudo": False}}), \
+             patch.object(dialogue, "service", return_value={"error": "service_denied", "detail": "agent-manager"}) as manager:
+            self.assertEqual(dialogue.handle(request), {"error": "service_denied", "detail": "agent-manager"})
+            self.assertEqual(root.handle({**request, "op": "apply_changes"}), {"error": "sudo_required"})
+            manager.assert_called_once_with("agent-manager", {"op": "workspace_list"})
+
     def test_initialization_password_remains_valid_until_passkey_registration(self):
         with tempfile.TemporaryDirectory() as path:
             config = {"origin": ORIGIN, "rp_id": RP}

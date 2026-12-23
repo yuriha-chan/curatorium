@@ -69,7 +69,7 @@ defmodule Curatorium.RollbackTest do
     assert Policy.task_snapshot(restored.cfg, "dialogue") == expected
     assert restored.cfg["containers"]["dialogue"]["generation"] != cfg["containers"]["dialogue"]["generation"]
     assert restored.cfg["containers"]["other"] == cfg["containers"]["other"]
-    assert ["other", "storage"] in restored.cfg["access"]
+    assert ["other", "storage", ["basic"]] in restored.cfg["access"]
     assert [[2]] == Store.query(db, "SELECT epoch FROM config")
     assert [["task_rolled_back"]] == Store.query(db, "SELECT event FROM audit WHERE event='task_rolled_back'")
     assert %{"snapshot" => ^expected} = Store.task_revision(db, restored.repo, "dialogue", 2)

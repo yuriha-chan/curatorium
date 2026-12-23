@@ -55,6 +55,8 @@ const errorLabels: Record<string, string> = {
   invalid_effort: "指定したeffortは利用できない。",
   direct_change_denied_or_stale: "直接変更の権限がないか、構成が変更された。",
   session_required: "パスキーでログインする必要がある。",
+  auth_service_failed: "認証サービスへの接続または認証状態の確認に失敗した。",
+  service_denied: "サービス接続が拒否された。起動設定と接続権限を確認する。",
   sudo_required: "パスキーで管理権限を有効化する必要がある。",
   stale_rollback_preview:
     "構成が変更されたため、履歴を開き直して復元内容を確認する必要がある。",

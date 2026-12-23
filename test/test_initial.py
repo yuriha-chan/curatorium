@@ -1,6 +1,8 @@
 import socket
 import sys
 import unittest
+from contextlib import nullcontext
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
@@ -16,6 +18,14 @@ class InitialContracts(unittest.TestCase):
         with left, right, right.makefile("rb") as reader:
             sdk.write(left, {"op": "send", "body": "日本語"})
             self.assertEqual(sdk.read(reader), {"op": "send", "body": "日本語"})
+
+    def test_connection_denial_identifies_the_target(self):
+        left, right = socket.socketpair()
+        with left, right, left.makefile("rb") as reader:
+            sdk.write(right, {"error": "service_denied"})
+            with patch.object(sdk, "socket_to", return_value=nullcontext((left, reader))):
+                self.assertEqual(sdk.service("agent-manager", {"op": "workspace_list"}),
+                                 {"error": "service_denied", "detail": "agent-manager"})
 
     def test_credential_api_is_not_a_completion_permission(self):
         self.assertEqual(llm.handle("dialogue", {"op": "credential_status"}), {"error": "denied"})

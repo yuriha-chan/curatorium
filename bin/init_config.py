@@ -48,19 +48,26 @@ def main():
                {"workspace_allocatable":{"context/common":"rw","project":"rw","conversation":"rw","attachment":"ro"}} if name in ("agent","shell") else {})
         })
     for manifest in manifests:
+        if manifest["name"] in ("secrets", "llm", "agent-manager"):
+            manifest["scopes"] = ["basic", "admin"]
         if manifest["name"] in ("agent","shell"):
             manifest["instantiable"] = True
         if manifest["name"] == "http":
             manifest["protocol"] = 'JSON request {"op":"request","method":"GET","url":"https://..."}; response has status, content_type, body_base64. An access grant also installs standard http_proxy/https_proxy (HTTP/CONNECT to public ports 80/443) in the caller.'
         if manifest["name"] == "secrets":
             manifest["trace_connections"] = False
-            manifest["protocol"] = 'Authorized consumer: {"op":"get","name":"secret-name"} returns {"ok":"value"} if permitted by the service ACL. Never include a value in events, dialogue, proposals or tool results.'
+            manifest["protocol"] = 'basic: {"op":"get","name":"secret-name"} returns {"ok":"value"} if permitted by the service ACL. admin: list metadata, set, consumers, delete; no implicit retrieval. Consumers must keep values only in volatile memory, send them only to intended recipients, and never include them in persistent storage, events, dialogue, proposals or tool results.'
         if manifest["name"] == "auth":
             manifest["trace_connections"] = False
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
                for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "agent-manager"), ("agent-manager", "agent"), ("agent", "agent-manager"),
                ("agent-manager", "shell"), ("agent","llm"), ("root", "secrets"), ("root", "git-fetch"), ("agent", "git-fetch"), ("git-fetch", "http")]]
+    for change in changes:
+        if (change["from"], change["to"]) == ("root", "llm"):
+            change["scope"] = ["basic", "admin"]
+        elif (change["from"], change["to"]) in (("root", "secrets"), ("dialogue", "agent-manager")):
+            change["scope"] = ["admin"]
     changes.extend([{"action":"privilege","name":"dialogue","privileges":["events:read","events:stream"]},
                     {"action":"privilege","name":"agent-manager","privileges":["inspect:design","instantiate","destroy_instance"]}])
     changes.append({"action": "privilege", "name": "agent", "privileges": ["events:read", "events:stream", "inspect:design", "discussion:read", "discussion:comment", "discussion:amend", "remote:read", "remote:propose",

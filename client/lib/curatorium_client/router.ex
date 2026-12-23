@@ -12,7 +12,7 @@ defmodule CuratoriumClient.Router do
   @admin %{
     "status" => [], "proposals" => [], "audit" => ["before", "limit"], "definition" => ["name"], "proposal" => ["id", "commit"],
     "task_history" => ["name"], "task_revision" => ["name", "revision"], "rollback_task" => ["name", "revision", "expected_epoch"],
-    "propose" => ["changes", "title", "expected_epoch", "thread", "message"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "commit", "language", "length"], "decide" => ["id", "commit", "approve", "review_digest", "expected_epoch"],
+    "propose" => ["changes", "title", "expected_epoch", "thread", "message"], "apply_changes" => ["changes", "title", "expected_epoch"], "review" => ["id", "commit", "language", "length", "include_related_implementation"], "decide" => ["id", "commit", "approve", "review_digest", "expected_epoch"],
     "remotes" => [], "remote_register" => ["name", "url", "ref"], "remote_remove" => ["name"],
     "remote_fetch" => ["name"], "remote_files" => ["name", "path"], "remote_propose" => ["name", "resolutions"],
     "merge_proposal" => ["id", "commit", "resolutions"], "thread_comment" => ["id", "commit", "body"],

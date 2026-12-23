@@ -8,6 +8,7 @@ import {
   Input,
   Textarea,
   Progress,
+  Switch,
   createSystem,
   defaultConfig,
   defineConfig,
@@ -315,6 +316,19 @@ export function Check({
       />
       {children}
     </label>
+  );
+}
+export function Toggle({ checked, onChange, children }: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <Switch.Root checked={checked} onCheckedChange={(e) => onChange(e.checked)}>
+      <Switch.HiddenInput />
+      <Switch.Control><Switch.Thumb /></Switch.Control>
+      <Switch.Label>{children}</Switch.Label>
+    </Switch.Root>
   );
 }
 export function Tabs({

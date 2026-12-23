@@ -1,6 +1,6 @@
 defmodule Curatorium.PolicyTest do
   use ExUnit.Case, async: true
-  alias Curatorium.Policy
+  alias Curatorium.{Policy, Snapshot}
 
   defp manifest(name, kind) do
     %{"name" => name, "kind" => kind, "runtime" => "python",
@@ -12,11 +12,36 @@ defmodule Curatorium.PolicyTest do
     {:ok, cfg} = Policy.apply_change(Policy.empty(), %{"action" => "define", "manifest" => manifest("worker", "task")})
     {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "define", "manifest" => manifest("storage", "service")})
     refute Policy.active?(cfg, "worker")
-    refute ["worker", "storage"] in cfg["access"]
+    refute ["worker", "storage", ["basic"]] in cfg["access"]
     {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "state", "name" => "worker", "running" => true})
     assert Policy.active?(cfg, "worker")
     {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "access", "from" => "worker", "to" => "storage", "allow" => true})
-    assert ["worker", "storage"] in cfg["access"]
+    assert ["worker", "storage", ["basic"]] in cfg["access"]
+  end
+
+  test "scopes are independent Git flags and individual denials override inherited grants" do
+    {:ok, cfg} = Policy.apply_changes(Policy.empty(), [
+      %{"action" => "define", "manifest" => Map.put(manifest("worker", "task"), "instantiable", true)},
+      %{"action" => "define", "manifest" => Map.put(manifest("storage", "service"), "scopes", ["basic", "admin"])},
+      %{"action" => "instantiate", "type" => "worker", "instance" => "a"},
+      %{"action" => "access", "from" => "worker", "to" => "storage", "allow" => true}])
+    assert Policy.connection_scopes(cfg, "worker/a", "storage") == ["basic"]
+    assert {:error, "invalid_access"} = Policy.apply_change(cfg, %{"action" => "access", "from" => "worker", "to" => "storage", "allow" => true, "scope" => ["unknown"]})
+    grant = %{"action" => "access", "from" => "worker", "to" => "storage", "allow" => true, "scope" => ["admin"]}
+    deny = %{"action" => "instance_access", "from" => %{"type" => "worker", "instance" => "a"}, "to" => %{"type" => "storage"}, "allow" => false, "scope" => ["admin"]}
+    {:ok, target} = Policy.apply_changes(cfg, [grant, deny])
+    assert Policy.connection_scopes(target, "worker", "storage") == ["admin", "basic"]
+    assert Policy.connection_scopes(target, "worker/a", "storage") == ["basic"]
+    files = Snapshot.files(target)
+    assert files["policy/access/worker/storage.json"] == "true"
+    assert files["policy/access/worker/storage/admin.json"] == "true"
+    assert grant in Snapshot.diff(Snapshot.files(cfg), files, [])
+    assert {:ok, restored} = Snapshot.transition(cfg, files, [], %{}, %{})
+    assert Snapshot.files(restored) == files
+    assert Policy.connection_scopes(restored, "worker/a", "storage") == ["basic"]
+    {:ok, revoked} = Policy.apply_change(target, %{grant | "allow" => false, "scope" => ["basic"]})
+    assert Policy.connection_scopes(revoked, "worker", "storage") == ["admin"]
+    refute Policy.allowed?(revoked, "access", "worker/a", "storage")
   end
 
   test "a task cannot be defined with IP networking or granted approval authority" do

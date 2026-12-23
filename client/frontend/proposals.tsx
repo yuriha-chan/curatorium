@@ -13,6 +13,7 @@ import {
   Action,
   Area,
   Busy,
+  Toggle,
   Empty,
   Field,
   Notice,
@@ -82,6 +83,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           <strong>{label(c.from)}</strong>
           <ArrowRight size={16} />
           <strong>{label(c.to)}</strong>
+          {(c.action === "access" || c.action === "instance_access") && <small>{(c.scope ?? ["basic"]).join(", ")}</small>}
           <Status tone={c.allow ? "teal" : "red"}>
             {c.allow === null
               ? "個別指定を削除"
@@ -143,6 +145,7 @@ function DefinitionDiff({ before, after }: { before: Reply; after: Reply }) {
   ].filter((n) => old[n] !== next[n]);
   const fields: [string, string, unknown, unknown][] = [
     ["kind", "種類", before.kind, after.kind],
+    ["scopes", "接続スコープ", before.kind === "service" ? before.scopes ?? ["basic"] : [], after.kind === "service" ? after.scopes ?? ["basic"] : []],
     ["runtime", "ランタイム", before.runtime, after.runtime],
     ["command", "起動コマンド", before.command, after.command],
     ["endpoint", "エンドポイント", before.endpoint, after.endpoint],
@@ -247,6 +250,7 @@ export default function Proposal({
     [comment, setComment] = useState(""),
     [language, setLanguage] = useState(""),
     [length, setLength] = useState(""),
+    [includeRelatedImplementation, setIncludeRelatedImplementation] = useState(false),
     [before, setBefore] = useState<Record<string, Reply>>({});
   const load = async (commit?: string) => {
     setError("");
@@ -520,6 +524,9 @@ export default function Proposal({
                     />
                   </Field>
                 </div>
+                <Toggle checked={includeRelatedImplementation} onChange={setIncludeRelatedImplementation}>
+                  関連コンテナの実装をレビューコンテキストに含める
+                </Toggle>
                 <Action
                   run={async () => {
                     await admin("review", {
@@ -527,6 +534,7 @@ export default function Proposal({
                       commit: p.commit,
                       language: language.trim() || null,
                       length: length.trim() || null,
+                      include_related_implementation: includeRelatedImplementation,
                     });
                     await load(p.commit);
                   }}

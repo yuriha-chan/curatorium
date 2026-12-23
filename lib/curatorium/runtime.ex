@@ -118,7 +118,7 @@ defmodule Curatorium.Runtime do
   # A grant to the HTTP service is the only switch. No additional manifest
   # privilege, host port, or IP network is required on the calling container.
   def proxy_enabled?(cfg, name) do
-    name != "http" and Policy.allowed?(cfg, "access", name, "http")
+    name != "http" and "basic" in Policy.connection_scopes(cfg, name, "http")
   end
 
   defp proxy_entry(rt) do

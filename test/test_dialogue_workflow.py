@@ -118,7 +118,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 providers.infer("compatible","model","dialogue",[{"role":"user","content":"x"}],credential=credential)
 
     def test_review_whole_set_with_security_premises_and_preferences(self):
-        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "changes": [
+        proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "before_definitions":{"worker":{"files":{"main.py":"current implementation"}}}, "changes": [
             {"action": "state", "name": "worker", "running": True},
             {"action": "access", "from": "worker", "to": "llm", "allow": True}]}
         def rpc(op, **fields):
@@ -143,11 +143,69 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertIn(requirement, " ".join(messages[0]["content"].split()))
         context = json.loads(messages[1]["content"])
         self.assertEqual(context["proposal"]["changes"], proposal["changes"])
+        self.assertNotIn("before_definitions", context["proposal"])
         self.assertEqual(context["review_preferences"], {"language": "日本語", "length": "簡潔"})
         self.assertNotIn("files", context["related_definitions"]["llm"]["manifest"])
-        self.assertIn("files", context["related_definitions"]["worker"]["manifest"])
+        self.assertNotIn("files", context["related_definitions"]["worker"]["manifest"])
+        self.assertEqual(context["related_definitions"]["llm"]["manifest"]["security"], "contract")
+        with patch.object(root, "rpc", side_effect=rpc), patch.object(root, "service", return_value={"ok": "advice"}) as full:
+            self.assertEqual(root.review("p", include_related_implementation=True), {"ok": True})
+        included = json.loads(full.call_args.args[1]["messages"][1]["content"])
+        self.assertIn("files", included["related_definitions"]["llm"]["manifest"])
+        self.assertIn("files", included["related_definitions"]["worker"]["manifest"])
         review = next(call for call in core.call_args_list if call.args[0] == "record_review")
         self.assertEqual(review.kwargs["epoch"], 2)
+
+    def test_review_compares_changed_definitions_without_duplicating_implementation(self):
+        original = "".join(f"setting_{i} = {i}\n" for i in range(40))
+        modified = original.replace("setting_20 = 20", "setting_20 = 80")
+        clean = {"name": "worker", "security": "before contract", "files": {"main.py": original, "removed.py": "removed\n"},
+                 "build": {"network": False, "containerfile": "FROM python", "context": {}}}
+        candidate = {**clean, "security": "after contract", "files": {"main.py": modified, "added.py": "added\n"}}
+        reordered = {"name": "service", "security": "contract", "files": {"main.py": original}}
+        reordered_candidate = {**reordered, "files": {"main.py": "".join(reversed(original.splitlines(keepends=True)))}}
+        added = {"name": "fresh", "security": "contract", "files": {"main.py": "pass\n"}}
+        proposal = {"status": "pending", "stale": False, "epoch": 1, "commit": "candidate",
+                    "before_definitions": {"worker": clean, "service": reordered},
+                    "changes": [{"action": "define", "manifest": manifest}
+                                for manifest in (candidate, reordered_candidate, added)]}
+
+        def rpc(op, **fields):
+            if op == "proposal":
+                return {"ok": proposal}
+            if op == "status":
+                return {"ok": {"epoch": 1, "access": [["worker", "related"]]}}
+            if op == "definition":
+                self.assertEqual(fields["name"], "related")
+                return {"ok": {"manifest": {"security": "related contract", "files": {"main.py": "related source"}}}}
+            return {"ok": True}
+
+        for include in (False, True):
+            with patch.object(root, "rpc", side_effect=rpc), patch.object(root, "service", return_value={"ok": "advice"}) as service:
+                self.assertEqual(root.review("p", include_related_implementation=include), {"ok": True})
+            context = json.loads(service.call_args.args[1]["messages"][1]["content"])
+            self.assertEqual(context["proposal"]["changes"], proposal["changes"])
+            self.assertNotIn("before_definitions", context["proposal"])
+            self.assertEqual(set(context["related_definitions"]), {"related"})
+            self.assertEqual("files" in context["related_definitions"]["related"]["manifest"], include)
+            comparisons = context["definition_comparisons"]
+            worker = comparisons["worker"]
+            self.assertEqual(worker["format"], "diff")
+            self.assertEqual(worker["before_metadata"]["security"], "before contract")
+            self.assertEqual(worker["before_metadata"]["build"], {"network": False})
+            self.assertIn("-setting_20 = 20\n+setting_20 = 80\n", worker["modified_files"]["src/main.py"])
+            self.assertEqual(worker["added_files"], ["src/added.py"])
+            self.assertEqual(worker["deleted_files"], {"src/removed.py": "removed\n"})
+            self.assertEqual(comparisons["service"], {"format": "previous", "manifest": reordered})
+            self.assertEqual(comparisons["fresh"], {"format": "added"})
+
+    def test_diff_quality_requires_unambiguous_separation_between_changes(self):
+        self.assertIsNone(root.clean_diff("a\n\nchange\n\nb\n", "c\n\nreplace\n\nd\n", "main.py"))
+        self.assertIsNotNone(root.clean_diff("a\nunique anchor\nb\n", "c\nunique anchor\nd\n", "main.py"))
+        # A replacement whose patch would be larger than the prior manifest uses that manifest.
+        before = {"name": "worker", "files": {"main.py": "a\n"}}
+        after = {**before, "files": {"main.py": "b\n"}}
+        self.assertEqual(root.definition_comparison(before, after), {"format": "previous", "manifest": before})
 
     def test_cancellation_unblocks_active_socket(self):
         left,right=socket.socketpair()

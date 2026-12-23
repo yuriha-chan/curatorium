@@ -128,6 +128,7 @@ export function DefinitionEditor({
     endpoint: null,
   };
   const [m, setM] = useState<Reply>({ ...original }),
+    [scopes, setScopes] = useState((original.scopes ?? ["basic"]).join(", ")),
     [files, setFiles] = useState(rows(original.files)),
     [context, setContext] = useState(rows(original.build?.context)),
     [mounts, setMounts] = useState<Mount[]>(
@@ -230,6 +231,14 @@ export function DefinitionEditor({
       };
     } else delete next.build;
     if (kind !== "service" || !next.protocol?.trim()) delete next.protocol;
+    if (kind === "service") {
+      const names = scopes.split(",").map((x:string)=>x.trim()).filter(Boolean);
+      if (!names.length || names.some((x:string)=>! /^[a-z][a-z0-9-]*$/.test(x)) || new Set(names).size !== names.length)
+        throw new Error("重複しないスコープ名を指定する。");
+      const sorted = [...names].sort();
+      if (sorted.length === 1 && sorted[0] === "basic" && original.scopes === undefined) delete next.scopes;
+      else next.scopes = sorted;
+    } else delete next.scopes;
     await add({ action: "define", manifest: next });
   };
   return (
@@ -272,6 +281,10 @@ export function DefinitionEditor({
           />
         </Field>
       </div>
+      {kind === "service" && <Field label="接続スコープ">
+        <TextInput value={scopes} onChange={e=>setScopes(e.target.value)} placeholder="basic, admin" />
+        <small>カンマ区切り。各スコープの操作とデータアクセスをセキュリティモデルに記述する。</small>
+      </Field>}
       <div className="check-grid">
         {kind === "service" && (
           <Check checked={network} onChange={(v) => update("network", v)}>
@@ -485,6 +498,7 @@ export function Manifest({ m }: { m: Reply }) {
         </div>
       ))}
       {Object.entries(m.workspace_allocatable ?? {}).map(([path,mode])=><div key={path}>動的割り当て: /shared{path?"/"+path:""} ({String(mode)})</div>)}
+      {m.kind === "service" && <div>接続スコープ: {(m.scopes ?? ["basic"]).join(", ")}</div>}
       {Object.entries(m.files ?? {}).map(([n, t]) => (
         <details key={n}>
           <summary>{n}</summary>

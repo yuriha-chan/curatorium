@@ -40,6 +40,7 @@ import {
   proposalStates,
   runtimeLabel,
   selectorLabel,
+  selectorKey,
 } from "./config";
 import { DefinitionEditor, Manifest } from "./definition";
 import Proposal, { Change } from "./proposals";
@@ -240,6 +241,33 @@ export default function Admin({
       />,
     );
   };
+  const editSubtype = (type: string, name?: string) =>
+    open(
+      name ? `${type} / ${name} のサブタイプ定義` : "サブタイプを追加",
+      <SubtypeEditor
+        type={type}
+        name={name}
+        definition={name ? s.subtypes?.[type]?.[name] : undefined}
+        parentSecurity={s.types[type].effective_security_models?.[0]?.security}
+        existingNames={Object.keys(s.subtypes?.[type] ?? {})}
+        add={add}
+      />,
+    );
+  const subtypePrivilege = (type: string, name: string, definition: Reply) =>
+    open(
+      `${type} / ${name} のサブタイプ権限`,
+      <PrivilegeEditor
+        allowed={Object.keys(privilegeNames)}
+        current={[]}
+        instance={definition}
+        canAllow={(p) =>
+          !p.startsWith("approve:") && !["review", "inspect"].includes(p)
+        }
+        save={(allow, deny) =>
+          add({ action: "subtype_privilege", type, name, allow, deny })
+        }
+      />,
+    );
   const connection = (action: string, pair?: Reply | string[]) => {
     const individual = action.startsWith("instance_");
     const scoped = action === "access" || action === "instance_access";
@@ -247,6 +275,10 @@ export default function Admin({
     const choices = individual
       ? names.flatMap((type) => [
           { type },
+          { type, subtype: null },
+          ...Object.keys(s.subtypes?.[type] ?? {})
+            .sort()
+            .map((subtype) => ({ type, subtype })),
           ...Object.values<Reply>(s.containers)
             .filter((d) => d.type === type)
             .map((d) => ({ type, instance: d.instance })),
@@ -263,7 +295,7 @@ export default function Admin({
             s.types[typeof x === "string" ? x : x.type].kind === "service",
         )
         .map((x) => ({
-          value: typeof x === "string" ? x : JSON.stringify(x),
+          value: typeof x === "string" ? x : selectorKey(x),
           label: typeof x === "string" ? x : selectorLabel(x),
         })),
     ];
@@ -273,12 +305,12 @@ export default function Admin({
       {
         from: individual
           ? p
-            ? JSON.stringify(p.from)
+            ? selectorKey(p.from)
             : ""
           : ((pair as string[] | undefined)?.[0] ?? ""),
         to: individual
           ? p
-            ? JSON.stringify(p.to)
+            ? selectorKey(p.to)
             : ""
           : ((pair as string[] | undefined)?.[1] ?? ""),
         scope: scoped ? (individual ? p?.scope : p?.[2]) ?? ["basic"] : [],
@@ -306,7 +338,7 @@ export default function Admin({
             ? [
                 { value: "allow", label: "許可" },
                 { value: "deny", label: "禁止" },
-                { value: "inherit", label: "個別指定を削除" },
+                { value: "inherit", label: "指定を撤回" },
               ]
             : [
                 { value: "allow", label: "許可" },
@@ -318,8 +350,16 @@ export default function Admin({
         if (!v.from || !v.to) throw new Error("送信元と宛先を指定する。");
         const from = individual ? JSON.parse(v.from) : v.from,
           to = individual ? JSON.parse(v.to) : v.to;
-        if (individual && !from.instance && !to.instance)
-          throw new Error("個別インスタンスを指定する。");
+        if (
+          individual &&
+          !from.instance &&
+          !to.instance &&
+          !Object.hasOwn(from, "subtype") &&
+          !Object.hasOwn(to, "subtype")
+        )
+          throw new Error(
+            "少なくとも一方でサブタイプ、直接所属、または個別インスタンスを指定する。",
+          );
         if (scoped && !v.scope.length) throw new Error("スコープを選択する。");
         return {
           action,
@@ -513,12 +553,67 @@ export default function Admin({
                       ))}
                   </div>
                   <div className="instances">
+                    {Object.entries<Reply>(s.subtypes?.[name] ?? {})
+                      .sort(([a], [b]) => a.localeCompare(b))
+                      .map(([subtype, definition]) => {
+                        const inUse = Object.values<Reply>(s.containers).some(
+                          (i) => i.type === name && i.subtype === subtype,
+                        );
+                        return (
+                          <div
+                            className="instance-row"
+                            key={`subtype:${subtype}`}
+                          >
+                            <div>
+                              <strong>{subtype}</strong>
+                              <small>
+                                サブタイプ
+                                {(definition.allow_privileges ?? []).length >
+                                  0 &&
+                                  ` · 許可 ${definition.allow_privileges.length}`}
+                                {(definition.deny_privileges ?? []).length > 0 &&
+                                  ` · 禁止 ${definition.deny_privileges.length}`}
+                                {definition.draft ? " · 下書き" : ""}
+                              </small>
+                            </div>
+                            <div className="actions">
+                              <Action run={() => editSubtype(name, subtype)}>
+                                サブタイプ定義
+                              </Action>
+                              <Action
+                                run={() =>
+                                  subtypePrivilege(name, subtype, definition)
+                                }
+                              >
+                                サブタイプ権限
+                              </Action>
+                              <Action
+                                disabled={inUse}
+                                run={() =>
+                                  confirmChange(
+                                    `${name} / ${subtype} の削除`,
+                                    "サブタイプ定義と、このサブタイプを指定する接続・メッセージルールを削除する。",
+                                    {
+                                      action: "destroy_subtype",
+                                      type: name,
+                                      name: subtype,
+                                    },
+                                  )
+                                }
+                              >
+                                サブタイプを削除
+                              </Action>
+                            </div>
+                          </div>
+                        );
+                      })}
                     {Object.entries<Reply>(s.containers)
                       .filter(([, i]) => i.type === name)
                       .map(([key, i]) => (
                         <div className="instance-row" key={key}>
                           <div>
                             <strong>{i.title || i.instance}</strong>{i.title && <small>{i.instance}</small>}
+                            <small>{i.subtype ? `サブタイプ: ${i.subtype}` : "直接所属"}</small>
                             {Object.entries(i.workspace_allocation ?? {}).map(([path,mode])=><small key={path}>/shared/{path} · {String(mode)}</small>)}
                             <small>
                               {i.running ? "起動設定" : "停止設定"} ·{" "}
@@ -579,10 +674,11 @@ export default function Admin({
                   <div className="actions">
                     <Action run={() => definition(name)}>定義</Action>
                     <Action run={() => privilege(name)}>権限</Action>
+                    <Action run={() => editSubtype(name)}>サブタイプを追加</Action>
                     {d.instantiable && (
                       <Action
                         run={() =>
-                          open(name + " のインスタンスを生成", <InstanceEditor name={name} allowed={d.workspace_allocatable ?? {}} add={add}/>)
+                          open(name + " のインスタンスを生成", <InstanceEditor name={name} allowed={d.workspace_allocatable ?? {}} subtypes={s.subtypes?.[name] ?? {}} add={add}/>)
                         }
                       >
                         生成
@@ -910,11 +1006,13 @@ function PrivilegeEditor({
   allowed,
   current,
   instance,
+  canAllow = () => true,
   save,
 }: {
   allowed: string[];
   current: string[];
   instance?: Reply;
+  canAllow?: (p: string) => boolean;
   save: (a: string[], d: string[]) => Promise<void>;
 }) {
   const [values, setValues] = useState<Record<string, string>>(
@@ -942,7 +1040,7 @@ function PrivilegeEditor({
               value={values[p]}
               options={[
                 { value: "inherit", label: "継承" },
-                { value: "allow", label: "許可" },
+                ...(canAllow(p) ? [{ value: "allow", label: "許可" }] : []),
                 { value: "deny", label: "禁止" },
               ]}
               onChange={(v) => setValues({ ...values, [p]: v })}
@@ -1140,7 +1238,9 @@ function DraftView({
   );
 }
 
-function InstanceEditor({name,allowed,add}:{name:string;allowed:Reply;add:(c:Reply)=>Promise<void>}) {
+function InstanceEditor({name,allowed: parentAllowed,subtypes,add}:{name:string;allowed:Reply;subtypes:Reply;add:(c:Reply)=>Promise<void>}) {
+  const [subtype,setSubtype]=useState("");
+  const allowed=(subtype?subtypes[subtype].workspace_allocatable:undefined)??parentAllowed;
   const [instance,setInstance]=useState(""),[title,setTitle]=useState(""),[mounts,setMounts]=useState<{root:string;sub:string;mode:string}[]>([]);
   const roots=Object.keys(allowed);
   const submit=async()=>{
@@ -1150,10 +1250,11 @@ function InstanceEditor({name,allowed,add}:{name:string;allowed:Reply;add:(c:Rep
       if(Object.hasOwn(workspace,path))throw new Error("割り当て先が重複している。");
       workspace[path]=r.mode;
     }
-    await add({action:"instantiate",type:name,instance,...(title.trim()?{title:title.trim()}:{}),...(mounts.length?{workspace}:{})});
+    await add({action:"instantiate",type:name,instance,...(subtype?{subtype}:{}),...(title.trim()?{title:title.trim()}:{}),...(mounts.length?{workspace}:{})});
   };
   return <div className="form">
     <Field label="論理インスタンス名"><TextInput value={instance} onChange={e=>setInstance(e.target.value)}/></Field>
+    {Object.keys(subtypes).length>0&&<Field label="所属"><Select value={subtype} options={[{value:"",label:"直接所属"},...Object.keys(subtypes).sort().map(value=>({value,label:value}))]} onChange={value=>{setSubtype(value);setMounts([])}}/></Field>}
     <Field label="表示タイトル"><TextInput value={title} onChange={e=>setTitle(e.target.value)}/></Field>
     {roots.length>0&&<Action run={()=>setMounts([...mounts,{root:roots[0],sub:"",mode:"ro"}])}>領域を割り当てる</Action>}
     {mounts.map((r,i)=><div className="field-grid" key={i}>
@@ -1164,4 +1265,75 @@ function InstanceEditor({name,allowed,add}:{name:string;allowed:Reply;add:(c:Rep
     </div>)}
     <Action variant="solid" disabled={!/^[a-z][a-z0-9-]*$/.test(instance)} run={submit}>変更セットに追加</Action>
   </div>
+}
+
+function SubtypeEditor({ type, name, definition, parentSecurity, existingNames, add }: {
+  type: string;
+  name?: string;
+  definition?: Reply;
+  parentSecurity?: string;
+  existingNames: string[];
+  add: (c: Reply) => Promise<void>;
+}) {
+  const [subtype, setSubtype] = useState(name ?? "");
+  const [security, setSecurity] = useState<string>(definition?.security ?? "");
+  const [restrict, setRestrict] = useState(definition?.workspace_allocatable !== undefined);
+  const [mounts, setMounts] = useState<[string, string][]>(Object.entries(definition?.workspace_allocatable ?? {}));
+  const save = async () => {
+    if (name === undefined && existingNames.includes(subtype))
+      throw new Error("同名のサブタイプがある。既存の定義を編集する。");
+    const workspace = Object.fromEntries(mounts);
+    if (restrict && Object.keys(workspace).length !== mounts.length)
+      throw new Error("共有領域のパスが重複している。");
+    await add({
+      action: "define_subtype",
+      type,
+      name: subtype,
+      security,
+      ...(restrict ? { workspace_allocatable: workspace } : {}),
+    });
+  };
+  return (
+    <div className="form">
+      <Field label="サブタイプ名">
+        <TextInput value={subtype} readOnly={name !== undefined} onChange={(e) => setSubtype(e.target.value)} />
+      </Field>
+      {parentSecurity && (
+        <details>
+          <summary>親のセキュリティモデル</summary>
+          <pre>{parentSecurity}</pre>
+        </details>
+      )}
+      <Field label="追加セキュリティモデル">
+        <Area rows={8} value={security} onChange={(e) => setSecurity(e.target.value)} />
+      </Field>
+      <Check checked={restrict} onChange={setRestrict}>
+        動的に割り当て可能な共有領域を絞り込む
+      </Check>
+      {restrict && (
+        <>
+          <small>未指定のパスは許可しない。パスを一つも追加しない場合は、動的割り当てを許可しない。</small>
+          {mounts.map(([path, mode], i) => (
+            <div className="field-grid" key={i}>
+              <Field label="共有領域の相対パス">
+                <TextInput value={path} onChange={(e) => setMounts(mounts.map((m, j) => j === i ? [e.target.value, mode] : m))} />
+              </Field>
+              <Field label="許可">
+                <Select value={mode} options={["ro", "rw"]} onChange={(v) => setMounts(mounts.map((m, j) => j === i ? [path, v] : m))} />
+              </Field>
+              <Action run={() => setMounts(mounts.filter((_, j) => j !== i))}>削除</Action>
+            </div>
+          ))}
+          <Action run={() => setMounts([...mounts, ["", "ro"]])}>共有領域を追加</Action>
+        </>
+      )}
+      <Action
+        variant="solid"
+        disabled={!/^[a-z][a-z0-9-]*$/.test(subtype) || !security.trim()}
+        run={save}
+      >
+        変更セットに追加
+      </Action>
+    </div>
+  );
 }

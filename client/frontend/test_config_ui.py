@@ -21,7 +21,7 @@ status["instance_access"]=[{"from":{"type":"shell","subtype":"restricted"},"to":
 
 proposals=[]
 secrets=[]
-provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},"compatible":{"connected":False},"active":None}
+provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},"compatible":{"connected":False},"active":None,"auxiliary":None}
 posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"}],"active":None}
@@ -114,6 +114,10 @@ with sync_playwright() as p:
             elif op=='provider_select':
                 posted.append(q)
                 provider_state['active']={'provider':q['provider'],'model':q['model']}
+                result=True
+            elif op=='auxiliary_select':
+                posted.append(q)
+                provider_state['auxiliary']={'provider':q['provider'],'model':q['model']}
                 result=True
             elif op=='audit':
                 older=q.get('before')==2
@@ -312,6 +316,10 @@ with sync_playwright() as p:
     page.get_by_role('button',name='利用モデルを設定').click()
     expect(page.locator('.global-notice')).to_contain_text('利用モデルを設定した')
     assert posted[-1]=={'op':'provider_select','provider':'chatgpt','model':'model-a'}
+    page.get_by_role('combobox',name='タイトル生成モデル',exact=True).select_option('model-a')
+    page.get_by_role('button',name='タイトル生成モデルを設定').click()
+    expect(page.locator('.global-notice')).to_contain_text('タイトル生成モデルを設定した')
+    assert posted[-1]=={'op':'auxiliary_select','provider':'chatgpt','model':'model-a'}
     page.set_viewport_size({'width':390,'height':844})
     def nav(name):
         page.get_by_role('button',name='メニュー',exact=True).click()

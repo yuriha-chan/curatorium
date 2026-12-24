@@ -64,7 +64,9 @@ A --> B
 ```
 """}]
 settings = {1:{"selection":{"provider":"chatgpt","model":"a"},"effort":"high"},2:{"selection":None,"effort":None}}
+conversations = {1:"Conversation 1",2:"Conversation 2"}
 writes = []
+renames = []
 with sync_playwright() as p:
     browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"),headless=True,args=shlex.split(os.getenv("CHROMIUM_ARGS","")))
     page = browser.new_page(viewport={"width":390,"height":844})
@@ -80,8 +82,13 @@ with sync_playwright() as p:
             q=r.request.post_data_json
             op=q.get("op")
             if op=="models":result={"models":[{"provider":"chatgpt","model":"a","name":"a"}]}
-            elif op=="conversations":result=[{"id":i,"title":f"Conversation {i}"} for i in settings]
-            elif op=="history":result={"messages":messages if q["conversation"]==1 else [],"active":None,"usage":{"input_tokens":32000,"cached_tokens":24000},**settings[q["conversation"]]}
+            elif op=="projects":result=[]
+            elif op=="conversations":result=[{"id":i,"title":t} for i,t in conversations.items()]
+            elif op=="conversation_create":
+                i=max(conversations,default=0)+1;conversations[i]=f"会話 {i}";settings[i]={"selection":None,"effort":None};result=i
+            elif op=="conversation_rename":
+                renames.append(q);conversations[q["conversation"]]=q["title"];result=True
+            elif op=="history":result={"messages":messages if q["conversation"]==1 else [],"active":None,"usage":{"input_tokens":32000,"cached_tokens":24000},**settings.get(q["conversation"],{"selection":None,"effort":None})}
             elif op=="conversation_settings":
                 settings[q["conversation"]]={"selection":q["selection"],"effort":q["effort"]};result=True
             elif op=="workspace_get":result={"name":q["path"],"data":base64.b64encode(shared[q["path"]]).decode()}
@@ -248,6 +255,23 @@ with sync_playwright() as p:
     page.locator("#chat-input").fill("test")
     expect(page.locator("#send-chat")).to_be_enabled()
     assert writes[-1]["path"].startswith("attachment/")
+    page.locator('button[aria-label="メニュー"]').click()
+    page.locator('button[aria-label="新規会話"]').click()
+    expect(page.locator('[role="dialog"]')).to_have_count(0)
+    expect(page.locator("#messages .empty-chat")).to_be_visible()
+    page.locator('button[aria-label="メニュー"]').click()
+    expect(page.locator("[data-conversation='3']")).to_contain_text("会話 3")
+    page.locator("[data-conversation='3']").click()
+    page.locator('.model-label').click()
+    title_input=page.locator('[role="dialog"]').get_by_label("タイトル",exact=True)
+    expect(title_input).to_have_value("会話 3")
+    title_input.fill("変更後の会話")
+    page.get_by_role("button",name="タイトルを変更").click()
+    expect(page.locator('.global-notice')).to_contain_text("タイトルを変更した。")
+    page.locator('[role="dialog"] button[aria-label="閉じる"]').click()
+    page.locator('button[aria-label="メニュー"]').click()
+    expect(page.locator("[data-conversation='3']")).to_contain_text("変更後の会話")
+    assert renames==[{"op":"conversation_rename","conversation":3,"title":"変更後の会話"}]
     assert not errors, errors
     browser.close()
-    print("Conversation selection, preferences, token usage, Mermaid, sanitized SVG, WASM, vertex dragging, custom WASM color picker, structured colored text, WASM branching novel, invalid view rejection, live definition reload and upload error verified")
+    print("Conversation selection, immediate creation, title rename, preferences, token usage, Mermaid, sanitized SVG, WASM, vertex dragging, custom WASM color picker, structured colored text, WASM branching novel, invalid view rejection, live definition reload and upload error verified")

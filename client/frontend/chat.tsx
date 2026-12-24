@@ -36,6 +36,7 @@ import {
   Select,
   Notice,
   Busy,
+  TextInput,
   useUI,
 } from "./ui";
 const Markdown = lazy(() => import("./markdown"));
@@ -49,11 +50,13 @@ type Attachment = {
 };
 export default function Chat({
   conversation,
+  title,
   onSelect,
   refreshConversations,
   active,
 }: {
   conversation: number;
+  title: string;
   onSelect: (id:number)=>void;
   refreshConversations: () => Promise<void>;
   active: boolean;
@@ -65,6 +68,7 @@ export default function Chat({
     [activity, setActivity] = useState(""),
     [requestID, setRequestID] = useState<string | null>(null),
     [settings, setSettings] = useState(false),
+    [titleDraft, setTitleDraft] = useState(title),
     [selection, setSelection] = useState(""),
     [effort, setEffort] = useState(""),
     [models, setModels] = useState<ModelCatalog | null>(null),
@@ -83,6 +87,9 @@ export default function Chat({
     messages = useRef<HTMLDivElement>(null),
     stick = useRef(true),
     attached = useRef<Attachment[]>([]);
+  useEffect(() => {
+    setTitleDraft(title);
+  }, [title]);
   const load = async (attach=true) => {
     await queue.current.catch(() => {});
     const h = await chat<ConversationHistory>("history", { conversation });
@@ -449,6 +456,17 @@ export default function Chat({
       </div>
       {settings && (
         <Modal title="会話設定" close={() => setSettings(false)}>
+          <Field label="タイトル">
+            <TextInput value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} />
+          </Field>
+          <Action
+            disabled={!titleDraft.trim() || titleDraft.trim() === title}
+            run={async () => {
+              await chat("conversation_rename", {conversation, title:titleDraft.trim()});
+              await refreshConversations();
+              notify("タイトルを変更した。");
+            }}
+          >タイトルを変更</Action>
           <Field label="会話モデル">
             <Select
               id="chat-model"

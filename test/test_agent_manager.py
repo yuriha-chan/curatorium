@@ -52,6 +52,44 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(manager.handle(child_identity,{"op":"workspace_get","path":"anything"}),{"error":"unknown_operation"})
             self.assertEqual(manager.handle(child_identity,{"op":"shell","instance":"s-999","request":{"op":"run","command":"pwd"}}),{"error":"shell_denied"})
 
+    def test_conversation_starts_with_default_title_and_can_be_renamed(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(manager,"provision"):
+            user = {"type":"dialogue","instance":"default","id":"generation","scope":["admin"]}
+            cid = manager.handle(user,{"op":"conversation_create","project":None})["ok"]
+            self.assertEqual(manager.get_agent(cid)["title"],f"会話 {cid}")
+            agent_source = {"type":"agent","instance":f"a-{cid}","id":"generation","scope":["basic"]}
+            self.assertEqual(manager.handle(agent_source,{"op":"suggest_title","title":"自動タイトル"}),{"ok":True})
+            self.assertEqual(manager.get_agent(cid)["title"],"自動タイトル")
+            self.assertEqual(manager.handle(agent_source,{"op":"suggest_title","title":"別の案"}),{"ok":False})
+            self.assertEqual(manager.get_agent(cid)["title"],"自動タイトル")
+            self.assertEqual(manager.handle(user,{"op":"conversation_rename","conversation":cid,"title":"  調査メモ  "}),{"ok":True})
+            self.assertEqual(manager.get_agent(cid)["title"],"調査メモ")
+            self.assertEqual(manager.handle(agent_source,{"op":"suggest_title","title":"上書き"}),{"ok":False})
+            self.assertEqual(manager.get_agent(cid)["title"],"調査メモ")
+            self.assertEqual(manager.handle(user,{"op":"conversation_rename","conversation":cid,"title":"   "}),{"error":"invalid_title"})
+
+    def test_title_generation_uses_llm_and_falls_back_to_prompt(self):
+        requests = []
+        def service(target, request, **kwargs):
+            requests.append((target, request))
+            if request["op"] == "resolve_auxiliary_model":
+                return {"ok":{"provider":"cheap","model":"small","context":"route"}}
+            if request["op"] == "responses":
+                return {"ok":{"text":"  「自動タイトル」  \n説明"}}
+            if request["op"] == "suggest_title":
+                return {"ok":True}
+            raise AssertionError(request)
+        with patch.object(agent,"service",side_effect=service), patch.object(agent,"rpc",return_value={"ok":{}}):
+            agent.suggest_title("最初の依頼")
+        self.assertEqual(requests[-1][1],{"op":"suggest_title","title":"自動タイトル"})
+        requests.clear()
+        def unavailable(target, request, **kwargs):
+            requests.append((target, request))
+            return {"error":"credential_not_configured"}
+        with patch.object(agent,"service",side_effect=unavailable), patch.object(agent,"rpc",return_value={"ok":{}}):
+            agent.suggest_title("最初の依頼\n詳細")
+        self.assertEqual(requests[-1][1],{"op":"suggest_title","title":"最初の依頼"})
+
     def test_dialogue_does_not_forward_auth_or_cancel_on_disconnect(self):
         req={"op":"chat","conversation":1,"text":"hi","session":"credential","sudo":"token"}
         with patch.object(dialogue,"authenticate",return_value={"ok":{"authenticated":True}}), patch.object(dialogue,"service",return_value={"ok":"job"}) as service:

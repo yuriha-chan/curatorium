@@ -95,7 +95,7 @@ class ContextCacheTest(unittest.TestCase):
             raw = json.dumps({"status":"completed","output":output}).encode()
             return {"ok": providers.responses_completion(raw, self.tools)}
         def turn():
-            return dialogue_tools.dialogue_turn(self.inputs, self.route, {}, None, str(self.cid), effort="high",
+            return dialogue_tools.dialogue_turn(self.inputs, self.route, {}, None, effort="high",
                 on_event=lambda e: conversation.append(self.cid, e),
                 on_update=lambda mid,e: conversation.update_event(self.cid, mid, e),
                 on_usage=lambda usage: conversation.usage(self.cid, {"input_tokens": 42, "cached_tokens": 24}))

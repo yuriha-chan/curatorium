@@ -166,7 +166,7 @@ class NativeToolsTest(unittest.TestCase):
         self.assertEqual(llm.handle("dialogue", {"op": "responses", "input": [{"type": "unknown"}]}),
                          {"error": "invalid_messages"})
         with self.assertRaisesRegex(providers.InferenceError, "protocol_not_supported"):
-            providers.infer("chatgpt", "model", "root", MESSAGES, protocol="chat_completions")
+            providers.infer("chatgpt", "model", MESSAGES, protocol="chat_completions")
 
     def test_reject_incomplete_or_disabled_native_calls(self):
         call = {"id": "call_a", "type": "function", "function": {"name": "shell", "arguments": '{"command":"pwd"}'}}

@@ -104,7 +104,7 @@ class DialogueToolsTest(unittest.TestCase):
         ]
         with patch("dialogue_tools.service", side_effect=responses) as service, \
              patch("dialogue_tools.rpc", side_effect=[{"ok": 2}, {"ok": 3}, {"ok": 4}, {"ok": 5}]) as rpc:
-            answer = dialogue_turn(lambda: {"input": []}, {}, {}, 1, "conversation")
+            answer = dialogue_turn(lambda: {"input": []}, {}, {}, 1)
         self.assertEqual(answer["ok"]["text"], "done")
         self.assertEqual(service.call_args_list[1].args, ("agent-manager", {"op":"shell","request":{"op":"run","command":"printf hello","title":title}}))
         self.assertEqual(service.call_args_list[1].kwargs, {"parent": 2})

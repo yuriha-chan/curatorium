@@ -18,6 +18,7 @@ defmodule Curatorium.Store do
       PRIMARY KEY(name,epoch)
     );
     CREATE TABLE IF NOT EXISTS config_head (id INTEGER PRIMARY KEY CHECK(id=1), commit_hash TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS admin_update (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, actor TEXT NOT NULL, actor_storage TEXT NOT NULL, title TEXT NOT NULL,
       status TEXT NOT NULL, created INTEGER NOT NULL, decided INTEGER, latest TEXT NOT NULL, selected TEXT

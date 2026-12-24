@@ -124,15 +124,15 @@ class NativeToolsTest(unittest.TestCase):
             conversation.append(cid, {"role":"user","content":"Inspect."})
             reasoning={"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"private-reasoning"}
             conversation.append(cid, {"call":{"id":"call_a","name":"shell","arguments":{"command":"pwd"}},"result":"ok","reasoning":[reasoning],"model":{k:route.get(k) for k in ("provider","model","context")}})
-            same=conversation.context_request(cid,route,"prompt",{})["input"]
+            same=conversation.context_request(cid,route,"prompt")["input"]
             self.assertIn(reasoning,same)
             self.assertTrue(llm.valid_responses_input(same))
-            switched=conversation.context_request(cid,other,"prompt",{})["input"]
+            switched=conversation.context_request(cid,other,"prompt")["input"]
             self.assertNotIn("private-reasoning",json.dumps(switched))
             self.assertTrue(llm.valid_responses_input(switched))
             self.assertIn("Inspect.",json.dumps(switched))
             workspace.write_file(conversation.context_path(cid),b"!messages[2-]\n")
-            self.assertNotIn("Inspect.",json.dumps(conversation.context_request(cid,other,"prompt",{})["input"]))
+            self.assertNotIn("Inspect.",json.dumps(conversation.context_request(cid,other,"prompt")["input"]))
 
     def test_model_route_change_and_context_retention(self):
         route = llm.route_reference({"provider": "opencode-go", "model": "a"})
@@ -149,7 +149,7 @@ class NativeToolsTest(unittest.TestCase):
             for n in range(26):
                 conversation.append(cid,{"role":"user","content":f"Request {n}"})
             self.assertEqual(len(conversation.history(cid)),26)
-            self.assertIn("Request 25",json.dumps(conversation.context_request(cid,replacement,"prompt",{})["input"]))
+            self.assertIn("Request 25",json.dumps(conversation.context_request(cid,replacement,"prompt")["input"]))
 
     def test_protocol_routing_and_stateless_contract(self):
         go = providers.GO + "/openai/v1/chat/completions"

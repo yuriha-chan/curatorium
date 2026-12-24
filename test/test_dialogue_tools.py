@@ -28,8 +28,24 @@ class DialogueToolsTest(unittest.TestCase):
 
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
+
+    def test_configuration_tools_read_current_snapshot(self):
+        snapshot = {"epoch":3,"types":{"shell":{"kind":"service"}},
+                    "subtypes":{"shell":{"workspace":{"security":"x"}}},
+                    "containers":{"shell/a-1":{"type":"shell","subtype":"workspace"}},"access":[]}
+        with patch("dialogue_tools.rpc", return_value={"ok":snapshot}):
+            listed = call_tool("configuration_list", {}, {}, None)
+            self.assertEqual(listed["ok"]["types"], ["shell"])
+            self.assertEqual(listed["ok"]["subtypes"], ["shell/workspace"])
+            self.assertEqual(listed["ok"]["containers"], ["shell/a-1"])
+            self.assertIn("epoch", listed["ok"]["sections"])
+            self.assertEqual(call_tool("configuration_get", {"kind":"container","name":"shell/a-1"}, {}, None),
+                             {"ok":snapshot["containers"]["shell/a-1"]})
+            self.assertEqual(call_tool("configuration_get", {"kind":"section","name":"epoch"}, {}, None), {"ok":3})
+            self.assertEqual(call_tool("configuration_get", {"kind":"type","name":"missing"}, {}, None),
+                             {"error":"not_found"})
 
     def test_shell_writes_and_reads_private_workspace(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -18,7 +18,7 @@ import workspace
 
 
 class DialogueWorkflowTest(unittest.TestCase):
-    def test_persistent_history_across_sessions_and_clear(self):
+    def test_persistent_history_across_sessions(self):
         import agent
         with tempfile.TemporaryDirectory() as path, patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), patch.object(workspace, "ROOT", path), patch.object(agent,"IDENTITY",Path(path,"agent.json")), patch.object(agent,"RUN",Path(path,"run.json")), patch.object(agent,"SCOPE",None), patch.object(agent,"STATE",{"state":"idle","active":None,"partial":"","activity":"","inbox":0,"seen":0}):
             manager = {"type":"agent-manager","instance":"default","id":"g"}
@@ -30,9 +30,8 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(len(agent.handle(manager,{"op":"history"})["ok"]["messages"]),2)
             agent.handle(manager,{"op":"conversation_settings","selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
             self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["effort"],"high")
-            self.assertEqual(agent.handle(manager,{"op":"clear_history"}),{"ok":True})
-            self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["messages"],[])
-            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),3)
+            self.assertEqual(conversation.history(1)[0]["role"],"system")
+            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),4)
             self.assertEqual(agent.handle({"type":"agent","instance":"a-2"},{"op":"history"}),{"error":"denied"})
 
     def test_context_reload_usage_and_image_inputs(self):
@@ -54,7 +53,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[2-]\n!contextUsage\n")
                 return {"ok":"![image](/shared/attachment/sample.png)"}
             with patch.object(dialogue_tools,"service",side_effect=inference), patch.object(dialogue_tools,"call_tool",side_effect=rewrite), patch.object(dialogue_tools,"rpc",return_value={"ok":1}):
-                answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt",{}),route,{},None,str(cid),
+                answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,str(cid),
                                                       on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
             self.assertIn("input_image",json.dumps(observed[0]))
@@ -65,7 +64,7 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(conversation.preferences(cid)["usage"],{"input_tokens":100,"cached_tokens":None})
             workspace.write_file(conversation.context_path(cid),b"@/data/secret")
             with self.assertRaisesRegex(ValueError,"invalid_context_definition"):
-                conversation.context_request(cid,route,"prompt",{})
+                conversation.context_request(cid,route,"prompt")
 
     def test_upload_binary_and_report_failure(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):

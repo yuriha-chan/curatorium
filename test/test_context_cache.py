@@ -32,7 +32,7 @@ class ContextCacheTest(unittest.TestCase):
         self.nudge = "Subagents: 2r"
 
     def inputs(self, route=None):
-        return conversation.context_request(self.cid, route or self.route, "Agent prompt", {}, lambda: self.nudge,
+        return conversation.context_request(self.cid, route or self.route, "Agent prompt", lambda: self.nudge,
                                             tools=self.tools, effort="high")
 
     def test_model_roles_and_turn_scoped_instructions(self):

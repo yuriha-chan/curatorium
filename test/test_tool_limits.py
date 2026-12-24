@@ -70,7 +70,7 @@ class ToolLimitsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
                 cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
                 conversation.append(cid,{"role":"user","content":"Inspect."})
-                outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt",{}), ROUTE, {}, None, "conversation",
+                outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt"), ROUTE, {}, None, "conversation",
                                                        on_event=lambda event: conversation.append(cid,event), on_update=lambda mid,event: conversation.update_event(cid,mid,event))
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
         self.assertEqual(outcome["ok"]["events"][0]["tool_batch"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(conversation.tool_tag(2, 0))))

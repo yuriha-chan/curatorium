@@ -57,7 +57,6 @@ with sync_playwright() as p:
             elif q["op"]=="conversation_create": result=1
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
-            elif q["op"]=="clear_history": history["messages"]=[]; result=True
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
             elif q["op"]=="workspace_list": result=[{"name":name,"directory":False,"size":len(data)} for name,data in files.items()]
             elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
@@ -353,9 +352,6 @@ with sync_playwright() as p:
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.locator(".message.assistant .message-tools button").last.click()
     assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
-    page.locator('.model-label').click()
-    click('履歴消去')
-    expect(page.locator('#messages .empty-chat')).to_be_visible()
     nav('共有ファイル')
     page.get_by_role('button',name='sample.txt',exact=False).click()
     expect(modal).to_contain_text('hello')

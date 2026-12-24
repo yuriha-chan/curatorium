@@ -501,20 +501,6 @@ export default function Chat({
               {p}: {typeof e === "string" ? e : JSON.stringify(e)}
             </Notice>
           ))}
-          <Action
-            colorPalette="red"
-            disabled={!!requestID}
-            run={async () => {
-              if (confirm("対話履歴を消去するか。")) {
-                await chat("clear_history", { conversation });
-                await load();
-                await refreshConversations();
-                setSettings(false);
-              }
-            }}
-          >
-            履歴消去
-          </Action>
         </Modal>
       )}
     </div>

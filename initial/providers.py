@@ -103,6 +103,14 @@ def host_id():
     return host["id"]
 
 
+def chatgpt_session_id():
+    record = read_file("chatgpt-session.json")
+    if not record:
+        record = {"id": str(uuid.uuid4())}
+        save_file("chatgpt-session.json", record)
+    return record["id"]
+
+
 def start_chatgpt(owner):
     global pending
     if not isinstance(owner, str) or not owner:
@@ -810,7 +818,7 @@ def infer(provider, model, source, messages, tools=None, allow_tools=True, crede
             if protocol != "responses":
                 raise InferenceError("protocol_not_supported")
             url = RESOURCE + "/responses"
-            headers = {**bearer(chatgpt_access()), "Content-Type": "application/json"}
+            headers = {**bearer(chatgpt_access()), "Content-Type": "application/json", "session-id": chatgpt_session_id()}
         elif provider == "opencode-go":
             record = go_access()
             if conversation is not None:

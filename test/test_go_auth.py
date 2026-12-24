@@ -50,15 +50,19 @@ class GoAuthenticationTest(unittest.TestCase):
                 "org_id": "different-workspace",
             }, "curatorium-client", replacement)
 
-    def test_go_inference_uses_the_installation_session_id(self):
+    def test_go_inference_session_id_is_stable(self):
         reply = b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}'
+        headers = []
+        def http(method, url, body, sent, **options):
+            headers.append(sent)
+            return 200, "application/json", reply
         with tempfile.TemporaryDirectory() as path, patch.object(providers, "DATA", Path(path)), \
-                patch.object(providers, "public_http", return_value=(200, "application/json", reply)) as http:
+                patch.object(providers, "public_http", side_effect=http):
             providers.save_file("opencode-go.json", {"method": "key", "key": "test-key"})
-            self.assertEqual(providers.infer("opencode-go", "model", [{"role": "user", "content": "x"}])["text"], "ok")
-            self.assertEqual(http.call_args.args[3]["x-opencode-session"], providers.session_id())
-            providers.infer("opencode-go", "model", [{"role": "user", "content": "x"}], session="ses_other")
-            self.assertEqual(http.call_args.args[3]["x-opencode-session"], "ses_other")
+            for _ in range(2):
+                providers.infer("opencode-go", "model", [{"role": "user", "content": "x"}])
+        self.assertTrue(headers[0]["x-opencode-session"])
+        self.assertEqual(headers[0]["x-opencode-session"], headers[1]["x-opencode-session"])
 
     def test_dialogue_cannot_initiate_or_poll_provider_sign_in(self):
         for op in ("go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "go_connect"):

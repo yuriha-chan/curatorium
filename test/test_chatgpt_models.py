@@ -68,11 +68,10 @@ class ChatGPTCatalogTest(unittest.TestCase):
             headers.append(sent)
             return 200, "application/json", raw
         with patch.object(providers, "public_http", side_effect=http):
-            for session in (None, None, "ses_other"):
-                providers.infer("chatgpt", "model", [{"role": "user", "content": "x"}], session=session)
+            for _ in range(2):
+                providers.infer("chatgpt", "model", [{"role": "user", "content": "x"}])
         self.assertTrue(headers[0]["session-id"])
         self.assertEqual(headers[0]["session-id"], headers[1]["session-id"])
-        self.assertEqual(headers[2]["session-id"], "ses_other")
 
     def test_auxiliary_model_is_selectable_and_used_for_title_requests(self):
         raw = json.dumps({"models":[{"slug":"cheap","visibility":"list"},{"slug":"expensive","visibility":"list"}]}).encode()

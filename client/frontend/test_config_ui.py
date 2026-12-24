@@ -10,6 +10,14 @@ status=dict(epoch=3,head="a"*40,runtimes=["python"],hooks=[],containers={n:dict(
 status.update(types={n:dict(**{k:d["manifest"][k] for k in ["kind","runtime","network","shared","endpoint"]},build_status="ready",has_build=False,instantiable=n=="shell") for n,d in defs.items()},instance_access=[],instance_messages=[],retired={})
 for n,d in status["containers"].items():
     d.update(type=n,instance="default",allow_privileges=[],deny_privileges=[])
+status["types"]["shell"].update(workspace_allocatable={"project":"rw","shared":"rw"},effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"}])
+status["subtypes"]={"shell":{
+    "restricted":dict(security="restricted security",allow_privileges=["events:read"],deny_privileges=[],workspace_allocatable={"project":"ro"},effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"},{"type":"shell","subtype":"restricted","security":"restricted security"}]),
+    "legacy":dict(security="legacy security",allow_privileges=[],deny_privileges=[],effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"},{"type":"shell","subtype":"legacy","security":"legacy security"}]),
+}}
+status["containers"]["shell/restricted-a"]=dict(running=True,generation='g1',kind='service',runtime='python',network=False,shared=False,endpoint=None,type='shell',instance='restricted-a',subtype='restricted',title='Restricted A',allow_privileges=[],deny_privileges=[],workspace_allocation={'project':'ro'})
+status["runtime"]["shell/restricted-a"]="running"
+status["instance_access"]=[{"from":{"type":"shell","subtype":"restricted"},"to":{"type":"http"},"allow":True,"scope":["basic"]},{"from":{"type":"shell","subtype":"legacy"},"to":{"type":"http"},"allow":True,"scope":["basic"]}]
 
 proposals=[]
 secrets=[]
@@ -37,6 +45,8 @@ with sync_playwright() as p:
         elif path=='/api/events/stream': return r.fulfill(status=200,content_type='text/event-stream',body='event: denied\ndata: {"error":"events_denied"}\n\n')
         elif path=='/api/chat':
             q=r.request.post_data_json
+            if q.get("op")=="watch":
+                return r.fulfill(status=200,content_type="application/x-ndjson",body=json.dumps({"event":"delta","text":""})+"\n")
             if q.get("stream"):
                 posted.append(q)
                 history["messages"] += [{"role":"user","content":q["text"]},{"role":"assistant","content":"**Streamed** response"}]
@@ -52,6 +62,7 @@ with sync_playwright() as p:
             elif q["op"]=="workspace_list": result=[{"name":name,"directory":False,"size":len(data)} for name,data in files.items()]
             elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
             elif q["op"]=="workspace_put": files[q["path"]]=base64.b64decode(q["data"]); result=True
+            elif q["op"]=="projects": result=[]
             else: raise RuntimeError(q)
         elif path=='/api/admin':
             q=r.request.post_data_json
@@ -161,7 +172,7 @@ with sync_playwright() as p:
     assert changes[0]['manifest']['security']=='changed security'
     assert changes[1]=={'action':'state','name':'dialogue','running':False}
     assert set(changes[2]['privileges'])=={'events:stream','propose:define'}
-    assert changes[3]=={'action':'access','from':'shell','to':'http','allow':True}
+    assert changes[3]=={'action':'access','from':'shell','to':'http','allow':True,'scope':['basic']}
     assert changes[4]=={'action':'message_access','from':'root','to':'dialogue','allow':False}
     assert changes[5]['settings']['minutes']==10
     page.get_by_role('button',name='変更内容 (6)').click()
@@ -188,7 +199,7 @@ with sync_playwright() as p:
     direct()
     assert posted[-1]['changes']==[
         {'action':'instantiate','type':'shell','instance':'worker-a'},
-        {'action':'instance_access','from':{'type':'shell','instance':'worker-a'},'to':{'type':'http'},'allow':False}]
+        {'action':'instance_access','from':{'type':'shell','instance':'worker-a'},'to':{'type':'http'},'allow':False,'scope':['basic']}]
     tab('コンテナ')
     row('shell').get_by_role('button',name='定義',exact=True).click()
     click('定義を編集')
@@ -205,6 +216,68 @@ with sync_playwright() as p:
     click('この構成に復元')
     expect(modal).not_to_be_visible()
     assert posted[-1]['op']=='rollback_task'
+    tab('コンテナ')
+    subtype=lambda name:row('shell').locator('.instance-row').filter(has_text=__import__('re').compile('^'+name))
+    expect(subtype('restricted')).to_contain_text('サブタイプ · 許可 1')
+    expect(row('shell').locator('.instance-row').filter(has_text='Restricted A')).to_contain_text('サブタイプ: restricted')
+    expect(subtype('restricted').get_by_role('button',name='サブタイプを削除',exact=True)).to_be_disabled()
+    row('shell').get_by_role('button',name='サブタイプを追加',exact=True).click()
+    modal.get_by_label('サブタイプ名').fill('sandbox')
+    expect(modal).to_contain_text('親のセキュリティモデル')
+    modal.get_by_label('追加セキュリティモデル').fill('sandbox security')
+    modal.get_by_label('動的に割り当て可能な共有領域を絞り込む',exact=True).check()
+    click('共有領域を追加')
+    modal.get_by_label('共有領域の相対パス').fill('project')
+    modal.get_by_label('許可').select_option('rw')
+    submit()
+    expect(subtype('sandbox')).to_contain_text('下書き')
+    row('shell').get_by_role('button',name='生成',exact=True).click()
+    modal.get_by_label('論理インスタンス名').fill('runner')
+    modal.get_by_label('所属').select_option('sandbox')
+    click('領域を割り当てる')
+    expect(modal.get_by_label('承認済み親領域').locator('option')).to_have_count(1)
+    modal.get_by_label('サブディレクトリ').fill('data')
+    modal.get_by_label('許可').select_option('rw')
+    submit()
+    expect(row('shell').locator('.instance-row').filter(has_text='runner')).to_contain_text('サブタイプ: sandbox')
+    subtype('restricted').get_by_role('button',name='サブタイプ権限',exact=True).click()
+    for p in ['レビューの記録 (review)','管理用構成の参照 (inspect)','サブタイプ定義の承認 (approve:define_subtype)']:
+        assert '許可' not in modal.get_by_label(p).locator('option').all_inner_texts()
+    expect(modal.get_by_label('実行イベントの参照 (events:read)')).to_have_value('allow')
+    modal.get_by_label('実行イベントの参照 (events:read)').select_option('deny')
+    modal.get_by_label('実行イベントの購読 (events:stream)').select_option('allow')
+    submit()
+    subtype('restricted').get_by_role('button',name='サブタイプ定義',exact=True).click()
+    expect(modal.get_by_label('サブタイプ名')).to_have_value('restricted')
+    expect(modal.get_by_label('追加セキュリティモデル')).to_have_value('restricted security')
+    modal.get_by_label('追加セキュリティモデル').fill('restricted security with read-only project')
+    submit()
+    tab('接続・スケジュール')
+    page.locator('.edge').filter(has_text='shell（サブタイプ restricted）').get_by_role('button',name='変更').click()
+    expect(modal.get_by_label('送信元')).to_have_value('{"type":"shell","subtype":"restricted"}')
+    modal.get_by_label('宛先').select_option(label='http（直接所属のみ）')
+    modal.get_by_label('操作').select_option('inherit')
+    submit()
+    page.get_by_role('button',name='追加',exact=True).nth(3).click()
+    modal.get_by_label('送信元').select_option(label='shell（サブタイプ sandbox）')
+    modal.get_by_label('宛先').select_option(label='http（直接所属のみ）')
+    modal.get_by_label('操作').select_option('deny')
+    submit()
+    tab('コンテナ')
+    subtype('legacy').get_by_role('button',name='サブタイプを削除',exact=True).click()
+    submit()
+    tab('接続・スケジュール')
+    expect(page.locator('.edge').filter(has_text='legacy')).to_have_count(0)
+    direct()
+    assert posted[-1]['changes']==[
+      {'action':'define_subtype','type':'shell','name':'sandbox','security':'sandbox security','workspace_allocatable':{'project':'rw'}},
+      {'action':'instantiate','type':'shell','instance':'runner','subtype':'sandbox','workspace':{'project/data':'rw'}},
+      {'action':'subtype_privilege','type':'shell','name':'restricted','allow':['events:stream'],'deny':['events:read']},
+      {'action':'define_subtype','type':'shell','name':'restricted','security':'restricted security with read-only project','workspace_allocatable':{'project':'ro'}},
+      {'action':'instance_access','from':{'type':'shell','subtype':'restricted'},'to':{'type':'http','subtype':None},'allow':None,'scope':['basic']},
+      {'action':'instance_message_access','from':{'type':'shell','subtype':'sandbox'},'to':{'type':'http','subtype':None},'allow':False},
+      {'action':'destroy_subtype','type':'shell','name':'legacy'},
+    ]
     tab('シークレット')
     page.get_by_role('button',name='新規登録').click()
     modal.get_by_label('名前',exact=True).fill('search-key')

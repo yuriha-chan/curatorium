@@ -37,7 +37,9 @@ import { diffLines } from "diff";
 const Markdown = lazy(() => import("./markdown"));
 export function Change({ c, before }: { c: Reply; before?: Reply }) {
   const label = (v: unknown) =>
-    typeof v === "object" ? selectorLabel(v as Reply) : String(v ?? "");
+    v !== null && typeof v === "object"
+      ? selectorLabel(v as Reply)
+      : String(v ?? "");
   const changes = (add: string[], remove: string[]) => (
     <div className="flag-diff">
       {add.map((p) => (
@@ -56,7 +58,13 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
     <div className="change">
       <div className="spread">
         <strong>{changeNames[c.action] ?? c.action}</strong>
-        <span>{c.manifest?.name ?? c.name ?? c.type}</span>
+        <span>
+          {["define_subtype", "destroy_subtype", "subtype_privilege"].includes(
+            c.action,
+          )
+            ? selectorLabel({ type: c.type, subtype: c.name })
+            : c.manifest?.name ?? c.name ?? c.type}
+        </span>
       </div>
       {c.action === "define" ? (
         before ? (
@@ -64,6 +72,36 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
         ) : (
           <Manifest m={c.manifest} />
         )
+      ) : c.action === "define_subtype" ? (
+        <div className="form">
+          <small>
+            {Object.hasOwn(c, "workspace_allocatable")
+              ? "動的割り当て範囲"
+              : "動的割り当て範囲は型を継承"}
+          </small>
+          {Object.hasOwn(c, "workspace_allocatable") &&
+            (Object.keys(c.workspace_allocatable ?? {}).length ? (
+              Object.entries<Reply>(c.workspace_allocatable).map(
+                ([path, mode]) => (
+                  <div key={path}>
+                    /shared{path ? "/" + path : ""} ({String(mode)})
+                  </div>
+                ),
+              )
+            ) : (
+              <div>動的割り当てなし</div>
+            ))}
+          {typeof c.security === "string" && <pre>{c.security}</pre>}
+        </div>
+      ) : c.action === "destroy_subtype" ? (
+        <Status tone="red">削除</Status>
+      ) : c.action === "subtype_privilege" ? (
+        <>
+          <small>サブタイプ許可</small>
+          {changes(c.added_allow ?? c.allow ?? [], c.removed_allow ?? [])}
+          <small>サブタイプ禁止</small>
+          {changes(c.added_deny ?? c.deny ?? [], c.removed_deny ?? [])}
+        </>
       ) : c.action === "privilege" ? (
         changes(c.added ?? c.privileges ?? [], c.removed ?? [])
       ) : c.action === "instance_privilege" ? (
@@ -86,7 +124,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           {(c.action === "access" || c.action === "instance_access") && <small>{(c.scope ?? ["basic"]).join(", ")}</small>}
           <Status tone={c.allow ? "teal" : "red"}>
             {c.allow === null
-              ? "個別指定を削除"
+              ? "指定を撤回"
               : c.allow
                 ? "許可"
                 : c.action.startsWith("instance")
@@ -112,7 +150,8 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
         <p>{c.targets.join(", ")}</p>
       ) : c.action === "instantiate" ? (
         <p>
-          {c.type}/{c.instance}
+          {c.type}/{c.instance} ·{" "}
+          {c.subtype ? "サブタイプ " + c.subtype : "直接所属"}
         </p>
       ) : null}
       <Raw value={c} />

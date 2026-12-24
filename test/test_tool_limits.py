@@ -70,7 +70,7 @@ class ToolLimitsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
                 cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
                 conversation.append(cid,{"role":"user","content":"Inspect."})
-                outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt"), ROUTE, {}, None, "conversation",
+                outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt"), ROUTE, {}, None,
                                                        on_event=lambda event: conversation.append(cid,event), on_update=lambda mid,event: conversation.update_event(cid,mid,event))
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
         self.assertEqual(outcome["ok"]["events"][0]["tool_batch"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(conversation.tool_tag(2, 0))))
@@ -90,7 +90,7 @@ class ToolLimitsTest(unittest.TestCase):
     def test_inference_is_not_throttled_by_local_counters(self):
         with patch.object(providers, "infer", return_value={"text": "ok"}) as infer:
             for i in range(30):
-                self.assertEqual(llm.request_inference("dialogue", ROUTE, MESSAGES), {"text": "ok"})
+                self.assertEqual(llm.request_inference(ROUTE, MESSAGES), {"text": "ok"})
             self.assertEqual(infer.call_count, 30)
 
     def test_batched_dsml_calls(self):
@@ -111,7 +111,7 @@ class ToolLimitsTest(unittest.TestCase):
         with patch.object(dialogue_tools, "service", side_effect=responses) as inference, \
              patch.object(dialogue_tools, "call_tool", side_effect=[{"ok": "a"}, {"ok": "b"}]) as tool, \
              patch.object(dialogue_tools, "rpc", return_value={"ok": 1}):
-            result = dialogue_tools.dialogue_turn(lambda: {"input": MESSAGES}, ROUTE, {}, None, "conversation")
+            result = dialogue_tools.dialogue_turn(lambda: {"input": MESSAGES}, ROUTE, {}, None)
         self.assertEqual(result["ok"]["proposal_ids"], ["a", "b"])
         self.assertEqual(inference.call_count, 2)
         self.assertEqual(tool.call_count, 2)

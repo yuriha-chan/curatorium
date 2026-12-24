@@ -1,7 +1,9 @@
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
 import providers
@@ -35,20 +37,32 @@ class GoAuthenticationTest(unittest.TestCase):
             "token_type": "Bearer", "org_id": "workspace-1",
         }, "curatorium-client")
         self.assertGreater(token["expires_at"], time.time())
-        token["sessions"]["dialogue"] = "ses_example"
         replacement = providers.go_token_record({
             "access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 3600,
         }, "curatorium-client", token)
         self.assertEqual(providers.go_headers(replacement),
                          {"Authorization": "Bearer access-2", "x-org-id": "workspace-1"})
         self.assertEqual(replacement["refresh_token"], "refresh-2")
-        self.assertEqual(replacement["sessions"], {"dialogue": "ses_example"})
         self.assertEqual(providers.go_headers({"key": "existing-key"}), {"Authorization": "Bearer existing-key"})
         with self.assertRaisesRegex(providers.GoAuthError, "go_workspace_changed"):
             providers.go_token_record({
                 "access_token": "access-3", "refresh_token": "refresh-3", "expires_in": 3600,
                 "org_id": "different-workspace",
             }, "curatorium-client", replacement)
+
+    def test_go_inference_session_id_is_stable(self):
+        reply = b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}'
+        headers = []
+        def http(method, url, body, sent, **options):
+            headers.append(sent)
+            return 200, "application/json", reply
+        with tempfile.TemporaryDirectory() as path, patch.object(providers, "DATA", Path(path)), \
+                patch.object(providers, "public_http", side_effect=http):
+            providers.save_file("opencode-go.json", {"method": "key", "key": "test-key"})
+            for _ in range(2):
+                providers.infer("opencode-go", "model", [{"role": "user", "content": "x"}])
+        self.assertTrue(headers[0]["x-opencode-session"])
+        self.assertEqual(headers[0]["x-opencode-session"], headers[1]["x-opencode-session"])
 
     def test_dialogue_cannot_initiate_or_poll_provider_sign_in(self):
         for op in ("go_oauth_begin", "go_oauth_poll", "go_oauth_cancel", "go_connect"):

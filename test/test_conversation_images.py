@@ -139,7 +139,7 @@ class ConversationImageTest(unittest.TestCase):
              patch.object(dialogue_tools, "call_tool", return_value={"ok":"![missing](/shared/tool.png)"}):
             for text in ("![missing](/shared/old.png)","next"):
                 conversation.append(cid,{"role":"user","content":text})
-                answer = dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,ROUTE,"prompt"),ROUTE,{},None,str(cid),on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event))
+                answer = dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,ROUTE,"prompt"),ROUTE,{},None,on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event))
                 self.assertEqual(answer["ok"]["text"],"done")
         self.assertEqual(len(observed), 3)
         self.assertIn("file not found", json.dumps(observed[0]))

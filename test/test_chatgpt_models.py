@@ -60,6 +60,19 @@ class ChatGPTCatalogTest(unittest.TestCase):
                 self.assertEqual(llm.handle("model-catalog", {"op": op}, scopes=("catalog",)), {"error": "denied"})
             self.assertEqual(llm.handle("other-service", {"op": "available_models"}), {"error": "denied"})
 
+    def test_responses_requests_share_one_session_id_header(self):
+        raw = json.dumps({"status": "completed", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}]}).encode()
+        headers = []
+        def http(method, url, body, sent, **options):
+            headers.append(sent)
+            return 200, "application/json", raw
+        with patch.object(providers, "public_http", side_effect=http):
+            for _ in range(2):
+                providers.infer("chatgpt", "model", [{"role": "user", "content": "x"}])
+        self.assertTrue(headers[0]["session-id"])
+        self.assertEqual(headers[0]["session-id"], headers[1]["session-id"])
+
     def test_auxiliary_model_is_selectable_and_used_for_title_requests(self):
         raw = json.dumps({"models":[{"slug":"cheap","visibility":"list"},{"slug":"expensive","visibility":"list"}]}).encode()
         with patch.object(providers,"public_http",return_value=(200,"application/json",raw)):

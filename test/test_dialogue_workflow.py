@@ -53,7 +53,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[2-]\n!contextUsage\n")
                 return {"ok":"![image](/shared/attachment/sample.png)"}
             with patch.object(dialogue_tools,"service",side_effect=inference), patch.object(dialogue_tools,"call_tool",side_effect=rewrite), patch.object(dialogue_tools,"rpc",return_value={"ok":1}):
-                answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,str(cid),
+                answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,
                                                       on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
             self.assertIn("input_image",json.dumps(observed[0]))
@@ -106,7 +106,7 @@ class DialogueWorkflowTest(unittest.TestCase):
             return 200, "text/event-stream", b"".join(lines)
         credential = {"token":"token","endpoint":"https://example.com/v1/responses"}
         with patch.object(providers,"public_http",side_effect=http):
-            result = providers.infer("compatible","model","dialogue",[{"role":"user","content":"x"}], credential=credential,
+            result = providers.infer("compatible","model",[{"role":"user","content":"x"}], credential=credential,
                                      effort="high",on_text=received.append)
         self.assertEqual(received,["one"," two"])
         self.assertEqual(result["text"],"one two")
@@ -114,7 +114,7 @@ class DialogueWorkflowTest(unittest.TestCase):
         self.assertEqual(request["reasoning"],{"effort":"high"})
         with patch.object(providers,"public_http",return_value=(200,"text/html",b"<html>overloaded</html>")):
             with self.assertRaisesRegex(providers.InferenceError,"invalid_provider_response"):
-                providers.infer("compatible","model","dialogue",[{"role":"user","content":"x"}],credential=credential)
+                providers.infer("compatible","model",[{"role":"user","content":"x"}],credential=credential)
 
     def test_review_whole_set_with_security_premises_and_preferences(self):
         proposal = {"actor": "dialogue", "id": "p", "epoch": 2, "status": "pending", "stale":False, "commit":"candidate", "before_definitions":{"worker":{"files":{"main.py":"current implementation"}}}, "changes": [

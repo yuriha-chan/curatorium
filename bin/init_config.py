@@ -30,6 +30,7 @@ def main():
         ("decider", "task", "decider.py", ["sdk.py"], False, None),
         ("http", "service", "http_proxy.py", ["sdk.py", "network.py"], True, None),
         ("llm", "service", "llm.py", ["sdk.py", "network.py", "providers.py", "model_capabilities.py", "model_capabilities.jsonl"], True, None),
+        ("model-catalog", "service", "model_catalog.py", ["sdk.py"], False, None),
         ("auth", "service", "auth.py", ["sdk.py"], False, "auth"),
         ("shell", "service", "shell.py", ["sdk.py"], False, None),
         ("secrets", "service", "secrets_service.py", ["sdk.py"], False, None),
@@ -47,6 +48,18 @@ def main():
     for manifest in manifests:
         if manifest["name"] in ("secrets", "llm", "agent-manager"):
             manifest["scopes"] = ["basic", "admin"]
+        if manifest["name"] == "llm":
+            manifest["scopes"].append("catalog")
+        if manifest["name"] == "model-catalog":
+            manifest["protocol"] = (
+                'JSON request {"op":"models"} or {"op":"models","provider":"chatgpt"} returns '
+                '{"ok":{"models":[{"provider","model","name"}],"default":{"provider","model"}|null,'
+                '"errors":{"<provider>":{"error":"<code>","status":<int>,"provider_error":"<code>"}}}}. '
+                'The list is the same set of resolvable routes the dialogue model picker offers, derived from the LLM '
+                'service available_models operation; rows are de-duplicated and bounded. Failures return '
+                '{"error":"<code>"} with codes invalid_request, unsupported_op, denied, llm_unavailable, internal_error. '
+                'No other operation exists and no secrets or credentials are returned.'
+            )
         if manifest["name"] in ("agent","shell"):
             manifest["instantiable"] = True
         if manifest["name"] == "http":
@@ -59,10 +72,13 @@ def main():
             manifest["files"]["auth_config.json"] = json.dumps({"origin": args.origin, "rp_id": origin.hostname})
     changes = [{"action": "access", "from": source, "to": target, "allow": True}
                for source, target in [("root", "llm"), ("dialogue", "llm"), ("root", "auth"), ("dialogue", "auth"), ("dialogue", "agent-manager"), ("agent-manager", "agent"), ("agent", "agent-manager"),
-               ("agent-manager", "shell"), ("agent","llm"), ("root", "secrets"), ("root", "git-fetch"), ("agent", "git-fetch"), ("git-fetch", "http")]]
+               ("agent-manager", "shell"), ("agent","llm"), ("root", "secrets"), ("root", "git-fetch"), ("agent", "git-fetch"), ("git-fetch", "http"),
+               ("model-catalog", "llm"), ("agent", "model-catalog")]]
     for change in changes:
         if (change["from"], change["to"]) == ("root", "llm"):
             change["scope"] = ["basic", "admin"]
+        elif (change["from"], change["to"]) == ("model-catalog", "llm"):
+            change["scope"] = ["catalog"]
         elif (change["from"], change["to"]) in (("root", "secrets"), ("dialogue", "agent-manager")):
             change["scope"] = ["admin"]
     changes.extend([{"action":"privilege","name":"dialogue","privileges":["events:read","events:stream"]},

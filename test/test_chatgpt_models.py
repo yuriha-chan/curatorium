@@ -51,6 +51,15 @@ class ChatGPTCatalogTest(unittest.TestCase):
                              {"ok": True})
             self.assertEqual(providers.read_file("active-provider.json"), {"provider": "chatgpt", "model": "model-119"})
 
+    def test_catalog_scope_reads_only_the_model_listing(self):
+        raw = json.dumps({"models": [{"slug": "model-a", "visibility": "list"}]}).encode()
+        with patch.object(providers, "public_http", return_value=(200, "application/json", raw)):
+            listed = llm.handle("model-catalog", {"op": "available_models"}, scopes=("catalog",))
+            self.assertEqual(listed["ok"]["models"], [{"provider": "chatgpt", "model": "model-a", "name": "model-a"}])
+            for op in ("responses", "resolve_model", "provider_status", "credential_status", "complete"):
+                self.assertEqual(llm.handle("model-catalog", {"op": op}, scopes=("catalog",)), {"error": "denied"})
+            self.assertEqual(llm.handle("other-service", {"op": "available_models"}), {"error": "denied"})
+
     def test_auxiliary_model_is_selectable_and_used_for_title_requests(self):
         raw = json.dumps({"models":[{"slug":"cheap","visibility":"list"},{"slug":"expensive","visibility":"list"}]}).encode()
         with patch.object(providers,"public_http",return_value=(200,"application/json",raw)):

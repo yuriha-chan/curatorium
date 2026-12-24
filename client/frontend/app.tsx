@@ -39,7 +39,6 @@ import {
   Field,
   IconAction,
   Modal,
-  Select,
   Notice,
   Status,
   TextInput,
@@ -104,9 +103,8 @@ function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]),
     [cid, setCid] = useState<number | null>(null),
     [projects, setProjects] = useState<Project[]>([]),
-    [createDialog, setCreateDialog] = useState<"conversation" | "project" | null>(null),
+    [projectDialog, setProjectDialog] = useState(false),
     [newTitle, setNewTitle] = useState(""),
-    [newProject, setNewProject] = useState(""),
     [projectName, setProjectName] = useState(""),
     [proposalId, setProposalId] = useState(""),
     [preview, setPreview] = useState("");
@@ -180,23 +178,15 @@ function App() {
   useEffect(() => {
     if (logged) void refreshConversations().catch(() => {});
   }, [eventState.revision, logged, refreshConversations]);
-  const addConversation = (project = "") => {
-    setNewProject(project);
-    setNewTitle("");
-    setCreateDialog("conversation");
+  const addConversation = async (project = "") => {
+    const id = await chat<number>("conversation_create", {project:project || null});
+    await refreshConversations();
+    selectConversation(id);
   };
-  const create = async () => {
-    if (createDialog === "project") {
-      await chat("project_create", {name:projectName, title:newTitle});
-      await refreshConversations();
-    } else {
-      const id = await chat<number>("conversation_create", {
-        project:newProject || null, title:newTitle.trim() || null,
-      });
-      await refreshConversations();
-      selectConversation(id);
-    }
-    setCreateDialog(null);
+  const createProject = async () => {
+    await chat("project_create", {name:projectName, title:newTitle});
+    await refreshConversations();
+    setProjectDialog(false);
   };
   const conversationTree = (parent: number | null, project: string | null, level = 0): ReactNode =>
     conversations.filter((c) => (c.parent ?? null) === parent && (parent !== null || (c.project ?? null) === project)).map((c) => (
@@ -344,7 +334,7 @@ function App() {
             </div>
             <nav className="conversation-list" aria-label="会話一覧">
               <div className="spread project-heading"><span>プロジェクト</span>
-                <IconAction label="プロジェクトを作成" run={() => {setNewTitle("");setProjectName("");setCreateDialog("project");}}>
+                <IconAction label="プロジェクトを作成" run={() => {setNewTitle("");setProjectName("");setProjectDialog(true);}}>
                   <Plus size={15}/>
                 </IconAction>
               </div>
@@ -436,6 +426,7 @@ function App() {
                         <Chat
                           key={cid}
                           conversation={cid}
+                          title={conversations.find((c) => c.id === cid)?.title ?? ""}
                           onSelect={selectConversation}
                           refreshConversations={refreshConversations}
                           active={view === "dialogue"}
@@ -506,11 +497,10 @@ function App() {
           )}
         </div>
       )}
-      {logged && createDialog && <Modal title={createDialog === "project" ? "プロジェクトを作成" : "会話を作成"} close={() => setCreateDialog(null)}>
+      {logged && projectDialog && <Modal title="プロジェクトを作成" close={() => setProjectDialog(false)}>
         <Field label="タイトル"><TextInput value={newTitle} onChange={e => setNewTitle(e.target.value)} /></Field>
-        {createDialog === "project" ? <Field label="プロジェクトID"><TextInput value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="project-a" /></Field> :
-          <Field label="プロジェクト"><Select value={newProject} onChange={setNewProject} options={[{value:"",label:"未所属"},...projects.map(p=>({value:p.name,label:p.title}))]}/></Field>}
-        <Action variant="solid" run={create} disabled={createDialog === "project" && (!newTitle.trim() || !/^[a-z][a-z0-9-]*$/.test(projectName))}>作成</Action>
+        <Field label="プロジェクトID"><TextInput value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="project-a" /></Field>
+        <Action variant="solid" run={createProject} disabled={!newTitle.trim() || !/^[a-z][a-z0-9-]*$/.test(projectName)}>作成</Action>
       </Modal>}
     </UIContext.Provider>
   );

@@ -41,11 +41,15 @@ export default function Providers({
     [token, setToken] = useState(""),
     [provider, setProvider] = useState("chatgpt"),
     [model, setModel] = useState(""),
-    [models, setModels] = useState<Reply[]>([]);
+    [models, setModels] = useState<Reply[]>([]),
+    [auxProvider, setAuxProvider] = useState("chatgpt"),
+    [auxModel, setAuxModel] = useState(""),
+    [auxModels, setAuxModels] = useState<Reply[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null),
     attempt = useRef(""),
     alive = useRef(true),
-    catalog = useRef(0);
+    catalog = useRef(0),
+    auxCatalog = useRef(0);
   const refresh = async () => {
     const [s, c] = await Promise.all([
       admin("provider_status"),
@@ -65,6 +69,15 @@ export default function Providers({
     if (seq === catalog.current && alive.current) {
       setModels(rows);
       setModel(rows.some((m: Reply) => m.id === selected) ? selected : "");
+    }
+  };
+  const loadAuxiliary = async (p = auxProvider, selected = auxModel) => {
+    const seq = ++auxCatalog.current;
+    setAuxModels([]);
+    const rows = await admin("provider_models", { provider: p });
+    if (seq === auxCatalog.current && alive.current) {
+      setAuxModels(rows);
+      setAuxModel(rows.some((m: Reply) => m.id === selected) ? selected : "");
     }
   };
   const stop = () => {
@@ -88,6 +101,10 @@ export default function Providers({
             setProvider(s.active.provider);
             setModel(s.active.model);
           }
+          if (s?.auxiliary) {
+            setAuxProvider(s.auxiliary.provider);
+            setAuxModel(s.auxiliary.model);
+          }
         })
         .catch((e) => notify(explain(e), true));
   }, [active, sudo]);
@@ -101,6 +118,7 @@ export default function Providers({
       setProvider("chatgpt");
       setTab("models");
       await load("chatgpt", "");
+      await loadAuxiliary("chatgpt", "");
       notify("ChatGPTの認証を登録した。");
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
@@ -144,6 +162,7 @@ export default function Providers({
             setProvider("opencode-go");
             setTab("models");
             await load("opencode-go", "");
+            await loadAuxiliary("opencode-go", "");
             notify("OpenCode Goの認証を登録した。");
           } else throw new Error("go_authorization_failed");
         } catch (e) {
@@ -176,8 +195,10 @@ export default function Providers({
         active={tab}
         select={(v) => {
           setTab(v);
-          if (v === "models")
+          if (v === "models") {
             void load().catch((e) => notify(explain(e), true));
+            void loadAuxiliary().catch((e) => notify(explain(e), true));
+          }
         }}
       />
       {tab === "chatgpt" && (
@@ -456,6 +477,52 @@ export default function Providers({
               }}
             >
               利用モデルを設定
+            </Action>
+            <p>
+              タイトル生成:{" "}
+              {state.auxiliary
+                ? state.auxiliary.provider + " / " + state.auxiliary.model
+                : "既定モデル"}
+            </p>
+            <Field label="タイトル生成プロバイダー">
+              <Select
+                value={auxProvider}
+                onChange={(p) => {
+                  setAuxProvider(p);
+                  setAuxModel("");
+                  void loadAuxiliary(p, "").catch((e) => notify(explain(e), true));
+                }}
+                options={[
+                  { value: "chatgpt", label: "ChatGPT" },
+                  { value: "opencode-go", label: "OpenCode Go" },
+                  { value: "compatible", label: "APIトークン" },
+                ]}
+              />
+            </Field>
+            <Field label="タイトル生成モデル">
+              <Select
+                value={auxModel}
+                onChange={setAuxModel}
+                options={[
+                  { value: "", label: "モデルを選択" },
+                  ...auxModels.map((m) => ({
+                    value: m.id,
+                    label: m.name + " (" + m.id + ")",
+                  })),
+                ]}
+              />
+            </Field>
+            <Action
+              disabled={!auxModel}
+              variant="solid"
+              colorPalette="blue"
+              run={async () => {
+                await admin("auxiliary_select", { provider: auxProvider, model: auxModel });
+                await refresh();
+                notify("タイトル生成モデルを設定した。");
+              }}
+            >
+              タイトル生成モデルを設定
             </Action>
           </div>
         </Panel>

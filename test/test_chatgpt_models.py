@@ -51,6 +51,20 @@ class ChatGPTCatalogTest(unittest.TestCase):
                              {"ok": True})
             self.assertEqual(providers.read_file("active-provider.json"), {"provider": "chatgpt", "model": "model-119"})
 
+    def test_auxiliary_model_is_selectable_and_used_for_title_requests(self):
+        raw = json.dumps({"models":[{"slug":"cheap","visibility":"list"},{"slug":"expensive","visibility":"list"}]}).encode()
+        with patch.object(providers,"public_http",return_value=(200,"application/json",raw)):
+            self.assertEqual(llm.handle("root",{"op":"auxiliary_select","provider":"chatgpt","model":"cheap"},scopes=("basic","admin")),{"ok":True})
+            self.assertEqual(providers.read_file("auxiliary-provider.json"),{"provider":"chatgpt","model":"cheap"})
+            status = llm.handle("root",{"op":"provider_status"},scopes=("basic","admin"))["ok"]
+            self.assertEqual(status["auxiliary"],{"provider":"chatgpt","model":"cheap"})
+            route = llm.handle("agent/a-1",{"op":"resolve_auxiliary_model"})["ok"]
+            self.assertEqual((route["provider"],route["model"]),("chatgpt","cheap"))
+            providers.save_file("active-provider.json",{"provider":"chatgpt","model":"expensive"})
+            (Path(self.directory.name)/"auxiliary-provider.json").unlink()
+            route = llm.handle("agent/a-1",{"op":"resolve_auxiliary_model"})["ok"]
+            self.assertEqual((route["provider"],route["model"]),("chatgpt","expensive"))
+
     def test_catalogue_failures_are_not_reported_as_an_empty_list(self):
         for reply, expected in [
             ((403, "application/json", b'{"detail":"private detail"}'), {"error": "provider_request_failed", "status": 403}),

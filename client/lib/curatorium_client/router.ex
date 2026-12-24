@@ -17,7 +17,7 @@ defmodule CuratoriumClient.Router do
     "remote_fetch" => ["name"], "remote_files" => ["name", "path"], "remote_propose" => ["name", "resolutions"],
     "merge_proposal" => ["id", "commit", "resolutions"], "thread_comment" => ["id", "commit", "body"],
     "secret_list" => [], "secret_set" => ["name", "value", "consumers"], "secret_consumers" => ["name", "consumers"], "secret_delete" => ["name"],
-    "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"],
+    "provider_status" => [], "provider_models" => ["provider"], "provider_select" => ["provider", "model"], "auxiliary_select" => ["provider", "model"],
     "provider_disconnect" => ["provider"], "oauth_begin" => [], "oauth_finish" => ["callback"],
     "go_connect" => ["key"], "go_oauth_begin" => [], "go_oauth_poll" => ["id"], "go_oauth_cancel" => ["id"], "credential_set" => ["endpoint", "model", "token"],
     "credential_status" => [], "credential_delete" => [], "credential_check" => []
@@ -152,11 +152,12 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"op" => op} = payload)
-      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_settings", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
+      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "clear_history", "cancel", "workspace_list", "workspace_get", "workspace_put", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
     keys = case op do
       "cancel" -> ["request_id", "conversation"]
       "project_create" -> ["name", "title"]
       "conversation_create" -> ["project", "title"]
+      "conversation_rename" -> ["conversation", "title"]
       "fork" -> ["conversation", "message", "title"]
       "steer" -> ["conversation", "text"]
       "answer" -> ["conversation", "text", "question_id"]

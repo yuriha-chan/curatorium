@@ -149,31 +149,6 @@ defmodule Curatorium.Snapshot do
     end
   end
 
-  def merge_conflicts(base, current, incoming) do
-    {_, conflicts} = three_way(base, current, incoming)
-    conflicts
-  end
-
-  def merge_resolved(base, current, incoming, merged_files) do
-    {merged, conflicts} = three_way(base, current, incoming)
-
-    valid =
-      is_map(merged_files) and
-        Enum.sort(Map.keys(merged_files)) == Enum.sort(Map.keys(conflicts)) and
-        Enum.all?(merged_files, fn {_, content} ->
-          content == nil or (is_binary(content) and String.valid?(content))
-        end)
-
-    if valid do
-      {:ok,
-       Enum.reduce(conflicts, merged, fn {path, _}, acc ->
-         set(acc, path, merged_files[path])
-       end)}
-    else
-      {:error, "invalid_merged_files"}
-    end
-  end
-
   defp three_way(base, current, incoming) do
     keys = Enum.uniq(Map.keys(base) ++ Map.keys(current) ++ Map.keys(incoming))
 

@@ -544,13 +544,11 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "remote_merge_prepare", "name" => n}) when is_binary(n) do
     with true <- name == "root" or
            (Policy.privileged?(s.cfg, name, "remote:read") and Policy.privileged?(s.cfg, name, "inspect:design")),
-         [[id]] when is_binary(id) <- Store.query(s.db, "SELECT commit_hash FROM remotes WHERE name=?", [n]),
-         {:ok, base, local, incoming} <- remote_merge_snapshots(s.repo, s.head, id, s.cfg) do
-      conflicts = Snapshot.merge_conflicts(base, local, incoming)
+         [[id]] when is_binary(id) <- Store.query(s.db, "SELECT commit_hash FROM remotes WHERE name=?", [n]) do
+      bundle = ConfigGit.merge_bundle(s.repo, s.head, id)
       :ok = Store.record_remote_merge(s.db, n, s.head, id, Jason.encode!(s.cfg))
-      {ok(%{"approved_head" => s.head, "remote_commit" => id, "conflicts" => conflicts}), s}
+      {ok(%{"approved_head" => s.head, "remote_commit" => id, "bundle" => Base.encode64(bundle)}), s}
     else
-      {:error, reason} -> {err(reason), s}
       _ -> {err("remote_merge_denied"), s}
     end
   end
@@ -558,8 +556,7 @@ defmodule Curatorium.Core do
   defp rpc(s, name, %{"op" => "remote_propose", "name" => n} = request) when is_binary(n) do
     with true <- name == "root" or Policy.privileged?(s.cfg, name, "remote:propose"),
          {:ok, plan} <- remote_merge_plan(s, n, request),
-         {:ok, base, local, incoming} <- remote_merge_snapshots(s.repo, plan.approved_head, plan.remote_commit, plan.cfg),
-         {:ok, files} <- merge_remote_files(base, local, incoming, plan.strategy),
+         {:ok, files} <- merge_remote_files(s, plan),
          {:ok, preview, reservations} <- remote_preview(plan.cfg, files),
          changes = Snapshot.changes(plan.cfg, preview, []),
          true <- authorized_changes?(s, name, changes, "propose:") or changes == [] do
@@ -925,16 +922,16 @@ defmodule Curatorium.Core do
   end
 
   defp remote_merge_plan(s, n, request) do
-    case Map.take(request, ~w(approved_head remote_commit merged_files resolutions)) do
-      %{"approved_head" => approved, "remote_commit" => remote, "merged_files" => files} = fields
-      when map_size(fields) == 3 and is_binary(approved) and is_binary(remote) and is_map(files) ->
+    case Map.drop(request, ~w(op name parent)) do
+      %{"approved_head" => approved, "remote_commit" => remote, "merge_commit" => merge, "merge_bundle" => bundle} = fields
+      when map_size(fields) == 4 and is_binary(approved) and is_binary(remote) and is_binary(merge) and is_binary(bundle) ->
         case Store.remote_merge_document(s.db, n, approved, remote) do
           nil ->
             {:error, "remote_merge_not_prepared"}
 
           document ->
             cfg = if approved == s.head, do: s.cfg, else: Policy.normalize_access(Jason.decode!(document))
-            {:ok, %{approved_head: approved, remote_commit: remote, cfg: cfg, strategy: {:edited, files}}}
+            {:ok, %{approved_head: approved, remote_commit: remote, cfg: cfg, strategy: {:merge, merge, bundle}}}
         end
 
       fields when map_size(fields) == 0 ->
@@ -945,7 +942,7 @@ defmodule Curatorium.Core do
         if is_map(resolutions), do: current_remote_plan(s, n, resolutions), else: {:error, "remote_proposal_denied"}
 
       _ ->
-        {:error, "invalid_merged_files"}
+        {:error, "invalid_merge_bundle"}
     end
   end
 
@@ -959,12 +956,23 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp merge_remote_files(base, local, incoming, {:sides, resolutions}),
-    do: Snapshot.merge(base, local, incoming, resolutions)
+  defp merge_remote_files(s, %{approved_head: approved, remote_commit: remote, cfg: cfg, strategy: {:sides, resolutions}}) do
+    with {:ok, base, local, incoming} <- remote_merge_snapshots(s.repo, approved, remote, cfg) do
+      Snapshot.merge(base, local, incoming, resolutions)
+    end
+  end
 
-  defp merge_remote_files(base, local, incoming, {:edited, files}) do
-    with {:ok, merged} <- Snapshot.merge_resolved(base, local, incoming, files),
-         do: Snapshot.normalize(merged)
+  defp merge_remote_files(s, %{approved_head: approved, remote_commit: remote, strategy: {:merge, merge, bundle}}) do
+    with true <- ConfigGit.oid?(merge),
+         {:ok, binary} <- Base.decode64(bundle),
+         {:ok, files} <- ConfigGit.merge_files(s.repo, binary, approved, remote, merge),
+         {:ok, normalized} <- Snapshot.normalize(files) do
+      {:ok, normalized}
+    else
+      false -> {:error, "invalid_merge_bundle"}
+      :error -> {:error, "invalid_merge_bundle"}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp decide(s, name, p, false) do

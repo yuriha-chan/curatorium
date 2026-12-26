@@ -10,6 +10,7 @@ import {
   Settings2,
   GitBranch,
   KeyRound,
+  Moon,
 } from "lucide-react";
 import { admin, explain, localTime, type Reply } from "./api";
 import {
@@ -617,6 +618,16 @@ export default function Admin({
                             <small>
                               {i.running ? "起動設定" : "停止設定"} ·{" "}
                               {runtimeLabel(s.runtime?.[key])}
+                              {i.sleeping && (
+                                <span
+                                  className="sleep-indicator"
+                                  role="img"
+                                  aria-label="休眠中"
+                                  title="休眠中"
+                                >
+                                  <Moon size={13} aria-hidden="true" />
+                                </span>
+                              )}
                             </small>
                           </div>
                           {key !== "root" && (

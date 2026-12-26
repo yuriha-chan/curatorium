@@ -34,7 +34,7 @@ defmodule Curatorium.RuntimeTest do
     try do
       {:ok, core} = Core.start_link(nil)
       try do
-        assert_receive {:"$gen_cast", {:reconcile, ^core, 0, %{"build_results" => %{}} = current}}, 1_000
+        assert_receive {:"$gen_cast", {:reconcile, ^core, {0, nil}, %{"build_results" => %{}} = current}}, 1_000
         actor = {"root", current["containers"]["root"]["generation"]}
         call = fn request -> GenServer.call(core, {:rpc, actor, request}) end
         assert %{"ok" => %{"epoch" => 0}} = call.(%{"op" => "status"})
@@ -61,16 +61,16 @@ defmodule Curatorium.RuntimeTest do
         assert is_integer(before)
         assert %{"ok" => %{"items" => [_], "next_before" => nil}} = call.(%{"op" => "audit", "before" => before})
 
-        refute GenServer.call(core, {:runtime_current, 0})
+        refute GenServer.call(core, {:runtime_current, {0, nil}})
         refute_received {:"$gen_cast", _}
 
-        send(core, {:runtime_status, 0, "root", "stopped"})
+        send(core, {:runtime_status, {0, nil}, "root", "stopped"})
         assert %{"ok" => %{"runtime" => %{"root" => "reconciling"}}} = call.(%{"op" => "status"})
-        send(core, {:runtime_finished, 0})
-        assert_receive {:"$gen_cast", {:reconcile, ^core, 2, _}}, 1_000
-        assert GenServer.call(core, {:runtime_current, 2})
-        send(core, {:runtime_status, 2, "root", "running"})
-        send(core, {:runtime_finished, 2})
+        send(core, {:runtime_finished, {0, nil}})
+        assert_receive {:"$gen_cast", {:reconcile, ^core, {2, nil}, _}}, 1_000
+        assert GenServer.call(core, {:runtime_current, {2, nil}})
+        send(core, {:runtime_status, {2, nil}, "root", "running"})
+        send(core, {:runtime_finished, {2, nil}})
         assert %{"ok" => %{"runtime" => %{"root" => "running"}}} = call.(%{"op" => "status"})
       after
         GenServer.stop(core)

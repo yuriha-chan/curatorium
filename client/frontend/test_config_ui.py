@@ -15,7 +15,8 @@ status["subtypes"]={"shell":{
     "restricted":dict(security="restricted security",allow_privileges=["events:read"],deny_privileges=[],workspace_allocatable={"project":"ro"},effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"},{"type":"shell","subtype":"restricted","security":"restricted security"}]),
     "legacy":dict(security="legacy security",allow_privileges=[],deny_privileges=[],effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"},{"type":"shell","subtype":"legacy","security":"legacy security"}]),
 }}
-status["containers"]["shell/restricted-a"]=dict(running=True,generation='g1',kind='service',runtime='python',network=False,shared=False,endpoint=None,type='shell',instance='restricted-a',subtype='restricted',title='Restricted A',allow_privileges=[],deny_privileges=[],workspace_allocation={'project':'ro'})
+status["containers"]["shell/restricted-a"]=dict(running=True,generation='g1',kind='service',runtime='python',network=False,shared=False,endpoint=None,type='shell',instance='restricted-a',subtype='restricted',title='Restricted A',sleeping=True,allow_privileges=[],deny_privileges=[],workspace_allocation={'project':'ro'})
+status["containers"]["memory"]["sleeping"]=False
 status["runtime"]["shell/restricted-a"]="running"
 status["instance_access"]=[{"from":{"type":"shell","subtype":"restricted"},"to":{"type":"http"},"allow":True,"scope":["basic"]},{"from":{"type":"shell","subtype":"legacy"},"to":{"type":"http"},"allow":True,"scope":["basic"]}]
 
@@ -218,6 +219,12 @@ with sync_playwright() as p:
     def direct():
         page.locator('.draft-bar').get_by_role('button',name='直接適用').click()
         expect(page.locator('.global-notice')).to_contain_text('適用した')
+    sleeping=row('shell').locator('.instance-row').filter(has_text='Restricted A')
+    expect(sleeping.get_by_role('img',name='休眠中')).to_be_visible()
+    expect(sleeping).to_contain_text('起動設定 · 稼働中')
+    expect(sleeping.get_by_role('button',name='停止')).to_be_visible()
+    expect(row('memory').get_by_role('img',name='休眠中')).to_have_count(0)
+    expect(row('dialogue').get_by_role('img',name='休眠中')).to_have_count(0)
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
     expect(modal).to_have_css('color-scheme','dark')
     click('定義を編集')

@@ -65,8 +65,12 @@ defmodule Curatorium.Gateway do
           _ -> :gen_tcp.close(sock)
         end
       else
-        result = GenServer.call(Curatorium.Core, {:rpc, actor, request}, :infinity)
-        send_json(sock, result)
+        if op == "sleep" do
+          GenServer.call(Curatorium.Core, {:sleep, actor, request, sock}, :infinity)
+        else
+          result = GenServer.call(Curatorium.Core, {:rpc, actor, request}, :infinity)
+          send_json(sock, result)
+        end
         :gen_tcp.close(sock)
       end
     else

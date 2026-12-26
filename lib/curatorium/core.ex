@@ -4,6 +4,7 @@ defmodule Curatorium.Core do
   alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build, ConfigGit, Snapshot}
 
   @admin_update_timeout 60
+  @sleep_grace_ms :timer.hours(1)
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -41,6 +42,7 @@ defmodule Curatorium.Core do
     Store.transaction(db, fn ->
       Store.query(db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
       Store.record_task_revisions(db, epoch, cfg, repo, head)
+      Store.query(db, "UPDATE container_sleep SET deadline=NULL")
     end)
     results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(db, "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
     state = %{db: db, repo: repo, head: head, epoch: epoch, cfg: cfg, build_jobs: %{}, build_results: results, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
@@ -49,7 +51,7 @@ defmodule Curatorium.Core do
       [] -> nil
     end
     send(self(), :tick)
-    {:ok, Map.put(state, :admin_update, update)}
+    {:ok, state |> Map.put(:admin_update, update) |> sync_sleep()}
   end
 
   defp bind_runtimes(cfg, bindings) do
@@ -121,10 +123,17 @@ defmodule Curatorium.Core do
   def handle_call({:rpc, {name, _} = actor, request}, _from, s) do
     if actor?(s, actor) do
       {result, s} = rpc(s, name, request)
+      s = if request["op"] in ["send", "schedule_decision"], do: sync_sleep(s), else: s
       {:reply, result, s}
     else
       {:reply, err("inactive_identity"), s}
     end
+  end
+
+  def handle_call({:sleep, {name, _} = actor, request, sock}, _, s) do
+    {result, s} = if actor?(s, actor), do: rpc(s, name, request), else: {err("inactive_identity"), s}
+    Gateway.send_json(sock, result)
+    {:reply, :ok, s}
   end
 
   def handle_call({:stream, {name, _} = actor, request, sock}, _, s) do
@@ -137,10 +146,10 @@ defmodule Curatorium.Core do
     {:reply, :ok, s}
   end
 
-  def handle_call({:runtime_current, epoch}, _, s), do: {:reply, epoch == s.epoch, s}
+  def handle_call({:runtime_current, plan}, _, s), do: {:reply, plan == runtime_plan(s), s}
 
-  def handle_call({:runtime_renew_generation, epoch, name, generation}, _, s) do
-    if epoch == s.epoch and actor?(s, {name, generation}) do
+  def handle_call({:runtime_renew_generation, plan, name, generation}, _, s) do
+    if plan == runtime_plan(s) and actor?(s, {name, generation}) do
       new_id = Policy.token()
       cfg = put_in(s.cfg, ["containers", name, "generation"], new_id)
       Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
@@ -174,37 +183,40 @@ defmodule Curatorium.Core do
   def handle_info(:tick, s) do
     s = expire_admin_update(s)
     schedule(s)
+    s = s |> sync_sleep() |> expire_sleep()
     Process.send_after(self(), :tick, 5_000)
     {:noreply, s |> request_builds() |> request_reconcile()}
   end
 
   def handle_info(:reconcile, s), do: {:noreply, s |> request_builds() |> request_reconcile()}
-  def handle_info({:runtime_status, epoch, name, status}, s) do
-    if s.runtime.inflight == epoch and s.epoch == epoch do
+  def handle_info({:runtime_status, plan, name, status}, s) do
+    if s.runtime.inflight == plan and plan == runtime_plan(s) do
       {:noreply, put_in(s.runtime.status[name], status)}
     else
       {:noreply, s}
     end
   end
-  def handle_info({:admin_readiness, epoch, result}, %{epoch: epoch, admin_update: update} = s)
-      when not is_nil(update) do
-    s = case result do
-      :ok ->
-        next = expire_admin_update(s)
-        if next.epoch == epoch, do: finish_admin_update(next), else: next
-      {:error, reason} ->
-        update = Map.put(update, "failure", reason)
-        if update != s.admin_update, do: save_admin_update(s.db, update)
-        expire_admin_update(%{s | admin_update: update})
+  def handle_info({:admin_readiness, {epoch, _} = plan, result}, s) do
+    if s[:admin_update] && plan == runtime_plan(s) do
+      s = case result do
+        :ok ->
+          next = expire_admin_update(s)
+          if next.epoch == epoch, do: finish_admin_update(next), else: next
+        {:error, reason} ->
+          update = Map.put(s.admin_update, "failure", reason)
+          if update != s.admin_update, do: save_admin_update(s.db, update)
+          expire_admin_update(%{s | admin_update: update})
+      end
+      {:noreply, s}
+    else
+      {:noreply, s}
     end
-    {:noreply, s}
   end
-  def handle_info({:admin_readiness, _, _}, s), do: {:noreply, s}
 
-  def handle_info({:runtime_finished, epoch}, s) do
-    if s.runtime.inflight == epoch do
+  def handle_info({:runtime_finished, plan}, s) do
+    if s.runtime.inflight == plan do
       s = put_in(s.runtime.inflight, nil)
-      {:noreply, if(epoch == s.epoch, do: s, else: request_reconcile(s))}
+      {:noreply, if(plan == runtime_plan(s), do: s, else: request_reconcile(s))}
     else
       {:noreply, s}
     end
@@ -221,7 +233,11 @@ defmodule Curatorium.Core do
     if job = Map.get(Map.get(s, :build_jobs, %{}), ref) do
       {:noreply, finish_build(s, ref, job, {:error, "build_worker_failed"})}
     else
-      {:noreply, %{s | relays: Map.delete(s.relays, ref)}}
+      case Map.pop(s.relays, ref) do
+        {nil, _} -> {:noreply, s}
+        {{_, source, target}, relays} ->
+          {:noreply, %{s | relays: relays} |> expire_sleep(source) |> expire_sleep(target)}
+      end
     end
   end
   def handle_info({:instance_removed, epoch, storage, :ok}, s) when epoch == s.epoch do
@@ -318,11 +334,14 @@ defmodule Curatorium.Core do
   end
 
 
+  defp runtime_plan(s), do: {s.epoch, s.runtime[:sleep_revision]}
+
   defp request_reconcile(%{runtime: %{inflight: nil}} = s) do
-    cfg = Map.put(s.cfg, "build_results", s.build_results)
+    plan = runtime_plan(s)
+    cfg = s.cfg |> Map.put("build_results", s.build_results) |> Map.put("sleep_stopped", parked(s[:sleep] || %{}))
     cfg = if Map.get(s, :admin_update), do: Map.put(cfg, "verify_admin", true), else: cfg
-    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, cfg})
-    put_in(s.runtime.inflight, s.epoch)
+    GenServer.cast(Runtime, {:reconcile, self(), plan, cfg})
+    put_in(s.runtime.inflight, plan)
   end
   defp request_reconcile(s), do: s
 
@@ -336,7 +355,91 @@ defmodule Curatorium.Core do
       {name, if(unchanged, do: Map.get(s.runtime.status, name, "reconciling"), else: "reconciling")}
     end)
     send(self(), :reconcile)
-    %{next | runtime: %{s.runtime | status: status}}
+    sync_sleep(%{next | runtime: %{s.runtime | status: status}})
+  end
+
+  defp parked(sleep), do: MapSet.new(for {storage, nil} <- sleep, do: storage)
+
+  defp sync_sleep(s) do
+    sleep = Map.new(Store.query(s.db, "SELECT storage,deadline FROM container_sleep"), &List.to_tuple/1)
+    previous = s[:sleep] || %{}
+    if sleep == previous do
+      s
+    else
+      before = parked(previous)
+      after_stop = parked(sleep)
+      s = Map.put(s, :sleep, sleep)
+      if before == after_stop do
+        s
+      else
+        status = Enum.reduce(s.cfg["containers"], s.runtime.status, fn {name, d}, status ->
+          storage = d["storage"]
+          changed = MapSet.member?(before, storage) != MapSet.member?(after_stop, storage)
+          if d["running"] and changed, do: Map.put(status, name, "reconciling"), else: status
+        end)
+        send(self(), :reconcile)
+        %{s | runtime: Map.merge(s.runtime, %{sleep_revision: make_ref(), status: status})}
+      end
+    end
+  end
+
+  defp pending_work?(s, name) do
+    Map.get(s.waiting, name, []) != [] or
+      Store.query(s.db, "SELECT 1 FROM messages WHERE target=? LIMIT 1", [name]) != []
+  end
+
+  defp relaying?(s, name), do: Enum.any?(s.relays, fn {_, {_, source, target}} -> name in [source, target] end)
+
+  defp expire_sleep(s) do
+    Enum.reduce(Map.keys(s.cfg["containers"]), s, &expire_sleep(&2, &1))
+  end
+
+  defp expire_sleep(s, name) do
+    due = System.monotonic_time(:millisecond)
+    storage = s.cfg["containers"][name]["storage"]
+    case (s[:sleep] || %{})[storage] do
+      deadline when is_integer(deadline) and deadline <= due ->
+        if not relaying?(s, name) and not pending_work?(s, name), do: park(s, name), else: s
+      _ -> s
+    end
+  end
+
+  defp park(s, name) do
+    storage = s.cfg["containers"][name]["storage"]
+    cfg = put_in(s.cfg, ["containers", name, "generation"], Policy.token())
+    Store.transaction(s.db, fn ->
+      Store.query(s.db, "INSERT OR REPLACE INTO container_sleep VALUES(?,NULL)", [storage])
+      Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
+    end)
+    s |> close_invalid_streams(%{s | cfg: cfg}) |> sync_sleep()
+  end
+
+  defp wake(s, name) do
+    storage = s.cfg["containers"][name]["storage"]
+    if Map.has_key?(s[:sleep] || %{}, storage) do
+      Store.query(s.db, "DELETE FROM container_sleep WHERE storage=?", [storage])
+      sync_sleep(s)
+    else
+      s
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "cancel_sleep"} = request) when map_size(request) == 1 do
+    {ok(), wake(s, name)}
+  end
+
+  defp rpc(s, name, %{"op" => "sleep"} = request) do
+    immediate = Map.get(request, "now", false)
+    storage = s.cfg["containers"][name]["storage"]
+    cond do
+      not is_boolean(immediate) or (Map.keys(request) -- ["op", "now"]) != [] -> {err("invalid_request"), s}
+      pending_work?(s, name) -> {err("sleep_busy"), s}
+      immediate and not relaying?(s, name) -> {ok(), park(s, name)}
+      true ->
+        deadline = System.monotonic_time(:millisecond) + if(immediate, do: 0, else: @sleep_grace_ms)
+        Store.query(s.db, "INSERT INTO container_sleep VALUES(?,?) ON CONFLICT(storage) DO UPDATE SET deadline=min(deadline,excluded.deadline)", [storage, deadline])
+        {ok(), sync_sleep(s)}
+    end
   end
 
   defp rpc(s, name, %{"op" => "send", "to" => target, "body" => body} = request) do
@@ -613,6 +716,9 @@ defmodule Curatorium.Core do
     if root_privilege?(s, name, "inspect") do
       defs = Map.new(Policy.containers(s.cfg), fn {n, d} ->
         {n, Map.put(Map.merge(Map.take(d["manifest"], ~w(kind runtime network shared workspace workspace_allocatable title endpoint instantiable scopes)), Map.drop(d, ["manifest"])), "effective_security_models", security_models(s.cfg, d["type"], d["subtype"]))}
+      end)
+      defs = Map.new(defs, fn {name, d} ->
+        {name, Map.put(d, "sleeping", Map.has_key?(s[:sleep] || %{}, d["storage"]))}
       end)
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "subtypes" => subtype_status(s.cfg), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
@@ -1040,6 +1146,7 @@ defmodule Curatorium.Core do
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
       Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
       prune_messages(s, cfg)
+      prune_sleep(s, cfg)
       if update, do: save_admin_update(s.db, update), else: notify_configuration_hooks(s, cfg, head)
       Store.audit(s.db, actor, if(proposal_id, do: "approved", else: "applied_directly"),
         %{"id" => proposal_id, "epoch" => epoch, "head"=>head,"title" => title, "changes" => Enum.map(changes, & &1["action"])})
@@ -1100,7 +1207,7 @@ defmodule Curatorium.Core do
       Store.event(s.db, "$runtime", "admin_update_ready", "管理経路の準備完了", "done", nil, update["proposal"])
     end)
     send(self(), :reconcile)
-    %{s | admin_update: nil}
+    sync_sleep(%{s | admin_update: nil})
   end
 
   defp revert_admin_update(s, update) do
@@ -1126,6 +1233,7 @@ defmodule Curatorium.Core do
       Store.record_task_revisions(s.db, epoch, cfg, s.repo, head, s.cfg)
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
       prune_messages(s, cfg)
+      prune_sleep(s, cfg)
       Store.audit(s.db, "$runtime", "admin_update_reverted", %{"failed_head" => s.head,
         "before_head" => update["before_head"], "head" => head, "reason" => reason, "proposal" => update["proposal"]})
       Store.event(s.db, "$runtime", "admin_update_reverted", "管理経路の更新を取り消しました: " <> reason,
@@ -1136,6 +1244,15 @@ defmodule Curatorium.Core do
     results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(s.db,
       "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
     configuration_committed(%{s | head: head, admin_update: recovery, build_results: results}, cfg, epoch)
+  end
+
+  defp prune_sleep(s, cfg) do
+    for {name, d} <- s.cfg["containers"], Map.has_key?(s[:sleep] || %{}, d["storage"]) do
+      next = cfg["containers"][name]
+      if not (next && next["running"] && next["storage"] == d["storage"] && next["generation"] == d["generation"]) do
+        Store.query(s.db, "DELETE FROM container_sleep WHERE storage=?", [d["storage"]])
+      end
+    end
   end
 
   defp prune_messages(s, cfg) do
@@ -1160,6 +1277,7 @@ defmodule Curatorium.Core do
     event_id = Store.event(s.db, sender, "message_sent", nil, "done", parent, target)
     identity = if sender in ["$scheduler","$hook"], do: %{"type" => sender, "instance" => nil, "subtype" => nil, "id" => nil}, else: Policy.identity(s.cfg, sender)
     Store.query(s.db, "INSERT INTO messages(sender,target,body,event_id,source_identity) VALUES(?,?,?,?,?)", [sender, target, encoded, event_id, Jason.encode!(identity)])
+    Store.query(s.db, "DELETE FROM container_sleep WHERE storage=?", [s.cfg["containers"][target]["storage"]])
     ok()
   end
 
@@ -1195,6 +1313,7 @@ defmodule Curatorium.Core do
   defp stream(s, name, %{"op" => "connect", "to" => target} = request, sock) do
     target = Policy.target(target)
     if connection_allowed?(s, name, target) do
+      s = wake(s, target)
       parent = own_parent(s, name, request["parent"])
       case Map.get(s.offers, target, []) do
         [] -> wait_socket(s, :waiting, target, {sock, name, parent})

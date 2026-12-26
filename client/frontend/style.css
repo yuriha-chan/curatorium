@@ -752,6 +752,13 @@ input[type="range"] {
 .instance-row .actions {
   gap: 2px;
 }
+.sleep-indicator {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--theme-info-fg);
+}
 .edge {
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--theme-line);

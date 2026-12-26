@@ -144,6 +144,10 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 
 実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを記録時の表示用親IDの導出に使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。履歴（events_read）は `before`、stream（events_stream）は `after` を排他的IDカーソルとして指定する。両方とも `limit` でページ件数を指定できる（既定100件、最大1,000件）。履歴の返値は `{"items":[...],"next_before":...}` であり、next_beforeがnullならこれより前の記録はない。streamは昇順の配列である。Webは過去のページを追加取得でき、後続はSSEとして配信する。rootのauditも同じbefore、limit、next_beforeを使う（`bin/ctl.py audit --limit 100 --before 123`）。保存した履歴の自動削除は行わない。
 
+コンテナは `rpc("sleep")` で自分の休眠を申告できる。停止までの既定の猶予は60分。`rpc("sleep", now=True)` は停止猶予を省く。受信待ちメッセージや接続があると `sleep_busy` を返し、確立済みの中継が残る間は停止しない。休眠中でも認可済みのメッセージまたはサービス接続で起床する。管理者による停止とは異なり、登録と私有データを維持する。ホスト endpoint への直接入力は Core による起床を起こさない。申告する側は停止前に必要な状態を保存し、休眠後に Core を経由しない仕事を始めない。 停止判断前であれば、申告したコンテナは `rpc("cancel_sleep")` で申告を取り消せる。
+
+Agent は `shell_sleep_policy` で、自分が所有する Shell の休眠方針を取得・変更できる。既定の `idle` ではコマンド終了後に猶予付きで休眠を申告し、`immediate` では猶予を省く。休眠でバックグラウンドのプロセスも停止するため、プロセスを維持したい場合は `keep_awake` を選ぶ。
+
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 
 ## コンテナの種類・インスタンス・build

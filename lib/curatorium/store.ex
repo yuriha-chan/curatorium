@@ -56,6 +56,7 @@ defmodule Curatorium.Store do
       id INTEGER PRIMARY KEY, sender TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, event_id INTEGER, source_identity TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS message_target ON messages(target, id);
+    CREATE TABLE IF NOT EXISTS container_sleep (storage TEXT PRIMARY KEY, deadline INTEGER);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
       kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT, execution_parent INTEGER, actor_title TEXT

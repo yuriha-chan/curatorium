@@ -51,9 +51,9 @@ defmodule CuratoriumClient.Router do
   end
 
   defp route(%{method: "GET", request_path: path} = conn) when path in ["/icon-192.png", "/icon-512.png"] do
-    icon = Path.join(static_dir(), String.trim_leading(path, "/") <> ".b64")
-    png = icon |> File.read!() |> Base.decode64!(ignore: :whitespace)
-    conn |> put_resp_content_type("image/png", nil) |> send_resp(200, png)
+    conn
+    |> put_resp_content_type("image/png", nil)
+    |> send_file(200, Path.join(static_dir(), String.trim_leading(path, "/")))
   end
 
   defp route(%{method: "GET", request_path: "/widget-worker.js"} = conn) do

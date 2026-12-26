@@ -130,7 +130,7 @@ function Event({
         {state && (
           <Status
             tone={
-              state === "error" ? "red" : state === "done" ? "teal" : "gray"
+              state === "error" ? "red" : state === "done" ? "green" : "gray"
             }
           >
             {stateLabels[state] ?? state}

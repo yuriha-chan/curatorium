@@ -122,7 +122,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           <ArrowRight size={16} />
           <strong>{label(c.to)}</strong>
           {(c.action === "access" || c.action === "instance_access") && <small>{(c.scope ?? ["basic"]).join(", ")}</small>}
-          <Status tone={c.allow ? "teal" : "red"}>
+          <Status tone={c.allow ? "green" : "red"}>
             {c.allow === null
               ? "指定を撤回"
               : c.allow
@@ -133,7 +133,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           </Status>
         </div>
       ) : c.action === "state" ? (
-        <Status tone={c.running ? "teal" : "gray"}>
+        <Status tone={c.running ? "green" : "gray"}>
           {runLabel(c.running)}
         </Status>
       ) : c.action === "scheduler" ? (
@@ -396,7 +396,7 @@ export default function Proposal({
           <Status
             tone={
               p.status === "approved"
-                ? "teal"
+                ? "green"
                 : p.status === "rejected"
                   ? "red"
                   : "blue"
@@ -413,7 +413,7 @@ export default function Proposal({
         {pending && (
           <div className="actions">
             <Action
-              colorPalette="teal"
+              colorPalette="green"
               variant="solid"
               disabled={!canApprove}
               run={() => decide(true)}

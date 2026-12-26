@@ -38,10 +38,11 @@ with sync_playwright() as p:
     page.set_default_timeout(7000)
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('dialog', lambda d:d.accept())
+    signed_in=False
     def route(r):
         url=r.request.url.split('?')[0]
         path=url.removeprefix('http://localhost:8099')
-        if path=='/api/session': result={'initialized':True,'authenticated':True,'sudo':True}
+        if path=='/api/session': result={'initialized':True,'authenticated':signed_in,'sudo':signed_in}
         elif path=='/api/events':
             older='before=2' in r.request.url
             items=[activity(1,'Earlier activity','done')] if older else [
@@ -137,6 +138,22 @@ with sync_playwright() as p:
         r.fulfill(status=200,json={'ok':result})
     page.route('http://localhost:8099/**',route)
     page.goto('http://localhost:8099/')
+    day=page.get_by_role('button',name='ダークモードに切り替える')
+    night=page.get_by_role('button',name='デイモードに切り替える')
+    expect(day).to_be_visible()
+    expect(page.locator('html')).to_have_css('color-scheme','light')
+    login=page.get_by_role('button',name='パスキーでログイン')
+    expect(login).to_have_css('background-color','rgb(147, 51, 234)')
+    day.click()
+    expect(night).to_be_visible()
+    expect(page.locator('html')).to_have_css('color-scheme','dark')
+    signed_in=True
+    page.reload()
+    expect(night).to_be_visible()
+    expect(page.get_by_text('管理権限',exact=True)).to_have_css('color','rgb(188, 215, 123)')
+    expect(page.locator('html')).to_have_css('color-scheme','dark')
+    sidebar=page.locator('.sidebar')
+    dark_sidebar=sidebar.evaluate('(el) => getComputedStyle(el).backgroundColor')
     page.get_by_role('button',name='構成管理',exact=True).click()
     expect(page.locator('.container-grid')).to_contain_text('dialogue')
     modal=page.get_by_role('dialog')
@@ -154,6 +171,7 @@ with sync_playwright() as p:
         page.locator('.draft-bar').get_by_role('button',name='直接適用').click()
         expect(page.locator('.global-notice')).to_contain_text('適用した')
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
+    expect(modal).to_have_css('color-scheme','dark')
     click('定義を編集')
     modal.locator('input[type=file]').set_input_files([{'name':'main.py','mimeType':'text/plain','buffer':b'print(42)'},{'name':'dialogue.md','mimeType':'text/plain','buffer':b'changed security'},{'name':'extra.py','mimeType':'text/plain','buffer':b'extra'}])
     expect(modal.get_by_text('extra.py',exact=True)).to_be_visible()
@@ -396,6 +414,10 @@ with sync_playwright() as p:
     page.locator('#stop-chat').click()
     expect(page.locator('#stop-chat')).not_to_be_visible()
     assert posted[-1]=={"op":"cancel","conversation":1,"request_id":"another-generation"}
+    night.click()
+    expect(day).to_be_visible()
+    expect(page.locator('html')).to_have_css('color-scheme','light')
+    expect(sidebar).not_to_have_css('background-color',dark_sidebar)
     print('Browser UI verified:',len(posted),'writes; desktop and mobile; no raw JSON needed')
     assert not errors,errors
     browser.close()

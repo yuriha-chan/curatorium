@@ -206,7 +206,7 @@ export default function Providers({
           title="ChatGPT / Codex"
           actions={
             <>
-              <Status tone={connected("chatgpt") ? "teal" : "gray"}>
+              <Status tone={connected("chatgpt") ? "green" : "gray"}>
                 {connected("chatgpt")
                   ? "接続済み"
                   : state.chatgpt?.sharing_disabled
@@ -222,7 +222,6 @@ export default function Providers({
               ChatGPTアカウントで認証し、契約プランのモデルをCuratoriumから利用できるようにする。
             </p>
             <Action
-              colorPalette="blue"
               variant="solid"
               run={async () => {
                 const { url } = await admin("oauth_begin");
@@ -272,7 +271,7 @@ export default function Providers({
         <Panel
           title="OpenCode Go"
           actions={
-            <Status tone={connected("opencode-go") ? "teal" : "gray"}>
+            <Status tone={connected("opencode-go") ? "green" : "gray"}>
               {state["opencode-go"]?.reauth_required
                 ? "再ログインが必要"
                 : connected("opencode-go")
@@ -285,7 +284,6 @@ export default function Providers({
             <p>ブラウザで認証し、Goの契約があるワークスペースを選択する。</p>
             <Action
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 const a = await admin("go_oauth_begin");
                 const u = new URL(a.url);
@@ -359,7 +357,7 @@ export default function Providers({
         <Panel
           title="OpenAI互換API"
           actions={
-            <Status tone={credential.configured ? "teal" : "gray"}>
+            <Status tone={credential.configured ? "green" : "gray"}>
               {credential.configured ? "設定済み" : "未設定"}
             </Status>
           }
@@ -387,7 +385,6 @@ export default function Providers({
             </Field>
             <Action
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 try {
                   await admin("credential_set", {
@@ -469,7 +466,6 @@ export default function Providers({
             <Action
               disabled={!model}
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 await admin("provider_select", { provider, model });
                 await refresh();
@@ -515,7 +511,6 @@ export default function Providers({
             <Action
               disabled={!auxModel}
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 await admin("auxiliary_select", { provider: auxProvider, model: auxModel });
                 await refresh();

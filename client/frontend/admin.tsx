@@ -180,7 +180,6 @@ export default function Admin({
       <div className="form">
         <Action
           variant="solid"
-          colorPalette="blue"
           run={() =>
             open(
               name + " の定義を編集",
@@ -213,7 +212,7 @@ export default function Admin({
       name,
       <>
         <p>{message}</p>
-        <Action variant="solid" colorPalette="blue" run={() => add(c)}>
+        <Action variant="solid" run={() => add(c)}>
           変更セットに追加
         </Action>
       </>,
@@ -455,7 +454,6 @@ export default function Admin({
           <Refresh run={refresh} />
           {draft.length > 0 && (
             <Action
-              colorPalette="blue"
               variant="solid"
               run={() => setDraftOpen((v) => !v)}
             >
@@ -483,7 +481,6 @@ export default function Admin({
           actions={
             <Action
               variant="solid"
-              colorPalette="blue"
               run={() =>
                 open(
                   "コンテナを追加",
@@ -747,7 +744,7 @@ export default function Admin({
                       <small>{((action === "access" ? pair[2] : pair.scope) ?? ["basic"]).join(", ")}</small>
                     )}
                     {action.startsWith("instance") && (
-                      <Status tone={pair.allow ? "teal" : "red"}>
+                      <Status tone={pair.allow ? "green" : "red"}>
                         {pair.allow ? "許可" : "禁止"}
                       </Status>
                     )}
@@ -861,7 +858,7 @@ export default function Admin({
                   <Status
                     tone={
                       p.status === "approved"
-                        ? "teal"
+                        ? "green"
                         : p.status === "pending"
                           ? "blue"
                           : "gray"
@@ -870,7 +867,7 @@ export default function Admin({
                     {proposalStates[p.status] ?? p.status}
                   </Status>
                   <Action
-                    colorPalette={p.status === "pending" ? "teal" : "gray"}
+                    colorPalette={p.status === "pending" ? "green" : "gray"}
                     run={() => openProposal(p.id)}
                   >
                     {p.status === "pending" ? "承認・レビュー" : "詳細"}
@@ -967,7 +964,7 @@ function SimpleEditor({
           )}
         </Field>
       ))}
-      <Action colorPalette="blue" variant="solid" run={() => save(v)}>
+      <Action variant="solid" run={() => save(v)}>
         変更セットに追加
       </Action>
     </div>
@@ -996,7 +993,7 @@ function ChoiceList({
           {x}
         </Check>
       ))}
-      <Action variant="solid" colorPalette="blue" run={() => save(selected)}>
+      <Action variant="solid" run={() => save(selected)}>
         変更セットに追加
       </Action>
     </>
@@ -1059,7 +1056,6 @@ function PrivilegeEditor({
         ),
       )}
       <Action
-        colorPalette="blue"
         variant="solid"
         run={() =>
           save(
@@ -1122,7 +1118,6 @@ function Schedule({
         </>
       )}
       <Action
-        colorPalette="blue"
         variant="solid"
         run={() => {
           if (
@@ -1226,7 +1221,7 @@ function DraftView({
         </details>
       ))}
       <div className="actions">
-        <Action colorPalette="blue" variant="solid" run={() => submit(false)}>
+        <Action variant="solid" run={() => submit(false)}>
           提案を登録
         </Action>
         <Action run={() => submit(true)}>直接適用</Action>

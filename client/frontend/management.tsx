@@ -36,7 +36,7 @@ export function Secrets({ status }: { status: Reply }) {
       actions={
         <>
           <Refresh run={reload} />
-          <Action variant="solid" colorPalette="blue" run={() => setEdit({})}>
+          <Action variant="solid" run={() => setEdit({})}>
             <Plus size={16} />
             新規登録
           </Action>
@@ -148,7 +148,6 @@ function SecretEditor({
       ))}
       <Action
         variant="solid"
-        colorPalette="blue"
         disabled={!name || (!item.name && !value)}
         run={async () => {
           try {
@@ -196,7 +195,7 @@ export function Remotes({
       actions={
         <>
           <Refresh run={reload} />
-          <Action colorPalette="blue" variant="solid" run={() => setAdd(true)}>
+          <Action variant="solid" run={() => setAdd(true)}>
             <Plus size={16} />
             登録
           </Action>
@@ -216,7 +215,7 @@ export function Remotes({
               </strong>
               <small>{r.url}</small>
             </div>
-            <Status tone={r.commit ? "teal" : "gray"}>
+            <Status tone={r.commit ? "green" : "gray"}>
               {r.commit ? r.commit.slice(0, 12) : "未取得"}
             </Status>
           </div>
@@ -310,7 +309,6 @@ function RemoteEditor({ done }: { done: () => Promise<void> }) {
       </Field>
       <Action
         variant="solid"
-        colorPalette="blue"
         disabled={!name || !url || !ref}
         run={async () => {
           await admin("remote_register", { name, url, ref });

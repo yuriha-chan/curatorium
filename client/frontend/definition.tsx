@@ -461,7 +461,6 @@ export function DefinitionEditor({
       )}
       <Action
         variant="solid"
-        colorPalette="blue"
         disabled={readingSource || readingBuild}
         run={submit}
       >

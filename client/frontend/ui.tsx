@@ -28,17 +28,27 @@ import { explain } from "./api";
 export const system = createSystem(
   defaultConfig,
   defineConfig({
+    globalCss: { html: { colorPalette: "purple" } },
     theme: {
       tokens: {
         fonts: {
           body: { value: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
           heading: { value: "system-ui, sans-serif" },
         },
-      },
-      semanticTokens: {
         colors: {
-          "app.surface": { value: "{colors.white}" },
-          "app.canvas": { value: "{colors.gray.50}" },
+          green: {
+            50: { value: "#f6faeb" },
+            100: { value: "#e9f3cc" },
+            200: { value: "#d6e7a7" },
+            300: { value: "#bcd77b" },
+            400: { value: "#a0c34d" },
+            500: { value: "#7c9b32" },
+            600: { value: "#59741e" },
+            700: { value: "#435915" },
+            800: { value: "#354615" },
+            900: { value: "#293611" },
+            950: { value: "#172008" },
+          },
         },
       },
     },
@@ -87,6 +97,7 @@ export function Action({
     <Button
       size="sm"
       variant="outline"
+      colorPalette={props.variant === "solid" ? "purple" : "gray"}
       {...props}
       loading={busy}
       onClick={
@@ -197,7 +208,7 @@ export function Notice({
 export function Busy({ label = "取得中" }: { label?: string }) {
   return (
     <div role="status" className="busy">
-      <Progress.Root value={null} size="xs" colorPalette="blue">
+      <Progress.Root value={null} size="xs">
         <Progress.Track>
           <Progress.Range />
         </Progress.Track>

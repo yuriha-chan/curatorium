@@ -448,7 +448,7 @@ export default function Chat({
           />
           {requestID && <IconAction id="stop-chat" label="中断" run={cancel}><Square size={20}/></IconAction>}
           <Action id="send-chat" type="submit" title={requestID ? "追加指示" : "送信"} aria-label="送信"
-            colorPalette="blue" variant="solid" disabled={!loaded || provisioning ||
+            variant="solid" disabled={!loaded || provisioning ||
             (!draft.trim() && !attachments.length) || attachments.some(a=>a.state!=="done")}>
             <Send size={18}/>
           </Action>

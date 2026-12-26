@@ -28,8 +28,34 @@ class DialogueToolsTest(unittest.TestCase):
 
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_merge_prepare", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
+
+    def test_remote_merge_exports_conflicts_and_submits_shell_file_contents(self):
+        path = "conversation/6/workspace/merge-inputs.json"
+        merged_path = "conversation/6/workspace/merged-files.json"
+        inputs = {"approved_head": "head", "remote_commit": "remote",
+                  "conflicts": {"file": {"base": None, "local": "現行", "remote": "配信"}}}
+        with tempfile.TemporaryDirectory() as directory, patch("workspace.ROOT", directory), \
+             patch("dialogue_tools.rpc", side_effect=[{"ok": inputs}, {"ok": {"id": "proposal"}}]) as rpc:
+            reply = call_tool("remote_merge_prepare", {"name": "upstream", "export": path}, {}, 4)
+            exported = Path(directory, path)
+            self.assertEqual(json.loads(exported.read_text()), inputs)
+            self.assertEqual(reply, {"ok": {"path": path, "approved_head": "head", "remote_commit": "remote",
+                                             "conflict_paths": ["file"]}})
+            merged = execute(f"""python3 - <<'PYTHON'
+import json
+from pathlib import Path
+conflict = json.loads(Path({path!r}).read_text())["conflicts"]["file"]
+Path({merged_path!r}).write_text(json.dumps({{"file": conflict["local"] + "と" + conflict["remote"]}}))
+PYTHON
+""", directory)
+            self.assertEqual(merged["exit_code"], 0)
+            reply = call_tool("remote_propose", {"name": "upstream", "approved_head": "head",
+                                                   "remote_commit": "remote", "merged_files_file": merged_path}, {}, 5)
+            self.assertEqual(reply, {"ok": {"id": "proposal"}})
+            rpc.assert_called_with("remote_propose", name="upstream", approved_head="head", remote_commit="remote",
+                                   merged_files={"file": "現行と配信"}, parent=5)
 
     def test_configuration_tools_read_current_snapshot(self):
         snapshot = {"epoch":3,"types":{"shell":{"kind":"service"}},

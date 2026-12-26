@@ -37,6 +37,45 @@ defmodule Curatorium.ConfigGitTest do
     {r, next}
   end
 
+  defp source(cfg, files) do
+    manifest = cfg["types"]["database"]["manifest"] |> Map.put("files", files)
+    apply!(cfg, %{"action" => "define", "manifest" => manifest})
+  end
+
+  defp conflict_state do
+    db = Store.open(":memory:")
+
+    base =
+      Policy.empty()
+      |> define("root", "task")
+      |> define("database", "service")
+      |> define("worker", "task")
+      |> source(%{"main.py" => "base"})
+      |> apply!(%{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
+      |> apply!(%{"action" => "privilege", "name" => "worker", "privileges" => ["remote:read", "inspect:design", "remote:propose", "propose:define"]})
+
+    Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(base)])
+    s0 = Curatorium.TestConfig.state(db, base, 0)
+    local = source(base, %{"main.py" => "local", "local_only.py" => "local"})
+    local_head = ConfigGit.commit(s0.repo, Snapshot.files(local), [s0.head], "Local")
+    Store.query(db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(local)])
+    Store.query(db, "UPDATE config_head SET commit_hash=? WHERE id=1", [local_head])
+    s = %{s0 | cfg: local, head: local_head}
+    remote = source(base, %{"main.py" => "remote", "remote_only.py" => "remote"})
+    remote_head = ConfigGit.commit(s.repo, Snapshot.files(remote), [s0.head], "Remote")
+
+    assert {%{"ok" => true}, ^s} =
+             rpc(s, "root", %{
+               "op" => "remote_register",
+               "name" => "developer",
+               "url" => "https://example.com/config.git",
+               "ref" => "refs/heads/approved"
+             })
+
+    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_head])
+    %{db: db, s: s, remote_head: remote_head, path: "containers/database/src/main.py"}
+  end
+
   test "autonomous registrations stay out of Git, cleanup of granted registrations is committed" do
     db = Store.open(":memory:")
 
@@ -240,6 +279,164 @@ defmodule Curatorium.ConfigGitTest do
 
     assert :ok = ConfigGit.import(next.repo, File.read!(bundle), id2)
     assert ConfigGit.merge_base(next.repo, next.head, id2) == id
+    Exqlite.Sqlite3.close(db)
+  end
+
+  test "remote merge prepare exports conflict contents and an edited file becomes a pending candidate" do
+    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
+
+    assert {%{"ok" => prepared}, ^s} =
+             rpc(s, "worker", %{"op" => "remote_merge_prepare", "name" => "developer"})
+
+    assert prepared == %{
+             "approved_head" => s.head,
+             "remote_commit" => remote_head,
+             "conflicts" => %{
+               path => %{"base" => "base", "local" => "local", "remote" => "remote"}
+             }
+           }
+
+    edited_content = "localとremote"
+
+    assert {%{"ok" => thread}, ^s} =
+             rpc(s, "worker", %{
+               "op" => "remote_propose",
+               "name" => "developer",
+               "approved_head" => prepared["approved_head"],
+               "remote_commit" => prepared["remote_commit"],
+               "merged_files" => %{path => edited_content}
+             })
+
+    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
+    assert proposal["actor"] == "worker"
+    assert proposal["status"] == "pending"
+    refute proposal["stale"]
+    assert proposal["review_required"]
+    candidate = proposal["commit"]
+    assert ConfigGit.parents(s.repo, candidate) == [s.head, remote_head]
+    files = ConfigGit.read(s.repo, candidate)
+    assert files[path] == edited_content
+    assert files["containers/database/src/local_only.py"] == "local"
+    assert files["containers/database/src/remote_only.py"] == "remote"
+
+    assert {%{"error" => %{"conflicts" => [^path]}}, ^s} =
+             rpc(s, "root", %{"op" => "remote_propose", "name" => "developer"})
+
+    assert {%{"ok" => resolved_thread}, ^s} =
+             rpc(s, "root", %{
+               "op" => "remote_propose",
+               "name" => "developer",
+               "resolutions" => %{path => "remote"}
+             })
+
+    assert {%{"ok" => resolved}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => resolved_thread})
+    assert ConfigGit.read(s.repo, resolved["commit"])[path] == "remote"
+
+    Exqlite.Sqlite3.close(db)
+  end
+
+  defp edited_request(name, approved_head, remote_commit, merged_files) do
+    %{
+      "op" => "remote_propose",
+      "name" => name,
+      "approved_head" => approved_head,
+      "remote_commit" => remote_commit,
+      "merged_files" => merged_files
+    }
+  end
+
+  test "remote merge proposal keeps prepare parentage when only the remote advances" do
+    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
+
+    assert {%{"ok" => prepared}, ^s} =
+             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer"})
+
+    extra = Map.put(%{path => "merged"}, "containers/database/src/local_only.py", "changed")
+
+    assert {%{"error" => "invalid_merged_files"}, ^s} =
+             rpc(s, "root", edited_request("developer", prepared["approved_head"], prepared["remote_commit"], extra))
+
+    remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
+    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_advanced])
+
+    assert {%{"error" => "remote_merge_not_prepared"}, ^s} =
+             rpc(s, "root", edited_request("developer", prepared["approved_head"], remote_advanced, %{path => "merged"}))
+
+    assert {%{"ok" => thread}, ^s} =
+             rpc(s, "root", edited_request("developer", prepared["approved_head"], remote_head, %{path => "merged"}))
+
+    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
+    assert proposal["status"] == "pending"
+    refute proposal["stale"]
+    assert proposal["base"] == s.head
+    candidate = proposal["commit"]
+    assert ConfigGit.parents(s.repo, candidate) == [s.head, remote_head]
+    assert ConfigGit.read(s.repo, candidate)[path] == "merged"
+
+    assert {%{"ok" => true}, ^s} =
+             rpc(s, "root", %{"op" => "record_review", "id" => thread, "commit" => candidate, "epoch" => 0, "review" => "review"})
+
+    digest = Base.encode16(:crypto.hash(:sha256, "review"), case: :lower)
+
+    assert {%{"ok" => _}, approved} =
+             rpc(s, "root", %{"op" => "decide", "id" => thread, "commit" => candidate, "expected_epoch" => 0,
+               "approve" => true, "review_digest" => digest})
+
+    assert approved.head == candidate
+    Exqlite.Sqlite3.close(db)
+  end
+
+  test "remote merge candidate requires reintegration when the approved head advances" do
+    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
+
+    assert {%{"ok" => prepared}, ^s} =
+             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer"})
+
+    cache = %{
+      "name" => "cache", "kind" => "service", "runtime" => "python", "command" => ["python3"],
+      "files" => %{"main.py" => "cache"}, "security" => "isolation", "network" => false,
+      "shared" => false, "endpoint" => nil, "instantiable" => false
+    }
+
+    advanced = apply!(s.cfg, %{"action" => "define", "manifest" => cache})
+    moved = ConfigGit.commit(s.repo, Snapshot.files(advanced), [s.head], "Head moved")
+    s = %{s | head: moved, cfg: advanced, epoch: 1}
+    remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
+    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_advanced])
+
+    assert {%{"ok" => thread}, ^s} =
+             rpc(s, "root", edited_request("developer", prepared["approved_head"], prepared["remote_commit"], %{path => "merged"}))
+
+    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
+    assert proposal["status"] == "pending"
+    assert proposal["stale"]
+    assert proposal["base"] == prepared["approved_head"]
+    candidate = proposal["commit"]
+    assert ConfigGit.parents(s.repo, candidate) == [prepared["approved_head"], remote_head]
+    candidate_files = ConfigGit.read(s.repo, candidate)
+    assert candidate_files[path] == "merged"
+    refute Map.has_key?(candidate_files, "containers/cache/manifest.json")
+
+    assert {%{"error" => "denied"}, ^s} =
+             rpc(s, "root", %{"op" => "record_review", "id" => thread, "commit" => candidate, "epoch" => 1, "review" => "review"})
+
+    digest = Base.encode16(:crypto.hash(:sha256, "review"), case: :lower)
+
+    assert {%{"error" => "decision_denied"}, ^s} =
+             rpc(s, "root", %{"op" => "decide", "id" => thread, "commit" => candidate, "expected_epoch" => 1,
+               "approve" => true, "review_digest" => digest})
+
+    assert {%{"ok" => ^thread}, ^s} =
+             rpc(s, "root", %{"op" => "merge_proposal", "id" => thread, "commit" => candidate, "resolutions" => %{}})
+
+    assert {%{"ok" => merged}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
+    refute merged["stale"]
+    assert merged["base"] == moved
+    assert ConfigGit.parents(s.repo, merged["commit"]) == [moved, candidate]
+    merged_files = ConfigGit.read(s.repo, merged["commit"])
+    assert merged_files[path] == "merged"
+    assert Map.has_key?(merged_files, "containers/cache/manifest.json")
+
     Exqlite.Sqlite3.close(db)
   end
 end

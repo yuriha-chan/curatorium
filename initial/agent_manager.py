@@ -192,6 +192,8 @@ def create(*, title=None, parent=None, project=None, share=False, context=None, 
             raise ValueError("invalid_subtype")
     if title is not None and (not isinstance(title,str) or not title.strip()):
         raise ValueError("invalid_title")
+    if task is not None and (not isinstance(task, str) or not task.strip()):
+        raise ValueError("invalid_task")
     if project is not None:
         with database() as db:
             if not db.execute("SELECT 1 FROM projects WHERE name=?", (project,)).fetchone():
@@ -222,11 +224,11 @@ def create(*, title=None, parent=None, project=None, share=False, context=None, 
                 return value
             events = rewrite(events or [])
         setup = {"subtype":subtype,"shell_subtype":shell_subtype,"fork_source":fork_source,"context":context if context is not None else initial,"default_context":initial,
-                 "files":files or {},"task":task,"selection":selection,"effort":effort,"events":events or []}
+                 "files":files or {},"selection":selection,"effort":effort,"events":events or []}
         db.execute("UPDATE agents SET title=?, mounts=?, setup=? WHERE id=?",
                    (title or f"会話 {cid}",json.dumps(mounts),json.dumps(setup,ensure_ascii=False),cid))
         if task:
-            db.execute("INSERT INTO mailbox(target,message) VALUES(?,?)",(cid,json.dumps({"sender":parent["id"],"kind":"task","text":task},ensure_ascii=False)))
+            db.execute("INSERT INTO mailbox(target,message) VALUES(?,?)",(cid,json.dumps({"sender":parent["id"] if parent else None,"kind":"task","text":task},ensure_ascii=False)))
     threading.Thread(target=provision,args=(cid,),daemon=True).start()
     return {"ok":cid}
 
@@ -508,7 +510,8 @@ def user_operation(request, client):
             rows = listing()
         return {"ok":rows}
     if op == "conversation_create":
-        return create(title=request.get("title"),project=request.get("project"),subtype=request.get("subtype"),shell_subtype=request.get("shell_subtype"))
+        return create(title=request.get("title"),project=request.get("project"),task=request.get("task"),
+                      subtype=request.get("subtype"),shell_subtype=request.get("shell_subtype"))
     if op in ("workspace_list","workspace_get","workspace_put"):
         return workspace.operation(request)
     row = get_agent(request.get("conversation"))

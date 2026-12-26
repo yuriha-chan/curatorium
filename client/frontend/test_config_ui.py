@@ -21,6 +21,12 @@ status["instance_access"]=[{"from":{"type":"shell","subtype":"restricted"},"to":
 
 proposals=[]
 secrets=[]
+remotes=[dict(name='community',url='https://example.com/config.git',ref='refs/heads/main',commit='b'*40)]
+conversations=[
+    {"id":1,"title":"Conversation"},
+    {"id":2,"title":"Project conversation","project":"demo"},
+    {"id":3,"title":"Subagent conversation","parent":2,"project":"demo"},
+]
 provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},"compatible":{"connected":False},"active":None,"auxiliary":None}
 posted=[]
 expected_changes=[]
@@ -68,12 +74,13 @@ with sync_playwright() as p:
                 frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":progress["content"]},{"event":"message","message":progress},{"event":"text","text":""},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
-            elif q["op"]=="conversations": result=[
-                {"id":1,"title":"Conversation"},
-                {"id":2,"title":"Project conversation","project":"demo"},
-                {"id":3,"title":"Subagent conversation","parent":2,"project":"demo"},
-            ]
-            elif q["op"]=="conversation_create": result=1
+            elif q["op"]=="conversations": result=conversations
+            elif q["op"]=="conversation_create":
+                posted.append(q)
+                if q.get("task"):
+                    conversations.append({"id":4,"title":q["title"]})
+                    result=4
+                else: result=1
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
@@ -151,6 +158,7 @@ with sync_playwright() as p:
                 posted.append(q)
                 provider_state['auxiliary']={'provider':q['provider'],'model':q['model']}
                 result=True
+            elif op=='remotes': result=remotes
             elif op=='audit':
                 older=q.get('before')==2
                 result={'items':[dict(id=1 if older else 2,at=1700000000,actor='root',event='bootstrap' if older else 'approved',detail={'id':'p1','epoch':3})],'next_before':None if older else 2}
@@ -367,6 +375,19 @@ with sync_playwright() as p:
     expect(page.locator('.audit-row')).to_have_count(1)
     page.get_by_role('button',name='過去の監査記録を取得').click()
     expect(page.locator('.audit-row')).to_have_count(2)
+    tab('配信')
+    expect(page.locator('.remote-row')).to_contain_text('community')
+    expect(page.get_by_role('button',name='統合を提案',exact=True)).to_be_visible()
+    page.get_by_role('button',name='エージェントで統合を提案',exact=True).click()
+    expect(page.locator('.chat-view')).to_be_visible()
+    created=posted[-1]
+    assert created['op']=='conversation_create'
+    assert created['title']=='配信 community の統合'
+    task=created['task']
+    assert '"community"' in task and remotes[0]['commit'] in task
+    assert 'remote_merge_prepare' in task and 'merged_files_file' in task
+    expect(page.locator('.conversation-list button.active')).to_contain_text('配信 community の統合')
+    sidebar.get_by_role('button',name='Conversation',exact=True).click()
     page.get_by_role('button',name='実行イベント',exact=True).click()
     events=page.locator('.event-list')
     rows=events.locator(':scope > .event')

@@ -156,7 +156,7 @@ defmodule CuratoriumClient.Router do
     keys = case op do
       "cancel" -> ["request_id", "conversation"]
       "project_create" -> ["name", "title"]
-      "conversation_create" -> ["project", "title"]
+      "conversation_create" -> ["project", "title", "task"]
       "conversation_rename" -> ["conversation", "title"]
       "fork" -> ["conversation", "message", "title"]
       "steer" -> ["conversation", "text"]

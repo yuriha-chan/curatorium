@@ -59,10 +59,12 @@ export default function Admin({
   active,
   externalProposal,
   clearExternal,
+  proposeRemoteMerge,
 }: {
   active: boolean;
   externalProposal: string;
   clearExternal: () => void;
+  proposeRemoteMerge: (name: string, commit: string) => Promise<void>;
 }) {
   const { sudo, elevate, notify } = useUI();
   const [tab, setTab] = useState("containers"),
@@ -880,7 +882,12 @@ export default function Admin({
         ))}
       {tab === "secrets" && <Secrets status={status} />}
       {tab === "remotes" && (
-        <Remotes head={status.head} merge={merge} openProposal={openProposal} />
+        <Remotes
+          head={status.head}
+          merge={merge}
+          openProposal={openProposal}
+          proposeRemoteMerge={proposeRemoteMerge}
+        />
       )}
       {tab === "audit" && <Audit openProposal={openProposal} />}
       {tab === "advanced" && (

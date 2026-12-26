@@ -68,6 +68,17 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(manager.get_agent(cid)["title"],"調査メモ")
             self.assertEqual(manager.handle(user,{"op":"conversation_rename","conversation":cid,"title":"   "}),{"error":"invalid_title"})
 
+    def test_conversation_creation_queues_user_task_during_provisioning(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(manager,"provision"):
+            user = {"type":"dialogue","instance":"default","id":"generation","scope":["admin"]}
+            task = "配信ファイルの競合を解決してください。"
+            cid = manager.handle(user,{"op":"conversation_create","title":"配信統合","task":task})["ok"]
+            self.assertEqual(manager.get_agent(cid)["state"], "creating")
+            with manager.database() as db:
+                queued = db.execute("SELECT target,message FROM mailbox").fetchone()
+            self.assertEqual(queued["target"], cid)
+            self.assertEqual(json.loads(queued["message"]), {"sender":None,"kind":"task","text":task})
+
     def test_title_generation_uses_llm_and_falls_back_to_prompt(self):
         requests = []
         def service(target, request, **kwargs):

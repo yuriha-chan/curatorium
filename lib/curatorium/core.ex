@@ -541,21 +541,32 @@ defmodule Curatorium.Core do
       _ -> {err("remote_read_denied"),s}
     end
   end
-  defp rpc(s,name,%{"op"=>"remote_propose","name"=>n}=request) when is_binary(n) do
-    with true <- is_map(request["resolutions"] || %{}),
-         true <- name=="root" or Policy.privileged?(s.cfg,name,"remote:propose"),
-         [[id]] when is_binary(id) <- Store.query(s.db,"SELECT commit_hash FROM remotes WHERE name=?",[n]),
-         base = ConfigGit.merge_base(s.repo,s.head,id),
-         {:ok, incoming} <- Snapshot.normalize(ConfigGit.read(s.repo,id)),
-         {:ok, old} <- Snapshot.normalize(ConfigGit.read(s.repo,base)),
-         {:ok, files} <- Snapshot.merge(old,Snapshot.files(s.cfg),incoming,request["resolutions"] || %{}),
-         {:ok, preview, reservations} <- remote_preview(s.cfg,files),
-         changes = Snapshot.changes(s.cfg,preview,[]),
-         true <- authorized_changes?(s,name,changes,"propose:") or changes==[] do
-      save_candidate(s,name, nil, "Remote: " <> n,files,[s.head,id],[],reservations,%{},request["parent"])
+  defp rpc(s, name, %{"op" => "remote_merge_prepare", "name" => n}) when is_binary(n) do
+    with true <- name == "root" or
+           (Policy.privileged?(s.cfg, name, "remote:read") and Policy.privileged?(s.cfg, name, "inspect:design")),
+         [[id]] when is_binary(id) <- Store.query(s.db, "SELECT commit_hash FROM remotes WHERE name=?", [n]),
+         {:ok, base, local, incoming} <- remote_merge_snapshots(s.repo, s.head, id, s.cfg) do
+      conflicts = Snapshot.merge_conflicts(base, local, incoming)
+      :ok = Store.record_remote_merge(s.db, n, s.head, id, Jason.encode!(s.cfg))
+      {ok(%{"approved_head" => s.head, "remote_commit" => id, "conflicts" => conflicts}), s}
     else
-      {:error,e} -> {err(e),s}
-      _ -> {err("remote_proposal_denied"),s}
+      {:error, reason} -> {err(reason), s}
+      _ -> {err("remote_merge_denied"), s}
+    end
+  end
+
+  defp rpc(s, name, %{"op" => "remote_propose", "name" => n} = request) when is_binary(n) do
+    with true <- name == "root" or Policy.privileged?(s.cfg, name, "remote:propose"),
+         {:ok, plan} <- remote_merge_plan(s, n, request),
+         {:ok, base, local, incoming} <- remote_merge_snapshots(s.repo, plan.approved_head, plan.remote_commit, plan.cfg),
+         {:ok, files} <- merge_remote_files(base, local, incoming, plan.strategy),
+         {:ok, preview, reservations} <- remote_preview(plan.cfg, files),
+         changes = Snapshot.changes(plan.cfg, preview, []),
+         true <- authorized_changes?(s, name, changes, "propose:") or changes == [] do
+      save_candidate(s, name, nil, "Remote: " <> n, files, [plan.approved_head, plan.remote_commit], [], reservations, %{}, request["parent"])
+    else
+      {:error, reason} -> {err(reason), s}
+      _ -> {err("remote_proposal_denied"), s}
     end
   end
 
@@ -850,7 +861,7 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp save_candidate(s,name,thread,title,files,parents,ops,reservations,bindings,parent,author \\ nil,message \\ nil) do
+  defp save_candidate(s,name,thread,title,files,[base | _] = parents,ops,reservations,bindings,parent,author \\ nil,message \\ nil) do
     author = author || name
     id = thread || Policy.token()
     commit = ConfigGit.commit(s.repo,files,parents,title <> "
@@ -860,7 +871,7 @@ defmodule Curatorium.Core do
         Store.query(s.db,"INSERT INTO proposals(id,actor,actor_storage,title,status,created,latest) VALUES(?,?,?,?,'pending',?,?)",
           [id,name,s.cfg["containers"][name]["storage"],title,now(),commit])
       end
-      Store.query(s.db,"INSERT INTO proposal_versions VALUES(?,?,?,?,?,?,?,?,?,?)",[id,commit,s.head,author,s.cfg["containers"][author]["storage"],now(),s.epoch,
+      Store.query(s.db,"INSERT INTO proposal_versions VALUES(?,?,?,?,?,?,?,?,?,?)",[id,commit,base,author,s.cfg["containers"][author]["storage"],now(),s.epoch,
         Jason.encode!(ops),Jason.encode!(reservations),Jason.encode!(bindings)])
       Store.query(s.db,"UPDATE proposals SET latest=? WHERE id=?",[commit,id])
       if author != name, do: comment(s,id,commit,name,"統合候補を追加")
@@ -902,6 +913,58 @@ defmodule Curatorium.Core do
     with {:ok, next} <- Snapshot.transition(cfg,files,[],%{},%{}) do
       {:ok,next,Snapshot.reservation(cfg,next)}
     end
+  end
+
+  defp remote_merge_snapshots(repo, approved_head, remote_commit, cfg) do
+    base = ConfigGit.merge_base(repo, approved_head, remote_commit)
+
+    with {:ok, incoming} <- Snapshot.normalize(ConfigGit.read(repo, remote_commit)),
+         {:ok, ancestor} <- Snapshot.normalize(ConfigGit.read(repo, base)) do
+      {:ok, ancestor, Snapshot.files(cfg), incoming}
+    end
+  end
+
+  defp remote_merge_plan(s, n, request) do
+    case Map.take(request, ~w(approved_head remote_commit merged_files resolutions)) do
+      %{"approved_head" => approved, "remote_commit" => remote, "merged_files" => files} = fields
+      when map_size(fields) == 3 and is_binary(approved) and is_binary(remote) and is_map(files) ->
+        case Store.remote_merge_document(s.db, n, approved, remote) do
+          nil ->
+            {:error, "remote_merge_not_prepared"}
+
+          document ->
+            cfg = if approved == s.head, do: s.cfg, else: Policy.normalize_access(Jason.decode!(document))
+            {:ok, %{approved_head: approved, remote_commit: remote, cfg: cfg, strategy: {:edited, files}}}
+        end
+
+      fields when map_size(fields) == 0 ->
+        current_remote_plan(s, n, %{})
+
+      %{"resolutions" => value} = fields when map_size(fields) == 1 ->
+        resolutions = value || %{}
+        if is_map(resolutions), do: current_remote_plan(s, n, resolutions), else: {:error, "remote_proposal_denied"}
+
+      _ ->
+        {:error, "invalid_merged_files"}
+    end
+  end
+
+  defp current_remote_plan(s, n, resolutions) do
+    case Store.query(s.db, "SELECT commit_hash FROM remotes WHERE name=?", [n]) do
+      [[id]] when is_binary(id) ->
+        {:ok, %{approved_head: s.head, remote_commit: id, cfg: s.cfg, strategy: {:sides, resolutions}}}
+
+      _ ->
+        {:error, "remote_proposal_denied"}
+    end
+  end
+
+  defp merge_remote_files(base, local, incoming, {:sides, resolutions}),
+    do: Snapshot.merge(base, local, incoming, resolutions)
+
+  defp merge_remote_files(base, local, incoming, {:edited, files}) do
+    with {:ok, merged} <- Snapshot.merge_resolved(base, local, incoming, files),
+         do: Snapshot.normalize(merged)
   end
 
   defp decide(s, name, p, false) do

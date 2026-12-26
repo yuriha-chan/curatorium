@@ -146,6 +146,8 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 
 コンテナは `rpc("sleep")` で自分の休眠を申告できる。`rpc("sleep", now=True)` は停止猶予を省く。受信待ちメッセージや接続があると `sleep_busy` を返し、確立済みの中継が残る間は停止しない。休眠中でも認可済みのメッセージまたはサービス接続で起床する。管理者による停止とは異なり、登録と私有データを維持する。ホスト endpoint への直接入力は Core による起床を起こさない。申告する側は停止前に必要な状態を保存し、休眠後に Core を経由しない仕事を始めない。 停止判断前であれば、申告したコンテナは `rpc("cancel_sleep")` で申告を取り消せる。
 
+Agent は `shell_sleep_policy` で、自分が所有する Shell の休眠方針を取得・変更できる。既定の `idle` ではコマンド終了後に猶予付きで休眠を申告し、`immediate` では猶予を省く。休眠でバックグラウンドのプロセスも停止するため、プロセスを維持したい場合は `keep_awake` を選ぶ。
+
 root専用APIはcore.exを参照。初期サービスはstream上でJSON 1行の要求・応答を使用しているが、フレームワークはstream本文を解釈しない。PythonサンプルSDKはinitial/sdk.py。HTTPサービスの要求例は `{"op":"request","method":"GET","url":"https://example.org/"}`。LLMサービスの要求例は `{"op":"complete","messages":[{"role":"user","content":"こんにちは"}]}`。
 
 ## コンテナの種類・インスタンス・build

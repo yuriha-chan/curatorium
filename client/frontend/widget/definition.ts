@@ -30,11 +30,11 @@ export type PlotNode = {
   xMax: number;
   yMin: number;
   yMax: number;
-  series: { points: Point[]; color: string }[];
+  series: { points: Point[]; color?: string }[];
   shapes: {
     type: "polygon" | "points" | "line";
     points: Point[];
-    color: string;
+    color?: string;
     draggable: boolean;
   }[];
 };
@@ -125,8 +125,8 @@ function numberFormat(v: unknown): NumberFormat | undefined {
   }
   throw new Error("数値の表示書式が不正である。");
 }
-function color(v: unknown): string {
-  if (v === undefined) return "#2563eb";
+function color(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
   if (typeof v !== "string" || !/^#[0-9a-f]{6}$/i.test(v))
     throw new Error("図形の色が不正である。");
   return v;

@@ -25,29 +25,75 @@ import {
   type ComponentProps,
 } from "react";
 import { explain } from "./api";
+type Tone = "neutral" | "primary" | "success" | "warning" | "danger" | "info";
+const token = (name: string) => ({ value: `var(--theme-${name})` });
+function palette(role: Tone) {
+  const solid = `var(--theme-${role}-solid)`;
+  const subtle = `var(--theme-${role}-subtle)`;
+  return {
+    fg: token(`${role}-fg`),
+    contrast: token("on-solid"),
+    solid: token(`${role}-solid`),
+    subtle: token(`${role}-subtle`),
+    muted: role === "primary"
+      ? token("primary-muted")
+      : { value: `color-mix(in srgb, ${subtle} 86%, ${solid})` },
+    emphasized: { value: `color-mix(in srgb, ${subtle} 66%, ${solid})` },
+    border: token(`${role}-border`),
+    focusRing: token(`${role}-border`),
+  };
+}
 export const system = createSystem(
   defaultConfig,
   defineConfig({
-    globalCss: { html: { colorPalette: "purple" } },
+    globalCss: { html: { colorPalette: "primary" } },
     theme: {
       tokens: {
         fonts: {
           body: { value: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
           heading: { value: "system-ui, sans-serif" },
         },
+      },
+      semanticTokens: {
         colors: {
-          green: {
-            50: { value: "#f6faeb" },
-            100: { value: "#e9f3cc" },
-            200: { value: "#d6e7a7" },
-            300: { value: "#bcd77b" },
-            400: { value: "#a0c34d" },
-            500: { value: "#7c9b32" },
-            600: { value: "#59741e" },
-            700: { value: "#435915" },
-            800: { value: "#354615" },
-            900: { value: "#293611" },
-            950: { value: "#172008" },
+          primary: palette("primary"),
+          neutral: palette("neutral"),
+          success: palette("success"),
+          warning: palette("warning"),
+          danger: palette("danger"),
+          info: palette("info"),
+          bg: {
+            DEFAULT: token("canvas"),
+            panel: token("surface"),
+            subtle: token("subtle"),
+            muted: token("hover"),
+            emphasized: token("line"),
+            inverted: token("neutral-solid"),
+            error: token("danger-subtle"),
+            warning: token("warning-subtle"),
+            success: token("success-subtle"),
+            info: token("info-subtle"),
+          },
+          fg: {
+            DEFAULT: token("ink"),
+            subtle: token("muted"),
+            muted: token("muted"),
+            inverted: token("on-solid"),
+            error: token("danger-fg"),
+            warning: token("warning-fg"),
+            success: token("success-fg"),
+            info: token("info-fg"),
+          },
+          border: {
+            DEFAULT: token("line"),
+            subtle: token("line"),
+            muted: token("line"),
+            emphasized: token("line-strong"),
+            inverted: token("muted"),
+            error: token("danger-border"),
+            warning: token("warning-border"),
+            success: token("success-border"),
+            info: token("info-border"),
           },
         },
       },
@@ -87,8 +133,10 @@ export const useUI = () => useContext(UIContext);
 export function Action({
   run,
   children,
+  tone,
   ...props
-}: Omit<ComponentProps<typeof Button>, "onClick"> & {
+}: Omit<ComponentProps<typeof Button>, "onClick" | "colorPalette"> & {
+  tone?: Tone;
   run?: () => unknown | Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -97,7 +145,7 @@ export function Action({
     <Button
       size="sm"
       variant="outline"
-      colorPalette={props.variant === "solid" ? "purple" : "gray"}
+      colorPalette={tone ?? (props.variant === "solid" ? "primary" : "neutral")}
       {...props}
       loading={busy}
       onClick={
@@ -178,10 +226,10 @@ export function Panel({
 }
 export function Status({
   children,
-  tone = "gray",
+  tone = "neutral",
 }: {
   children: ReactNode;
-  tone?: string;
+  tone?: Tone;
 }) {
   return (
     <Badge colorPalette={tone} variant="subtle" size="sm">
@@ -197,7 +245,11 @@ export function Notice({
   error?: boolean;
 }) {
   return (
-    <Alert.Root status={error ? "error" : "info"} className="notice">
+    <Alert.Root
+      status={error ? "error" : "info"}
+      colorPalette={error ? "danger" : "info"}
+      className="notice"
+    >
       <Alert.Indicator />
       <Alert.Content>
         <Alert.Description>{children}</Alert.Description>
@@ -245,7 +297,12 @@ export function Modal({
             <Dialog.Header>
               <Dialog.Title>{title}</Dialog.Title>
               <Dialog.CloseTrigger asChild>
-                <Button size="xs" variant="ghost" aria-label="閉じる">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  colorPalette="neutral"
+                  aria-label="閉じる"
+                >
                   <X size={18} />
                 </Button>
               </Dialog.CloseTrigger>

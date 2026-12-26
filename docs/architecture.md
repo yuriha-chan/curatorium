@@ -75,7 +75,7 @@ client/は固定フレームワークとは別のElixir/OTPアプリケーショ
 
 LLMサービスはChatGPTの公式OSS OAuth（PKCE、nonce、state、ID token、scope確認、refresh）とOpenCode Goの公開推論APIを直接利用する。GoはCuratoriumの公開クライアント登録とOAuth Device Authorization Grantを使用し、開始・poll・中止をsudo必須のroot経路に限定する。LLMサービスがsession IDと期限に結び付けたデバイス認証を管理し、ブラウザには確認コードと認証URLのみを渡す。Consoleで選択されたorg_idをトークンと保存し、Go契約のモデルカタログを確認する。トークン更新は同一ワークスペースに限定し、回転したrefresh tokenと有効期限を一緒に保存する。Go推論では認証済みワークスペース、インストール単位のsession ID（呼び出し元が任意のIDを指定可能）、固定Go endpointを使用する。APIキーは明示切替の代替手段であり、自動転換しない。Goの接続解除はローカルcredentialの消去である。どちらもCLI自体への依存はない。ChatGPTのOSS認証のredirect_uriはOpenAI指定のHTTPループバックであり、Curatoriumの公開HTTPS originとは別である。ブラウザ端末で受け取ったコールバックURL全体を貼り付けるか、ローカルポート転送でWebクライアントのコールバック受信口に届ける。両経路とも同じsession ID、state、PKCE、nonce、redirect_uriを検証する。コード交換が失敗した場合もstate検証済みのclient IDを別に保持し、検証済みのID tokenと利用許可が揃うまで推論を許可しない。公開する認証エラーは失敗段階、HTTP status、許可済みOAuthエラーコードに限定する。認証情報はLLM専用ストレージ内のみ永続化し、固定フレームワークは認証・推論streamを解釈しない。
 
-ブラウザの配色はデイモードを既定とし、切替はブラウザのローカルストレージにだけ保存する。ルート要素の `dark` クラスで Chakra UI のセマンティックトークンとアプリの CSS 変数を切り替える。主要操作は紫、成功状態は黄緑寄りの緑を使う。
+ブラウザの配色はデイモードを既定とし、切替はブラウザのローカルストレージにだけ保存する。ルート要素の `dark` クラスで `style.css` の役割別トークンを切り替え、Chakra UI とアプリの CSS が同じ値を参照する。既定テーマの `primary` は紫、`success` は黄緑とし、ともに暖色と寒色の中間を意識した配色とする。`warning`・`danger`・`info` の色は該当する意味のある箇所に使う。図形などコンテンツに明示された色は上書きしない。
 
 ## 実行イベント
 

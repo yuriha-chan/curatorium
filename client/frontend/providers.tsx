@@ -206,7 +206,7 @@ export default function Providers({
           title="ChatGPT / Codex"
           actions={
             <>
-              <Status tone={connected("chatgpt") ? "green" : "gray"}>
+              <Status tone={connected("chatgpt") ? "success" : "neutral"}>
                 {connected("chatgpt")
                   ? "接続済み"
                   : state.chatgpt?.sharing_disabled
@@ -260,7 +260,7 @@ export default function Providers({
               認証を完了
             </Action>
             {connected("chatgpt") && (
-              <Action colorPalette="red" run={() => disconnect("chatgpt")}>
+              <Action tone="danger" run={() => disconnect("chatgpt")}>
                 接続を解除
               </Action>
             )}
@@ -271,7 +271,7 @@ export default function Providers({
         <Panel
           title="OpenCode Go"
           actions={
-            <Status tone={connected("opencode-go") ? "green" : "gray"}>
+            <Status tone={connected("opencode-go") ? "success" : "neutral"}>
               {state["opencode-go"]?.reauth_required
                 ? "再ログインが必要"
                 : connected("opencode-go")
@@ -346,7 +346,7 @@ export default function Providers({
               </Action>
             </details>
             {connected("opencode-go") && (
-              <Action colorPalette="red" run={() => disconnect("opencode-go")}>
+              <Action tone="danger" run={() => disconnect("opencode-go")}>
                 接続を解除
               </Action>
             )}
@@ -357,7 +357,7 @@ export default function Providers({
         <Panel
           title="OpenAI互換API"
           actions={
-            <Status tone={credential.configured ? "green" : "gray"}>
+            <Status tone={credential.configured ? "success" : "neutral"}>
               {credential.configured ? "設定済み" : "未設定"}
             </Status>
           }
@@ -411,7 +411,7 @@ export default function Providers({
                   接続を確認
                 </Action>
                 <Action
-                  colorPalette="red"
+                  tone="danger"
                   run={async () => {
                     if (confirm("認証情報を削除するか。")) {
                       await admin("credential_delete");

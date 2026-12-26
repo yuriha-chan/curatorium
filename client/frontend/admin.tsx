@@ -403,7 +403,7 @@ export default function Admin({
                       </div>
                     </div>
                     <Action
-                      colorPalette="red"
+                      tone="danger"
                       run={async () => {
                         if (confirm("このタスク構成を復元するか。")) {
                           await admin("rollback_task", {
@@ -513,10 +513,10 @@ export default function Admin({
                     <Status
                       tone={
                         d.build_status === "build_failed"
-                          ? "red"
+                          ? "danger"
                           : d.build_status === "building"
-                            ? "orange"
-                            : "gray"
+                            ? "info"
+                            : "neutral"
                       }
                     >
                       {runtimeLabel(d.build_status)}
@@ -650,7 +650,7 @@ export default function Admin({
                               {d.instantiable && (
                                 <Action
                                   variant="ghost"
-                                  colorPalette="red"
+                                  tone="danger"
                                   title="削除"
                                   run={() =>
                                     confirmChange(
@@ -744,7 +744,7 @@ export default function Admin({
                       <small>{((action === "access" ? pair[2] : pair.scope) ?? ["basic"]).join(", ")}</small>
                     )}
                     {action.startsWith("instance") && (
-                      <Status tone={pair.allow ? "green" : "red"}>
+                      <Status tone={pair.allow ? "success" : "danger"}>
                         {pair.allow ? "許可" : "禁止"}
                       </Status>
                     )}
@@ -858,16 +858,16 @@ export default function Admin({
                   <Status
                     tone={
                       p.status === "approved"
-                        ? "green"
+                        ? "success"
                         : p.status === "pending"
-                          ? "blue"
-                          : "gray"
+                          ? "info"
+                          : "neutral"
                     }
                   >
                     {proposalStates[p.status] ?? p.status}
                   </Status>
                   <Action
-                    colorPalette={p.status === "pending" ? "green" : "gray"}
+                    tone={p.status === "pending" ? "primary" : "neutral"}
                     run={() => openProposal(p.id)}
                   >
                     {p.status === "pending" ? "承認・レビュー" : "詳細"}
@@ -1215,7 +1215,7 @@ function DraftView({
             {c.name ?? c.manifest?.name ?? c.type ?? ""}
           </summary>
           <Change c={c} />
-          <Action colorPalette="red" run={() => remove(i)}>
+          <Action tone="danger" run={() => remove(i)}>
             この変更を除く
           </Action>
         </details>
@@ -1225,7 +1225,7 @@ function DraftView({
           提案を登録
         </Action>
         <Action run={() => submit(true)}>直接適用</Action>
-        <Action colorPalette="red" variant="ghost" run={clear}>
+        <Action tone="danger" variant="ghost" run={clear}>
           クリア
         </Action>
       </div>

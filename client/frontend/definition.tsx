@@ -96,7 +96,7 @@ function Files({
               />
             </Field>
             <Action
-              colorPalette="red"
+              tone="danger"
               run={() => setItems(items.filter((_, j) => i !== j))}
             >
               ファイルを削除

@@ -94,7 +94,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           {typeof c.security === "string" && <pre>{c.security}</pre>}
         </div>
       ) : c.action === "destroy_subtype" ? (
-        <Status tone="red">削除</Status>
+        <Status tone="danger">削除</Status>
       ) : c.action === "subtype_privilege" ? (
         <>
           <small>サブタイプ許可</small>
@@ -122,7 +122,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           <ArrowRight size={16} />
           <strong>{label(c.to)}</strong>
           {(c.action === "access" || c.action === "instance_access") && <small>{(c.scope ?? ["basic"]).join(", ")}</small>}
-          <Status tone={c.allow ? "green" : "red"}>
+          <Status tone={c.allow ? "success" : "danger"}>
             {c.allow === null
               ? "指定を撤回"
               : c.allow
@@ -133,7 +133,7 @@ export function Change({ c, before }: { c: Reply; before?: Reply }) {
           </Status>
         </div>
       ) : c.action === "state" ? (
-        <Status tone={c.running ? "green" : "gray"}>
+        <Status tone={c.running ? "success" : "neutral"}>
           {runLabel(c.running)}
         </Status>
       ) : c.action === "scheduler" ? (
@@ -396,10 +396,10 @@ export default function Proposal({
           <Status
             tone={
               p.status === "approved"
-                ? "green"
+                ? "success"
                 : p.status === "rejected"
-                  ? "red"
-                  : "blue"
+                  ? "danger"
+                  : "info"
             }
           >
             {proposalStates[p.status] ?? p.status}
@@ -408,12 +408,12 @@ export default function Proposal({
             {p.thread_actor ?? p.actor} · {localTime(p.created)}
           </span>
           <code>{p.commit.slice(0, 12)}</code>
-          {p.stale && <Status tone="orange">要統合</Status>}
+          {p.stale && <Status tone="warning">要統合</Status>}
         </div>
         {pending && (
           <div className="actions">
             <Action
-              colorPalette="green"
+              tone="success"
               variant="solid"
               disabled={!canApprove}
               run={() => decide(true)}
@@ -421,7 +421,7 @@ export default function Proposal({
               <CheckCircle size={16} />
               この提案を承認
             </Action>
-            <Action colorPalette="red" run={() => decide(false)}>
+            <Action tone="danger" run={() => decide(false)}>
               拒否
             </Action>
             {!canApprove && (

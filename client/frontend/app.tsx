@@ -432,7 +432,7 @@ function App() {
                 <h1>{pages.find((p) => p[0] === view)?.[1]}</h1>
               </div>
               <div className="actions">
-                {session?.sudo && <Status tone="green">管理権限</Status>}
+                {session?.sudo && <Status tone="success">管理権限</Status>}
                 {toggleTheme}
               </div>
             </header>

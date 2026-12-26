@@ -60,7 +60,7 @@ export function Secrets({ status }: { status: Reply }) {
             </div>
             <Action run={() => setEdit(item)}>編集</Action>
             <Action
-              colorPalette="red"
+              tone="danger"
               variant="ghost"
               title="削除"
               run={async () => {
@@ -215,7 +215,7 @@ export function Remotes({
               </strong>
               <small>{r.url}</small>
             </div>
-            <Status tone={r.commit ? "green" : "gray"}>
+            <Status tone={r.commit ? "success" : "neutral"}>
               {r.commit ? r.commit.slice(0, 12) : "未取得"}
             </Status>
           </div>
@@ -256,7 +256,7 @@ export function Remotes({
               </>
             )}
             <Action
-              colorPalette="red"
+              tone="danger"
               run={async () => {
                 if (confirm(r.name + " の登録を解除するか。")) {
                   await admin("remote_remove", { name: r.name });

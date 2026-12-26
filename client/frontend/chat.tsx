@@ -495,7 +495,7 @@ export default function Chat({
           </Field>
           <Action run={catalog}>モデル一覧を更新</Action>
           <Action disabled={provisioning} run={async()=>{const id=await chat<number>("fork",{conversation}); await refreshConversations(); onSelect(id);}}>会話をフォーク</Action>
-          <Action colorPalette="red" disabled={!!requestID} run={async()=>{if(confirm("エージェントと専用 /data を削除するか。共有ファイルは残る。")) {await chat("conversation_delete",{conversation}); await refreshConversations();}}}>エージェントを削除</Action>
+          <Action tone="danger" disabled={!!requestID} run={async()=>{if(confirm("エージェントと専用 /data を削除するか。共有ファイルは残る。")) {await chat("conversation_delete",{conversation}); await refreshConversations();}}}>エージェントを削除</Action>
           {Object.entries(models?.errors ?? {}).map(([p, e]) => (
             <Notice key={p} error>
               {p}: {typeof e === "string" ? e : JSON.stringify(e)}

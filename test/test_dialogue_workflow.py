@@ -62,9 +62,17 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertIn("input_image",json.dumps(observed[1]))
             self.assertIn("24000",json.dumps(observed[1]))
             self.assertEqual(conversation.preferences(cid)["usage"],{"input_tokens":100,"cached_tokens":None})
-            workspace.write_file(conversation.context_path(cid),b"@/data/secret")
+            workspace.write_file(conversation.context_path(cid),b"!messages[1-]\n@/data/secret")
             with self.assertRaisesRegex(ValueError,"invalid_context_definition"):
                 conversation.context_request(cid,route,"prompt")
+
+    def test_context_requires_an_open_message_range(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            cid = conversation.create(initial="!messages[1-2]\n!messages[3]\n")
+            with self.assertRaisesRegex(ValueError,"^missing_open_message_range$"):
+                conversation.context_request(cid,{},"prompt")
+            workspace.write_file(conversation.context_path(cid),b"!messages[1-]\n")
+            self.assertIn("input",conversation.context_request(cid,{},"prompt"))
 
     def test_upload_binary_and_report_failure(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):

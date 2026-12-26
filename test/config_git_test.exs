@@ -349,7 +349,7 @@ defmodule Curatorium.ConfigGitTest do
     Exqlite.Sqlite3.close(db)
   end
 
-  test "remote merge proposal keeps prepare parentage when only the remote advances" do
+  test "prepares the selected commit after the distribution advances" do
     %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
 
     remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")

@@ -154,8 +154,15 @@ defmodule Curatorium.Core do
   def handle_info({:remote_import_finished,{name,_}=actor,from,n,registration,id,result},s) do
     response = if result==:ok and actor?(s,actor) and Policy.privileged?(s.cfg,name,"remote:import") and
        Store.query(s.db,"SELECT registration FROM remotes WHERE name=?",[n]) == [[registration]] do
-      Store.query(s.db,"UPDATE remotes SET commit_hash=? WHERE name=? AND registration=?",[id,n,registration])
-      Store.audit(s.db,name,"remote_fetched",%{"name"=>n,"commit"=>id})
+      Store.transaction(s.db, fn ->
+        Store.query(s.db, """
+        INSERT OR IGNORE INTO remote_fetches(registration,commit_hash)
+        SELECT registration,commit_hash FROM remotes WHERE registration=? AND commit_hash IS NOT NULL
+        UNION ALL SELECT ?,?
+        """, [registration, registration, id])
+        Store.query(s.db,"UPDATE remotes SET commit_hash=? WHERE name=? AND registration=?",[id,n,registration])
+        Store.audit(s.db,name,"remote_fetched",%{"name"=>n,"commit"=>id})
+      end)
       ok(id)
     else
       err("remote_import_failed")
@@ -541,15 +548,21 @@ defmodule Curatorium.Core do
       _ -> {err("remote_read_denied"),s}
     end
   end
-  defp rpc(s, name, %{"op" => "remote_merge_prepare", "name" => n}) when is_binary(n) do
+  defp rpc(s, name, %{"op" => "remote_merge_prepare", "name" => n, "remote_commit" => id})
+       when is_binary(n) and is_binary(id) do
     with true <- name == "root" or
            (Policy.privileged?(s.cfg, name, "remote:read") and Policy.privileged?(s.cfg, name, "inspect:design")),
-         [[id]] when is_binary(id) <- Store.query(s.db, "SELECT commit_hash FROM remotes WHERE name=?", [n]) do
+         true <- ConfigGit.oid?(id),
+         [[1]] <- Store.query(s.db, """
+           SELECT 1 FROM remotes r WHERE r.name=? AND (r.commit_hash=? OR EXISTS (
+             SELECT 1 FROM remote_fetches f WHERE f.registration=r.registration AND f.commit_hash=?))
+           """, [n,id,id]) do
       bundle = ConfigGit.merge_bundle(s.repo, s.head, id)
       :ok = Store.record_remote_merge(s.db, n, s.head, id, Jason.encode!(s.cfg))
       {ok(%{"approved_head" => s.head, "remote_commit" => id, "bundle" => Base.encode64(bundle)}), s}
     else
-      _ -> {err("remote_merge_denied"), s}
+      false -> {err("remote_merge_denied"), s}
+      [] -> {err("remote_commit_unavailable"), s}
     end
   end
 

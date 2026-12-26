@@ -41,6 +41,9 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS remotes (
       name TEXT PRIMARY KEY, url TEXT NOT NULL, ref TEXT NOT NULL, registration TEXT NOT NULL, commit_hash TEXT
     );
+    CREATE TABLE IF NOT EXISTS remote_fetches (
+      registration TEXT NOT NULL, commit_hash TEXT NOT NULL, PRIMARY KEY(registration, commit_hash)
+    );
     CREATE TABLE IF NOT EXISTS remote_merge_prepares (
       name TEXT NOT NULL, approved_head TEXT NOT NULL, remote_commit TEXT NOT NULL, document TEXT NOT NULL,
       PRIMARY KEY(name, approved_head, remote_commit)

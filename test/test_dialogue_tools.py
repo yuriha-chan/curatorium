@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "initial"))
-from dialogue_tools import TOOLS, call_tool, dialogue_turn, tool_result_text
+from dialogue_tools import TOOLS, call_tool, dialogue_turn, prepare_distribution_merge, tool_result_text
 from llm import valid_tools
 from shell import DEFAULT_TIMEOUT_SECONDS, execute, handle
 
@@ -29,11 +29,10 @@ class DialogueToolsTest(unittest.TestCase):
 
     def test_native_tool_schemas(self):
         self.assertTrue(valid_tools(TOOLS))
-        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_merge_prepare", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
+        self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
     def test_remote_merge_prepares_both_branches_in_the_working_directory(self):
-        path = "conversation/6/workspace/distribution-merge"
         bundle = Path(__file__).with_name("fixtures") / "distribution-branches.bundle.base64"
         approved = "50ace4c2bc4e07fcc6d822acd2a46788d5ed3b4e"
         distribution = "d8ba570301ac889c53eab4e7b20c74768ccf4ae3"
@@ -45,7 +44,7 @@ class DialogueToolsTest(unittest.TestCase):
 
             with patch("workspace.ROOT", directory), patch("dialogue_tools.rpc", return_value={"ok": prepared}), \
                  patch("dialogue_tools.service", side_effect=run_shell):
-                reply = call_tool("remote_merge_prepare", {"name": "upstream", "export": path}, {}, 4)
+                reply = prepare_distribution_merge(6, "upstream", distribution)
             checkout = Path(directory, reply["ok"]["path"])
             heads = subprocess.check_output(["git", "-C", checkout, "rev-parse", "approved", "distribution"], text=True)
             self.assertEqual(heads.splitlines(), [approved, distribution])

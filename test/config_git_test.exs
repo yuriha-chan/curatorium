@@ -306,7 +306,7 @@ defmodule Curatorium.ConfigGitTest do
     %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
 
     assert {%{"ok" => prepared}, ^s} =
-             rpc(s, "worker", %{"op" => "remote_merge_prepare", "name" => "developer"})
+             rpc(s, "worker", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
 
     assert prepared["approved_head"] == s.head
     assert prepared["remote_commit"] == remote_head
@@ -352,11 +352,15 @@ defmodule Curatorium.ConfigGitTest do
   test "remote merge proposal keeps prepare parentage when only the remote advances" do
     %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
 
-    assert {%{"ok" => prepared}, ^s} =
-             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer"})
-
     remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
-    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_advanced])
+    [[registration]] = Store.query(db, "SELECT registration FROM remotes WHERE name='developer'")
+    from = make_ref()
+    {:noreply, ^s} = Core.handle_info({:remote_import_finished, {"root", s.cfg["containers"]["root"]["generation"]},
+      {self(), from}, "developer", registration, remote_advanced, :ok}, s)
+    assert_received {^from, %{"ok" => ^remote_advanced}}
+
+    assert {%{"ok" => prepared}, ^s} =
+             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
 
     files = Map.put(Snapshot.files(s.cfg), path, "merged")
     assert {%{"ok" => thread}, ^s} = rpc(s, "root", merge_request(prepared, files))
@@ -386,7 +390,7 @@ defmodule Curatorium.ConfigGitTest do
     %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
 
     assert {%{"ok" => prepared}, ^s} =
-             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer"})
+             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
 
     files = Map.put(Snapshot.files(s.cfg), path, "merged")
     request = merge_request(prepared, files)

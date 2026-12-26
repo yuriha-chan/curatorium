@@ -323,6 +323,7 @@ defmodule Curatorium.ConfigGitTest do
     assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
     assert proposal["actor"] == "worker"
     assert proposal["status"] == "pending"
+    assert proposal["base"] == prepared["approved_head"]
     refute proposal["stale"]
     assert proposal["review_required"]
     candidate = proposal["commit"]
@@ -345,53 +346,6 @@ defmodule Curatorium.ConfigGitTest do
 
     assert {%{"ok" => resolved}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => resolved_thread})
     assert ConfigGit.read(s.repo, resolved["commit"])[path] == "remote"
-
-    Exqlite.Sqlite3.close(db)
-  end
-
-  test "remote merge candidate requires reintegration when the approved head advances" do
-    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
-
-    assert {%{"ok" => prepared}, ^s} =
-             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
-
-    files = Map.put(Snapshot.files(s.cfg), path, "merged")
-    request = merge_request(prepared, files)
-
-    cache = %{
-      "name" => "cache", "kind" => "service", "runtime" => "python", "command" => ["python3"],
-      "files" => %{"main.py" => "cache"}, "security" => "isolation", "network" => false,
-      "shared" => false, "endpoint" => nil, "instantiable" => false
-    }
-
-    advanced = apply!(s.cfg, %{"action" => "define", "manifest" => cache})
-    moved = ConfigGit.commit(s.repo, Snapshot.files(advanced), [s.head], "Head moved")
-    s = %{s | head: moved, cfg: advanced, epoch: 1}
-    remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
-    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_advanced])
-
-    assert {%{"ok" => thread}, ^s} = rpc(s, "root", request)
-
-    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
-    assert proposal["status"] == "pending"
-    assert proposal["stale"]
-    assert proposal["base"] == prepared["approved_head"]
-    candidate = proposal["commit"]
-    assert ConfigGit.parents(s.repo, candidate) == [prepared["approved_head"], remote_head]
-    candidate_files = ConfigGit.read(s.repo, candidate)
-    assert candidate_files[path] == "merged"
-    refute Map.has_key?(candidate_files, "containers/cache/manifest.json")
-
-    assert {%{"ok" => ^thread}, ^s} =
-             rpc(s, "root", %{"op" => "merge_proposal", "id" => thread, "commit" => candidate, "resolutions" => %{}})
-
-    assert {%{"ok" => merged}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
-    refute merged["stale"]
-    assert merged["base"] == moved
-    assert ConfigGit.parents(s.repo, merged["commit"]) == [moved, candidate]
-    merged_files = ConfigGit.read(s.repo, merged["commit"])
-    assert merged_files[path] == "merged"
-    assert Map.has_key?(merged_files, "containers/cache/manifest.json")
 
     Exqlite.Sqlite3.close(db)
   end

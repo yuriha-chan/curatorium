@@ -25,7 +25,8 @@ provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},
 posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
-files={"sample.txt":b"hello"}
+files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1-]\n"}
+workspace_paths=[]
 event_stream=[]
 def activity(id,title,state,parent=None,actor='dialogue'):
     return dict(id=id,at=1700000000+id,actor=actor,kind='activity',title=title,state=state,parent=parent)
@@ -69,7 +70,16 @@ with sync_playwright() as p:
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
-            elif q["op"]=="workspace_list": result=[{"name":name,"directory":False,"size":len(data)} for name,data in files.items()]
+            elif q["op"]=="workspace_list":
+                path=q["path"]
+                workspace_paths.append(path)
+                prefix=path+"/" if path else ""
+                entries={}
+                for name,data in files.items():
+                    if name.startswith(prefix):
+                        leaf,sep,_=name[len(prefix):].partition("/")
+                        entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data)}
+                result=list(entries.values())
             elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
             elif q["op"]=="workspace_put": files[q["path"]]=base64.b64decode(q["data"]); result=True
             elif q["op"]=="projects": result=[]
@@ -420,7 +430,22 @@ with sync_playwright() as p:
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.locator(".message.assistant .message-tools button").last.click()
     assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
-    nav('共有ファイル')
+    page.get_by_role('button',name='この対話の共有ディレクトリを開く').click()
+    expect(page.locator('.breadcrumbs')).to_contain_text('conversation')
+    page.get_by_role('button',name='context',exact=False).click()
+    page.get_by_role('button',name='context.txt',exact=False).click()
+    expect(modal).to_contain_text('/shared/conversation/1/context/context.txt')
+    assert workspace_paths[-2:]==['conversation/1','conversation/1/context']
+    modal.get_by_role('button',name='編集',exact=True).click()
+    editor=modal.get_by_role('textbox',name='ファイルの本文')
+    expect(editor).to_have_value('!messages[1-]\n')
+    updated='@./メモ.md\n!messages[1-]\n'
+    editor.fill(updated)
+    modal.get_by_role('button',name='保存',exact=True).click()
+    expect(modal.locator('.file-preview')).to_have_text(updated)
+    assert files['conversation/1/context/context.txt']==updated.encode()
+    click('閉じる')
+    page.locator('.breadcrumbs').get_by_role('button',name='/shared',exact=True).click()
     page.get_by_role('button',name='sample.txt',exact=False).click()
     expect(modal).to_contain_text('hello')
     with page.expect_download() as download:
@@ -432,6 +457,10 @@ with sync_playwright() as p:
     click('アップロード')
     expect(modal).to_contain_text('アップロード完了')
     assert files["upload.bin"]==b"\x00abc"
+    click('閉じる')
+    page.get_by_role('button',name='upload.bin',exact=False).click()
+    expect(modal).to_contain_text('この形式はダウンロードして確認する。')
+    expect(modal.get_by_role('button',name='編集',exact=True)).to_have_count(0)
     click('閉じる')
     history["active"]="another-generation"
     page.reload()

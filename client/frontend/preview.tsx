@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download } from "lucide-react";
-import { readShared, explain } from "./api";
-import { Action, Busy, Notice } from "./ui";
+import { readShared, writeShared, explain } from "./api";
+import { Action, Area, Busy, Notice, useUI } from "./ui";
 import { imageBlob } from "./images";
 export function useBlob(blob: Blob | null) {
   const [url, setUrl] = useState("");
@@ -21,28 +21,18 @@ export function ImageView({ blob, alt }: { blob: Blob; alt: string }) {
   return url ? <img className="rendered-image" src={url} alt={alt} /> : null;
 }
 export default function Preview({ path }: { path: string }) {
+  const { invalidateWidgets } = useUI();
   const [data, setData] = useState<Uint8Array | null>(null),
     [error, setError] = useState(""),
-    [image, setImage] = useState<Blob | null>(null),
-    [text, setText] = useState<string | null>(null);
+    [editing, setEditing] = useState(false),
+    [saving, setSaving] = useState(false),
+    [saveError, setSaveError] = useState("");
+  const editor = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let active = true;
-    setData(null);
-    setImage(null);
-    setText(null);
-    setError("");
     void readShared(path).then(
-      (b) => {
-        if (!active) return;
-        setData(b);
-        try {
-          setImage(imageBlob(b, path));
-        } catch {
-          try {
-            const t = new TextDecoder("utf-8", { fatal: true }).decode(b);
-            if (!t.includes("\0")) setText(t);
-          } catch {}
-        }
+      (bytes) => {
+        if (active) setData(bytes);
       },
       (e) => {
         if (active) setError(explain(e));
@@ -52,6 +42,41 @@ export default function Preview({ path }: { path: string }) {
       active = false;
     };
   }, [path]);
+  const file = useMemo(() => {
+    if (!data) return null;
+    try {
+      return { image: imageBlob(data, path) };
+    } catch {
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+        if (!text.includes("\0")) return { text };
+      } catch {}
+      return null;
+    }
+  }, [data, path]);
+  const save = async () => {
+    const text = editor.current?.value;
+    if (text === undefined || file?.text === undefined) return;
+    if (text === file.text.replace(/\r\n?/g, "\n")) {
+      setEditing(false);
+      return;
+    }
+    const useCRLF = file.text.includes("\r\n") &&
+      !/[\r\n]/.test(file.text.replaceAll("\r\n", ""));
+    const bytes = new TextEncoder().encode(useCRLF ? text.replaceAll("\n", "\r\n") : text);
+    setSaving(true);
+    setSaveError("");
+    try {
+      await writeShared(path, bytes);
+      setData(bytes);
+      setEditing(false);
+      invalidateWidgets();
+    } catch (e) {
+      setSaveError(explain(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const download = useMemo(
     () =>
       data
@@ -77,10 +102,37 @@ export default function Preview({ path }: { path: string }) {
           ダウンロード
         </a>
       </div>
-      {image ? (
-        <ImageView blob={image} alt={path} />
-      ) : text !== null ? (
-        <pre className="file-preview">{text}</pre>
+      {file?.image ? (
+        <ImageView blob={file.image} alt={path} />
+      ) : file?.text !== undefined ? (
+        editing ? (
+          <>
+            <Area
+              ref={editor}
+              aria-label="ファイルの本文"
+              className="file-editor"
+              defaultValue={file.text}
+              rows={14}
+              disabled={saving}
+              autoFocus
+            />
+            {saveError && <Notice error>{saveError}</Notice>}
+            <div className="actions">
+              <Action variant="solid" disabled={saving} run={save}>保存</Action>
+              <Action disabled={saving} run={() => setEditing(false)}>編集を取り消す</Action>
+            </div>
+          </>
+        ) : (
+          <>
+            <pre className="file-preview">{file.text}</pre>
+            <div className="actions">
+              <Action run={() => {
+                setSaveError("");
+                setEditing(true);
+              }}>編集</Action>
+            </div>
+          </>
+        )
       ) : (
         <Notice>この形式はダウンロードして確認する。</Notice>
       )}

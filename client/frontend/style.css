@@ -931,6 +931,10 @@ input[type="range"] {
 .file-preview {
   max-height: 65vh;
 }
+.file-editor {
+  font-family: monospace;
+  max-height: 65vh;
+}
 .event-row {
   display: flex;
   align-items: flex-start;

@@ -15,6 +15,7 @@ import {
   Check as CheckIcon,
   X,
   Paperclip,
+  Folder,
 } from "lucide-react";
 import {
   chat,
@@ -59,12 +60,14 @@ export default function Chat({
   title,
   onSelect,
   refreshConversations,
+  openWorkspace,
   active,
 }: {
   conversation: number;
   title: string;
   onSelect: (id:number)=>void;
   refreshConversations: () => Promise<void>;
+  openWorkspace: () => void;
   active: boolean;
 }) {
   const { notify, proposal, revision, invalidateWidgets } = useUI();
@@ -352,6 +355,9 @@ export default function Chat({
             ）
           </small>
         )}
+        <IconAction label="この対話の共有ディレクトリを開く" run={openWorkspace} disabled={provisioning}>
+          <Folder size={18} />
+        </IconAction>
       </div>
       <div
         className="messages"

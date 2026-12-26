@@ -138,7 +138,8 @@ function App() {
     [newTitle, setNewTitle] = useState(""),
     [projectName, setProjectName] = useState(""),
     [proposalId, setProposalId] = useState(""),
-    [preview, setPreview] = useState("");
+    [preview, setPreview] = useState(""),
+    [workspacePath, setWorkspacePath] = useState("");
   const [visited, setVisited] = useState<Set<View>>(new Set(["dialogue"]));
   const notify = useCallback(
     (text: string, error = false) => setNotice(text ? { text, error } : null),
@@ -466,6 +467,10 @@ function App() {
                           onSelect={selectConversation}
                           refreshConversations={refreshConversations}
                           active={view === "dialogue"}
+                          openWorkspace={() => {
+                            setWorkspacePath(`conversation/${cid}`);
+                            navigate("workspace");
+                          }}
                         />
                       )}
                     </Suspense>
@@ -498,7 +503,12 @@ function App() {
                 <section className="view" hidden={view !== "workspace"}>
                   <Boundary>
                     <Suspense fallback={<Busy />}>
-                      <Workspace active={view === "workspace"} />
+                      <Workspace
+                        active={view === "workspace"}
+                        path={workspacePath}
+                        onNavigate={setWorkspacePath}
+                        revision={widgetRevision}
+                      />
                     </Suspense>
                   </Boundary>
                 </section>
@@ -526,7 +536,7 @@ function App() {
             >
               <Boundary>
                 <Suspense fallback={<Busy />}>
-                  <Preview path={preview} />
+                  <Preview key={preview} path={preview} />
                 </Suspense>
               </Boundary>
             </Modal>

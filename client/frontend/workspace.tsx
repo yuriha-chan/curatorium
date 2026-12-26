@@ -2,28 +2,43 @@ import { useEffect, useState, useRef } from "react";
 import { Folder, File, Upload, ChevronRight, ArrowUp } from "lucide-react";
 import { chat, uploadFile, explain, type Reply } from "./api";
 import { Action, Panel, Refresh, Modal, Empty, Notice, useUI } from "./ui";
-export default function Workspace({ active }: { active: boolean }) {
+export default function Workspace({
+  active,
+  path,
+  onNavigate,
+  revision,
+}: {
+  active: boolean;
+  path: string;
+  onNavigate: (path: string) => void;
+  revision: number;
+}) {
   const { preview, notify, invalidateWidgets } = useUI();
-  const [path, setPath] = useState(""),
-    [files, setFiles] = useState<Reply[]>([]),
+  const [listing, setListing] = useState<{ path: string; files: Reply[] } | null>(null),
+    [refresh, setRefresh] = useState(0),
     [upload, setUpload] = useState(false),
     [selected, setSelected] = useState<File[]>([]),
     [status, setStatus] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const reload = async () => setFiles(await chat("workspace_list", { path }));
+  const files = listing?.path === path ? listing.files : null;
   useEffect(() => {
     if (!active) return;
     let alive = true;
     void chat("workspace_list", { path })
       .then((r) => {
-        if (alive) setFiles(r);
+        if (alive) setListing({ path, files: r });
       })
-      .catch((e) => notify(explain(e), true));
+      .catch((e) => {
+        if (alive) {
+          setListing({ path, files: [] });
+          notify(explain(e), true);
+        }
+      });
     return () => {
       alive = false;
     };
-  }, [path, active]);
+  }, [path, active, refresh, revision]);
   useEffect(() => () => controller.current?.abort(), []);
   const transfer = async () => {
     const own = new AbortController();
@@ -47,7 +62,6 @@ export default function Workspace({ active }: { active: boolean }) {
           report("失敗 — " + explain(e));
         }
       }
-      await reload();
     } finally {
       controller.current = null;
       setBusy(false);
@@ -59,7 +73,7 @@ export default function Workspace({ active }: { active: boolean }) {
       title="共有ファイル"
       actions={
         <>
-          <Refresh run={reload} />
+          <Refresh run={() => setRefresh((i) => i + 1)} />
           <Action
             variant="solid"
             run={() => {
@@ -74,7 +88,7 @@ export default function Workspace({ active }: { active: boolean }) {
       }
     >
       <div className="breadcrumbs">
-        <button onClick={() => setPath("")}>/shared</button>
+        <button onClick={() => onNavigate("")}>/shared</button>
         {path
           .split("/")
           .filter(Boolean)
@@ -83,7 +97,7 @@ export default function Workspace({ active }: { active: boolean }) {
               <ChevronRight size={14} />
               <button
                 onClick={() =>
-                  setPath(
+                  onNavigate(
                     path
                       .split("/")
                       .slice(0, i + 1)
@@ -99,20 +113,20 @@ export default function Workspace({ active }: { active: boolean }) {
       {path && (
         <Action
           variant="ghost"
-          run={() => setPath(path.split("/").slice(0, -1).join("/"))}
+          run={() => onNavigate(path.split("/").slice(0, -1).join("/"))}
         >
           <ArrowUp size={15} />
           親フォルダー
         </Action>
       )}
       <div className="file-list">
-        {files.map((f) => (
+        {files?.map((f) => (
           <button
             className="file-row"
             key={f.name}
             onClick={() => {
               const p = path ? path + "/" + f.name : f.name;
-              f.directory ? setPath(p) : preview(p);
+              f.directory ? onNavigate(p) : preview(p);
             }}
           >
             {f.directory ? <Folder size={18} /> : <File size={18} />}
@@ -121,7 +135,7 @@ export default function Workspace({ active }: { active: boolean }) {
             <ChevronRight size={16} />
           </button>
         ))}
-        {!files.length && <Empty>ファイルはない。</Empty>}
+        {files?.length === 0 && <Empty>ファイルはない。</Empty>}
       </div>
       {upload && (
         <Modal

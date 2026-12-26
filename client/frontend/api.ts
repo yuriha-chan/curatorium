@@ -206,10 +206,11 @@ function decode(s: string): ArrayBuffer {
   for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i);
   return data.buffer;
 }
+function base64(bytes: Uint8Array): string {
+  return btoa(Array.from(bytes, (n) => String.fromCharCode(n)).join(""));
+}
 function encode(ab: ArrayBuffer): string {
-  return btoa(
-    Array.from(new Uint8Array(ab), (n) => String.fromCharCode(n)).join(""),
-  )
+  return base64(new Uint8Array(ab))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
@@ -347,5 +348,12 @@ export async function readShared(path: string) {
     path: path.replace(/^\/shared\//, ""),
   });
   return Uint8Array.from(atob(d.data), (c) => c.charCodeAt(0));
+}
+export async function writeShared(path: string, bytes: Uint8Array) {
+  const ok = await chat<boolean>("workspace_put", {
+    path: path.replace(/^\/shared\//, ""),
+    data: base64(bytes),
+  });
+  if (ok !== true) throw new Error("container_response_invalid");
 }
 export const localTime = (t: number) => new Date(t * 1000).toLocaleString();

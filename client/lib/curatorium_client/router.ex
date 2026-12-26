@@ -175,7 +175,7 @@ defmodule CuratoriumClient.Router do
 
   defp post(conn, "/api/chat", %{"stream" => true} = payload) do
     op = if payload["op"] == "watch", do: "watch", else: "chat"
-    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream", "conversation"]) |> Map.put("op", op))
+    request = auth_fields(conn, Map.take(payload, ["text", "selection", "effort", "request_id", "stream", "conversation", "after_message"]) |> Map.put("op", op))
     conn = conn |> put_resp_content_type("application/x-ndjson") |> put_resp_header("x-accel-buffering", "no") |> send_chunked(200)
     case IPC.stream(:dialogue, request, conn, fn current, frame ->
       chunk(current, Jason.encode!(frame) <> "\n")

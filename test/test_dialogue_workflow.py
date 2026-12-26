@@ -27,11 +27,20 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(agent.handle(manager,{"op":"initialize","scope":scope}),{"ok":True})
             conversation.append(1,{"role":"user","content":"hello"})
             conversation.append(1,{"role":"assistant","content":"reply"})
-            self.assertEqual(len(agent.handle(manager,{"op":"history"})["ok"]["messages"]),2)
+            with patch.object(agent, "start_locked"):
+                agent.handle(manager, {"op":"deliver", "sender":6, "kind":"message", "text":"agent report", "delivery_id":1})
+            agent.handle(manager, {"op":"deliver", "sender":None, "kind":"answer", "text":"user answer", "delivery_id":2})
+            messages = agent.handle(manager,{"op":"history"})["ok"]["messages"]
+            self.assertEqual([m["role"] for m in messages], ["user", "assistant", "agent", "user"])
+            self.assertEqual(messages[2]["sender"], 6)
+            inputs = conversation.context_request(1, {}, "prompt")["input"]
+            self.assertEqual(inputs[-2]["role"], "user")
+            self.assertEqual(inputs[-2]["content"], "[message 4]\n[6 / message]\nagent report")
+            self.assertTrue(inputs[-1]["content"].startswith("[message 5]"))
             agent.handle(manager,{"op":"conversation_settings","selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
             self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["effort"],"high")
             self.assertEqual(conversation.history(1)[0]["role"],"system")
-            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),4)
+            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),6)
             self.assertEqual(agent.handle({"type":"agent","instance":"a-2"},{"op":"history"}),{"error":"denied"})
 
     def test_context_reload_usage_and_image_inputs(self):
@@ -46,7 +55,10 @@ class DialogueWorkflowTest(unittest.TestCase):
                 observed.append(request["input"])
                 if len(observed)==1:
                     return {"ok":{"calls":[{"id":"call_1","name":"shell","arguments":{"command":"write context"}}],
-                                  "history":[],"fallback":False,"usage":{"input_tokens":32000,"cached_tokens":24000}}}
+                                  "history":[{"type":"reasoning","encrypted_content":"private"},
+                                             {"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking the context."}]},
+                                             {"type":"function_call","call_id":"call_1","name":"shell","arguments":"{}"}],
+                                  "fallback":False,"usage":{"input_tokens":32000,"cached_tokens":24000}}}
                 return {"ok":{"calls":[],"history":[],"text":"done","usage":{"input_tokens":100,"cached_tokens":None}}}
             def rewrite(*args,**kwargs):
                 workspace.write_file("context/summary.md",b"Immutable summary")
@@ -56,6 +68,18 @@ class DialogueWorkflowTest(unittest.TestCase):
                 answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,
                                                       on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
+            batch = conversation.history(cid, after=1)[0]
+            self.assertEqual(conversation.display_message(batch), {"id":2,"role":"assistant","content":"Checking the context."})
+            self.assertIn("Checking the context.", json.dumps(observed[1]))
+            import agent
+            finished = {"active":None, "last_id":"turn", "result":{"ok":True}, "state":"idle",
+                        "partial":"", "activity":"", "tool_output_id":batch["id"]}
+            client, peer = socket.socketpair()
+            with client, peer, patch.object(agent, "SCOPE", {"id":cid}), \
+                 patch.object(agent, "STATE", finished), patch.object(agent, "cancel_on_disconnect"), \
+                 patch.object(agent, "write") as write:
+                self.assertEqual(agent.watch({"request_id":"turn", "after_message":1}, client), {"ok":True})
+                write.assert_called_once_with(client, {"event":"message", "message":conversation.display_message(batch)})
             self.assertIn("input_image",json.dumps(observed[0]))
             self.assertIn("Immutable summary",json.dumps(observed[1]))
             self.assertNotIn("Inspect",json.dumps(observed[1]))

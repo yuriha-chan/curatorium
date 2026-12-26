@@ -67,7 +67,7 @@ def announce_scope(scope):
 
 def history():
     cid = SCOPE["id"]
-    return {"messages":[conversation.portable_event(e) for e in conversation.history(cid) if e.get("role") in ("user","assistant","error")],
+    return {"messages":[message for e in conversation.history(cid) if (message := conversation.display_message(e))],
             **conversation.preferences(cid), **{k:STATE.get(k) for k in ("active","activity","partial","state","question")}}
 
 
@@ -174,8 +174,14 @@ def run(token):
                         update(partial=STATE["partial"] + frame["text"])
                     elif frame["event"] == "usage":
                         update(usage=frame["usage"])
+            def record(event):
+                with LOCK:
+                    mid = conversation.append(cid, event)
+                    if "tool_batch" in event:
+                        update(partial="", tool_output_id=mid)
+                    return mid
             outcome = dialogue_turn(read_inputs, route, config, parent, effort=prefs["effort"], emit=emit,
-                                    cancellation=token, on_event=lambda e:conversation.append(cid,e),
+                                    cancellation=token, on_event=record,
                                     on_update=lambda mid,e:conversation.update_event(cid,mid,e),
                                     on_usage=lambda value:conversation.usage(cid,value),
                                     extra_tools=agent_tools.TOOLS, dispatch=agent_tools.dispatch)
@@ -228,6 +234,8 @@ def run(token):
 def watch(request, client):
     generation = request.get("request_id")
     previous = None
+    after = request.get("after_message")
+    after = after if type(after) is int and 0 < after <= 2**63 - 1 else 0
     token = Cancellation()
     def disconnected():
         cancel_on_disconnect(client,token)
@@ -238,15 +246,27 @@ def watch(request, client):
         with LOCK:
             if token.cancelled:
                 break
-            if STATE.get("active") != generation:
-                if STATE.get("last_id") == generation:
-                    return STATE["result"]
+            terminal = STATE.get("active") != generation
+            if terminal and STATE.get("last_id") != generation:
                 return {"error":"generation_not_active"}
-            snapshot = (STATE["partial"], STATE["activity"], STATE.get("usage"), STATE["state"], STATE.get("question"))
-            if snapshot == previous:
+            outcome = STATE.get("result") if terminal else None
+            snapshot = (STATE["partial"], STATE["activity"], STATE.get("usage"), STATE["state"], STATE.get("question"), STATE.get("tool_output_id", 0))
+            if not terminal and snapshot == previous:
                 LOCK.wait()
                 continue
             previous = snapshot
+            committed = []
+            if snapshot[5] > after:
+                for event in conversation.history(SCOPE["id"], after):
+                    if event["id"] > snapshot[5]:
+                        break
+                    if "tool_batch" in event and (message := conversation.display_message(event)):
+                        committed.append(message)
+                after = snapshot[5]
+        for message in committed:
+            write(client, {"event":"message", "message":message})
+        if terminal:
+            return outcome
         for frame in ({"event":"text","text":snapshot[0]}, {"event":"activity","title":snapshot[1]},
                       {"event":"usage","usage":snapshot[2]}, {"event":"state","state":snapshot[3],"question":snapshot[4]}):
             write(client, frame)

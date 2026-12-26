@@ -135,6 +135,64 @@ defmodule Curatorium.ConfigGit do
           String.downcase(part) != ".git"
       end)
 
+  def merge_bundle(repo, approved, remote) do
+    true = oid?(approved) and oid?(remote)
+    dir = Path.join(repo, "merge-" <> Policy.token())
+    temporary = Path.join(dir, "repo")
+    File.mkdir!(dir)
+
+    try do
+      temporary_repository!(temporary, repo)
+      run!(temporary, ["update-ref", "refs/heads/approved", approved])
+      run!(temporary, ["update-ref", "refs/heads/distribution", remote])
+      bundle = Path.join(dir, "merge.bundle")
+      run!(temporary, ["bundle", "create", bundle, "refs/heads/approved", "refs/heads/distribution"])
+      File.read!(bundle)
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  def merge_files(repo, bundle, approved, remote, merge) do
+    true = oid?(approved) and oid?(remote) and oid?(merge) and is_binary(bundle)
+    dir = Path.join(repo, "merge-" <> Policy.token())
+    temporary = Path.join(dir, "repo")
+    path = Path.join(dir, "merge.bundle")
+    File.mkdir!(dir)
+
+    try do
+      temporary_repository!(temporary, repo)
+      File.write!(path, bundle, [:exclusive])
+      true = advertised?(temporary, path, merge)
+      run!(temporary, ["bundle", "unbundle", path])
+      true = run!(temporary, ["cat-file", "-t", merge]) == "commit\n"
+      true = parents(temporary, merge) == [approved, remote]
+      {:ok, read(temporary, merge)}
+    after
+      File.rm_rf!(dir)
+    end
+  rescue
+    _error in [MatchError, RuntimeError, File.Error] -> {:error, "invalid_merge_bundle"}
+  end
+
+  defp temporary_repository!(path, repo) do
+    File.mkdir!(path)
+    run!(path, ["init", "--bare", "--quiet"])
+    File.mkdir_p!(Path.join([path, "objects", "info"]))
+    File.write!(Path.join([path, "objects", "info", "alternates"]), Path.join(Path.expand(repo), "objects") <> "\n")
+  end
+
+  defp advertised?(repo, bundle, id) do
+    run!(repo, ["bundle", "list-heads", bundle])
+    |> String.split("\n", trim: true)
+    |> Enum.any?(fn line ->
+      case String.split(line, " ", parts: 2) do
+        [^id, _] -> true
+        _ -> false
+      end
+    end)
+  end
+
   def import(repo, bundle, id) do
     true = oid?(id)
     dir = Path.join(repo, "import-" <> Policy.token())

@@ -37,6 +37,45 @@ defmodule Curatorium.ConfigGitTest do
     {r, next}
   end
 
+  defp source(cfg, files) do
+    manifest = cfg["types"]["database"]["manifest"] |> Map.put("files", files)
+    apply!(cfg, %{"action" => "define", "manifest" => manifest})
+  end
+
+  defp conflict_state do
+    db = Store.open(":memory:")
+
+    base =
+      Policy.empty()
+      |> define("root", "task")
+      |> define("database", "service")
+      |> define("worker", "task")
+      |> source(%{"main.py" => "base"})
+      |> apply!(%{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
+      |> apply!(%{"action" => "privilege", "name" => "worker", "privileges" => ["remote:read", "inspect:design", "remote:propose", "propose:define"]})
+
+    Store.query(db, "INSERT INTO config VALUES(1,0,?)", [Jason.encode!(base)])
+    s0 = Curatorium.TestConfig.state(db, base, 0)
+    local = source(base, %{"main.py" => "local", "local_only.py" => "local"})
+    local_head = ConfigGit.commit(s0.repo, Snapshot.files(local), [s0.head], "Local")
+    Store.query(db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(local)])
+    Store.query(db, "UPDATE config_head SET commit_hash=? WHERE id=1", [local_head])
+    s = %{s0 | cfg: local, head: local_head}
+    remote = source(base, %{"main.py" => "remote", "remote_only.py" => "remote"})
+    remote_head = ConfigGit.commit(s.repo, Snapshot.files(remote), [s0.head], "Remote")
+
+    assert {%{"ok" => true}, ^s} =
+             rpc(s, "root", %{
+               "op" => "remote_register",
+               "name" => "developer",
+               "url" => "https://example.com/config.git",
+               "ref" => "refs/heads/approved"
+             })
+
+    Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_head])
+    %{db: db, s: s, remote_head: remote_head, path: "containers/database/src/main.py"}
+  end
+
   test "autonomous registrations stay out of Git, cleanup of granted registrations is committed" do
     db = Store.open(":memory:")
 
@@ -240,6 +279,74 @@ defmodule Curatorium.ConfigGitTest do
 
     assert :ok = ConfigGit.import(next.repo, File.read!(bundle), id2)
     assert ConfigGit.merge_base(next.repo, next.head, id2) == id
+    Exqlite.Sqlite3.close(db)
+  end
+
+  defp merge_request(prepared, files) do
+    repo = ConfigGit.open(Path.join(System.tmp_dir!(), "curatorium-merge-" <> Policy.token()))
+    on_exit(fn -> File.rm_rf!(repo) end)
+    input = Path.join(repo, "prepared.bundle")
+    File.write!(input, Base.decode64!(prepared["bundle"]))
+    assert {_, 0} = System.cmd("git", ["--git-dir=" <> repo, "bundle", "unbundle", input])
+
+    approved = prepared["approved_head"]
+    remote = prepared["remote_commit"]
+    commit = ConfigGit.commit(repo, files, [approved, remote], "Integrated configuration")
+    bundle = Path.join(repo, "integrated.bundle")
+
+    assert {_, 0} =
+             System.cmd("git", ["--git-dir=" <> repo, "bundle", "create", bundle,
+               "refs/curatorium/candidates/" <> commit, "^" <> approved, "^" <> remote])
+
+    %{"op" => "remote_propose", "name" => "developer", "approved_head" => approved,
+      "remote_commit" => remote, "merge_commit" => commit, "merge_bundle" => Base.encode64(File.read!(bundle))}
+  end
+
+  test "a submitted distribution merge becomes a pending candidate" do
+    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
+
+    assert {%{"ok" => prepared}, ^s} =
+             rpc(s, "worker", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
+
+    assert prepared["approved_head"] == s.head
+    assert prepared["remote_commit"] == remote_head
+
+    edited_content = "localとremote"
+
+    files =
+      s.cfg
+      |> source(%{"main.py" => edited_content, "local_only.py" => "local", "remote_only.py" => "remote"})
+      |> Snapshot.files()
+    request = merge_request(prepared, Map.put(files, "containers/worker/src/main.py", "integrated"))
+    assert {%{"ok" => thread}, ^s} = rpc(s, "worker", request)
+
+    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
+    assert proposal["actor"] == "worker"
+    assert proposal["status"] == "pending"
+    assert proposal["base"] == prepared["approved_head"]
+    refute proposal["stale"]
+    assert proposal["review_required"]
+    candidate = proposal["commit"]
+    assert ConfigGit.parents(s.repo, candidate) == [s.head, remote_head]
+    files = ConfigGit.read(s.repo, candidate)
+    assert files[path] == edited_content
+    assert files["containers/worker/src/main.py"] == "integrated"
+    assert files["containers/database/src/local_only.py"] == "local"
+    assert files["containers/database/src/remote_only.py"] == "remote"
+
+    assert {%{"error" => %{"conflicts" => [^path]}}, ^s} =
+             rpc(s, "root", %{"op" => "remote_propose", "name" => "developer"})
+
+    assert {%{"ok" => resolved_thread}, ^s} =
+             rpc(s, "root", %{
+               "op" => "remote_propose",
+               "name" => "developer",
+               "resolutions" => %{path => "remote"}
+             })
+
+    assert {%{"ok" => resolved}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => resolved_thread})
+    assert ConfigGit.read(s.repo, resolved["commit"])[path] == "remote"
+
     Exqlite.Sqlite3.close(db)
   end
 end

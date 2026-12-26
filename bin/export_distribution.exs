@@ -36,7 +36,7 @@ cfg =
 cfg =
   Enum.reduce(input["changes"], cfg, fn change, acc ->
     true =
-      change["action"] in ~w(privilege access message_access scheduler hooks instantiate destroy_instance)
+      change["action"] in ~w(define_subtype privilege access message_access scheduler hooks instantiate destroy_instance)
 
     {:ok, next} = Policy.apply_change(acc, change)
     next

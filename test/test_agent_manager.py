@@ -68,6 +68,20 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(manager.get_agent(cid)["title"],"調査メモ")
             self.assertEqual(manager.handle(user,{"op":"conversation_rename","conversation":cid,"title":"   "}),{"error":"invalid_title"})
 
+    def test_distribution_checkout_failure_does_not_queue_a_task(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(workspace,"ROOT",path):
+            user = {"type":"dialogue","instance":"default","id":"generation","scope":["admin"]}
+            with patch.object(manager,"provision"):
+                cid = manager.handle(user,{"op":"distribution_merge_create","name":"community","commit":"b"*40})["ok"]
+            runtime = {manager.agent_name(cid):"running", manager.shell_name(cid):"running"}
+            cfg = {"ok":{"containers":{},"runtime":runtime}}
+            with patch.object(manager,"rpc",return_value=cfg), patch.object(manager,"kick"), \
+                 patch.object(manager,"service",side_effect=[{"ok":True},{"error":"remote_commit_unavailable"}]):
+                manager.provision(cid)
+            self.assertEqual(manager.get_agent(cid)["state"],"failed")
+            with manager.database() as db:
+                self.assertIsNone(db.execute("SELECT message FROM mailbox WHERE target=?",(cid,)).fetchone())
+
     def test_title_generation_uses_llm_and_falls_back_to_prompt(self):
         requests = []
         def service(target, request, **kwargs):

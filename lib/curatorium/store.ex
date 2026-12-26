@@ -41,6 +41,13 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS remotes (
       name TEXT PRIMARY KEY, url TEXT NOT NULL, ref TEXT NOT NULL, registration TEXT NOT NULL, commit_hash TEXT
     );
+    CREATE TABLE IF NOT EXISTS remote_fetches (
+      registration TEXT NOT NULL, commit_hash TEXT NOT NULL, PRIMARY KEY(registration, commit_hash)
+    );
+    CREATE TABLE IF NOT EXISTS remote_merge_prepares (
+      name TEXT NOT NULL, approved_head TEXT NOT NULL, remote_commit TEXT NOT NULL, document TEXT NOT NULL,
+      PRIMARY KEY(name, approved_head, remote_commit)
+    );
     CREATE TABLE IF NOT EXISTS audit (
       id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
       event TEXT NOT NULL, detail TEXT NOT NULL
@@ -118,6 +125,20 @@ defmodule Curatorium.Store do
       [[at, hash, running]] ->
         %{"epoch" => epoch, "at" => at, "commit"=>hash,
           "snapshot" => Curatorium.Snapshot.task_snapshot(Curatorium.ConfigGit.read(repo,hash),name,running==1)}
+      [] -> nil
+    end
+  end
+
+  def record_remote_merge(db, name, approved_head, remote_commit, document) do
+    query(db, "INSERT OR IGNORE INTO remote_merge_prepares(name,approved_head,remote_commit,document) VALUES(?,?,?,?)",
+      [name, approved_head, remote_commit, document])
+    :ok
+  end
+
+  def remote_merge_document(db, name, approved_head, remote_commit) do
+    case query(db, "SELECT document FROM remote_merge_prepares WHERE name=? AND approved_head=? AND remote_commit=?",
+      [name, approved_head, remote_commit]) do
+      [[document]] -> document
       [] -> nil
     end
   end

@@ -220,6 +220,11 @@ function App() {
     if (project) setOpenProjects((prev) => new Set(prev).add(project));
     selectConversation(id);
   };
+  const proposeRemoteMerge = async (name: string, commit: string) => {
+    const id = await chat<number>("distribution_merge_create", {name, commit});
+    await refreshConversations();
+    selectConversation(id);
+  };
   const createProject = async () => {
     await chat("project_create", {name:projectName, title:newTitle});
     await refreshConversations();
@@ -531,6 +536,7 @@ function App() {
                         active={view === "admin"}
                         externalProposal={proposalId}
                         clearExternal={() => setProposalId("")}
+                        proposeRemoteMerge={proposeRemoteMerge}
                       />
                     </Suspense>
                   </Boundary>

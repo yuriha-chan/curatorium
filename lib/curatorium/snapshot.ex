@@ -129,22 +129,38 @@ defmodule Curatorium.Snapshot do
   end
 
   def merge(base, current, incoming, resolutions \\ %{}) do
+    {merged, conflicts} = three_way(base, current, incoming)
+
+    unresolved =
+      conflicts
+      |> Map.keys()
+      |> Enum.reject(&(resolutions[&1] in ~w(local remote)))
+      |> Enum.sort()
+
+    if unresolved == [] do
+      resolved =
+        Enum.reduce(conflicts, merged, fn {path, conflict}, acc ->
+          set(acc, path, if(resolutions[path] == "local", do: conflict["local"], else: conflict["remote"]))
+        end)
+
+      {:ok, resolved}
+    else
+      {:error, %{"conflicts" => unresolved}}
+    end
+  end
+
+  defp three_way(base, current, incoming) do
     keys = Enum.uniq(Map.keys(base) ++ Map.keys(current) ++ Map.keys(incoming))
 
-    {merged, conflicts} =
-      Enum.reduce(keys, {%{}, []}, fn k, {acc, conflicts} ->
-        {b, c, i} = {base[k], current[k], incoming[k]}
+    Enum.reduce(keys, {%{}, %{}}, fn path, {merged, conflicts} ->
+      {b, c, i} = {base[path], current[path], incoming[path]}
 
-        cond do
-          c == i or b == i -> {set(acc, k, c), conflicts}
-          b == c -> {set(acc, k, i), conflicts}
-          resolutions[k] == "local" -> {set(acc, k, c), conflicts}
-          resolutions[k] == "remote" -> {set(acc, k, i), conflicts}
-          true -> {acc, [k | conflicts]}
-        end
-      end)
-
-    if conflicts == [], do: {:ok, merged}, else: {:error, %{"conflicts" => Enum.sort(conflicts)}}
+      cond do
+        c == i or b == i -> {set(merged, path, c), conflicts}
+        b == c -> {set(merged, path, i), conflicts}
+        true -> {merged, Map.put(conflicts, path, %{"base" => b, "local" => c, "remote" => i})}
+      end
+    end)
   end
 
   defp set(acc, k, nil), do: Map.delete(acc, k)

@@ -172,6 +172,7 @@ export function Remotes({
   head,
   merge,
   openProposal,
+  proposeRemoteMerge,
 }: {
   head: string;
   merge: (
@@ -180,6 +181,7 @@ export function Remotes({
     done: (v: string) => Promise<void>,
   ) => Promise<void>;
   openProposal: (id: string) => void;
+  proposeRemoteMerge: (name: string, commit: string) => Promise<void>;
 }) {
   const { notify } = useUI();
   const [items, setItems] = useState<Reply[]>([]),
@@ -252,6 +254,9 @@ export function Remotes({
                   }
                 >
                   配信ファイル
+                </Action>
+                <Action run={() => proposeRemoteMerge(r.name, r.commit)}>
+                  エージェントで統合を提案
                 </Action>
               </>
             )}

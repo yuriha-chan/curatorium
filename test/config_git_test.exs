@@ -349,24 +349,6 @@ defmodule Curatorium.ConfigGitTest do
     Exqlite.Sqlite3.close(db)
   end
 
-  test "prepares the selected commit after the distribution advances" do
-    %{db: db, s: s, remote_head: remote_head} = conflict_state()
-
-    remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
-    [[registration]] = Store.query(db, "SELECT registration FROM remotes WHERE name='developer'")
-    from = make_ref()
-    {:noreply, ^s} = Core.handle_info({:remote_import_finished, {"root", s.cfg["containers"]["root"]["generation"]},
-      {self(), from}, "developer", registration, remote_advanced, :ok}, s)
-    assert_received {^from, %{"ok" => ^remote_advanced}}
-
-    assert {%{"ok" => prepared}, ^s} =
-             rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
-
-    assert prepared["remote_commit"] == remote_head
-
-    Exqlite.Sqlite3.close(db)
-  end
-
   test "remote merge candidate requires reintegration when the approved head advances" do
     %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
 

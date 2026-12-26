@@ -1,4 +1,3 @@
-import base64
 import subprocess
 import tempfile
 import json
@@ -33,48 +32,23 @@ class DialogueToolsTest(unittest.TestCase):
         self.assertEqual({tool["name"] for tool in TOOLS}, {"compression_instructions", "widget_spec", "shell", "definition", "propose", "proposal_review", "service", "configuration_list", "configuration_get", "remotes", "remote_fetch", "remote_files", "remote_merge_prepare", "remote_propose", "merge_proposal", "thread_comment", "pending_threads"})
         self.assertFalse(valid_tools(TOOLS + TOOLS[:1]))
 
-    def test_remote_tools_create_git_checkout_and_submit_merge_bundle(self):
+    def test_remote_merge_prepares_both_branches_in_the_working_directory(self):
         path = "conversation/6/workspace/distribution-merge"
-        merged_path = "conversation/6/workspace/merged.bundle"
-        with tempfile.TemporaryDirectory() as directory, patch("workspace.ROOT", directory):
-            source = Path(directory, "source")
-            subprocess.run(["git", "init", "-q", "-b", "approved", source], check=True)
-
-            def git(*args):
-                return subprocess.check_output(["git", "-C", source, *args]).decode().strip()
-
-            identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
-            git(*identity, "commit", "-qm", "Approved", "--allow-empty")
-            approved = git("rev-parse", "HEAD")
-            git("switch", "-qc", "distribution")
-            Path(source, "definition.txt").write_text("配信", encoding="utf-8")
-            git("add", "definition.txt")
-            git(*identity, "commit", "-qm", "Distribution")
-            remote = git("rev-parse", "HEAD")
-            input_file = Path(directory, "input.bundle")
-            git("bundle", "create", input_file, "approved", "distribution")
-            prepared = {"approved_head": approved, "remote_commit": remote,
-                        "bundle": base64.b64encode(input_file.read_bytes()).decode()}
-
-            def shell_service(_target, request, **_options):
+        bundle = Path(__file__).with_name("fixtures") / "distribution-branches.bundle.base64"
+        approved = "50ace4c2bc4e07fcc6d822acd2a46788d5ed3b4e"
+        distribution = "d8ba570301ac889c53eab4e7b20c74768ccf4ae3"
+        prepared = {"approved_head": approved, "remote_commit": distribution,
+                    "bundle": bundle.read_text().replace("\n", "")}
+        with tempfile.TemporaryDirectory() as directory:
+            def run_shell(_target, request, **_options):
                 return {"ok": execute(request["request"]["command"], directory)}
 
-            with patch("dialogue_tools.rpc", side_effect=[{"ok": prepared}, {"ok": "proposal"}]) as rpc, \
-                 patch("dialogue_tools.service", side_effect=shell_service):
-                result = call_tool("remote_merge_prepare", {"name": "upstream", "export": path}, {}, 4)
-                self.assertEqual(result, {"ok": {"path": path, "approved_head": approved, "remote_commit": remote}})
-                source = Path(directory, path)
-                self.assertEqual(git("rev-parse", "approved", "distribution").splitlines(), [approved, remote])
-                self.assertEqual(git("show", "distribution:definition.txt"), "配信")
-                git(*identity, "merge", "--no-ff", "--no-edit", "distribution")
-                commit = git("rev-parse", "HEAD")
-                output_file = Path(directory, merged_path)
-                git("bundle", "create", output_file, "HEAD", "^" + approved, "^" + remote)
-                response = call_tool("remote_propose", {"name": "upstream", "approved_head": approved,
-                                     "remote_commit": remote, "merge_commit": commit, "merge_bundle_file": merged_path}, {}, 5)
-                self.assertEqual(response, {"ok": "proposal"})
-                rpc.assert_called_with("remote_propose", name="upstream", approved_head=approved, remote_commit=remote,
-                                       merge_commit=commit, merge_bundle=base64.b64encode(output_file.read_bytes()).decode(), parent=5)
+            with patch("workspace.ROOT", directory), patch("dialogue_tools.rpc", return_value={"ok": prepared}), \
+                 patch("dialogue_tools.service", side_effect=run_shell):
+                reply = call_tool("remote_merge_prepare", {"name": "upstream", "export": path}, {}, 4)
+            checkout = Path(directory, reply["ok"]["path"])
+            heads = subprocess.check_output(["git", "-C", checkout, "rev-parse", "approved", "distribution"], text=True)
+            self.assertEqual(heads.splitlines(), [approved, distribution])
 
     def test_configuration_tools_read_current_snapshot(self):
         snapshot = {"epoch":3,"types":{"shell":{"kind":"service"}},

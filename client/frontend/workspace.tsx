@@ -62,7 +62,6 @@ export default function Workspace({ active }: { active: boolean }) {
           <Refresh run={reload} />
           <Action
             variant="solid"
-            colorPalette="blue"
             run={() => {
               setUpload(true);
               setStatus({});
@@ -150,7 +149,6 @@ export default function Workspace({ active }: { active: boolean }) {
           ))}
           <Action
             variant="solid"
-            colorPalette="blue"
             disabled={busy || !selected.length}
             run={transfer}
           >

@@ -39,6 +39,12 @@ try {
     format: "iife",
     minify: true,
   });
+  await build({
+    entryPoints: ["style.css"],
+    outfile: join(stage, "style.css"),
+    bundle: true,
+    minify: true,
+  });
   const files = new Map(
     Object.entries(result.metafile.outputs).map(([p, m]) => [resolve(p), m]),
   );
@@ -61,7 +67,7 @@ try {
   await mkdir(join(target, "assets"), { recursive: true });
   for (const name of assets)
     await copyFile(join(stage, "assets", name), join(target, "assets", name));
-  for (const name of ["math.css", "widget-worker.js", "app.js"])
+  for (const name of ["style.css", "math.css", "widget-worker.js", "app.js"])
     await rename(join(stage, name), join(target, name));
   for (const name of await readdir(join(target, "assets")))
     if (!assets.includes(name)) await rm(join(target, "assets", name));

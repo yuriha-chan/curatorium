@@ -180,7 +180,6 @@ export default function Admin({
       <div className="form">
         <Action
           variant="solid"
-          colorPalette="blue"
           run={() =>
             open(
               name + " の定義を編集",
@@ -213,7 +212,7 @@ export default function Admin({
       name,
       <>
         <p>{message}</p>
-        <Action variant="solid" colorPalette="blue" run={() => add(c)}>
+        <Action variant="solid" run={() => add(c)}>
           変更セットに追加
         </Action>
       </>,
@@ -404,7 +403,7 @@ export default function Admin({
                       </div>
                     </div>
                     <Action
-                      colorPalette="red"
+                      tone="danger"
                       run={async () => {
                         if (confirm("このタスク構成を復元するか。")) {
                           await admin("rollback_task", {
@@ -455,7 +454,6 @@ export default function Admin({
           <Refresh run={refresh} />
           {draft.length > 0 && (
             <Action
-              colorPalette="blue"
               variant="solid"
               run={() => setDraftOpen((v) => !v)}
             >
@@ -483,7 +481,6 @@ export default function Admin({
           actions={
             <Action
               variant="solid"
-              colorPalette="blue"
               run={() =>
                 open(
                   "コンテナを追加",
@@ -516,10 +513,10 @@ export default function Admin({
                     <Status
                       tone={
                         d.build_status === "build_failed"
-                          ? "red"
+                          ? "danger"
                           : d.build_status === "building"
-                            ? "orange"
-                            : "gray"
+                            ? "info"
+                            : "neutral"
                       }
                     >
                       {runtimeLabel(d.build_status)}
@@ -653,7 +650,7 @@ export default function Admin({
                               {d.instantiable && (
                                 <Action
                                   variant="ghost"
-                                  colorPalette="red"
+                                  tone="danger"
                                   title="削除"
                                   run={() =>
                                     confirmChange(
@@ -747,7 +744,7 @@ export default function Admin({
                       <small>{((action === "access" ? pair[2] : pair.scope) ?? ["basic"]).join(", ")}</small>
                     )}
                     {action.startsWith("instance") && (
-                      <Status tone={pair.allow ? "teal" : "red"}>
+                      <Status tone={pair.allow ? "success" : "danger"}>
                         {pair.allow ? "許可" : "禁止"}
                       </Status>
                     )}
@@ -861,16 +858,16 @@ export default function Admin({
                   <Status
                     tone={
                       p.status === "approved"
-                        ? "teal"
+                        ? "success"
                         : p.status === "pending"
-                          ? "blue"
-                          : "gray"
+                          ? "info"
+                          : "neutral"
                     }
                   >
                     {proposalStates[p.status] ?? p.status}
                   </Status>
                   <Action
-                    colorPalette={p.status === "pending" ? "teal" : "gray"}
+                    tone={p.status === "pending" ? "primary" : "neutral"}
                     run={() => openProposal(p.id)}
                   >
                     {p.status === "pending" ? "承認・レビュー" : "詳細"}
@@ -967,7 +964,7 @@ function SimpleEditor({
           )}
         </Field>
       ))}
-      <Action colorPalette="blue" variant="solid" run={() => save(v)}>
+      <Action variant="solid" run={() => save(v)}>
         変更セットに追加
       </Action>
     </div>
@@ -996,7 +993,7 @@ function ChoiceList({
           {x}
         </Check>
       ))}
-      <Action variant="solid" colorPalette="blue" run={() => save(selected)}>
+      <Action variant="solid" run={() => save(selected)}>
         変更セットに追加
       </Action>
     </>
@@ -1059,7 +1056,6 @@ function PrivilegeEditor({
         ),
       )}
       <Action
-        colorPalette="blue"
         variant="solid"
         run={() =>
           save(
@@ -1122,7 +1118,6 @@ function Schedule({
         </>
       )}
       <Action
-        colorPalette="blue"
         variant="solid"
         run={() => {
           if (
@@ -1220,17 +1215,17 @@ function DraftView({
             {c.name ?? c.manifest?.name ?? c.type ?? ""}
           </summary>
           <Change c={c} />
-          <Action colorPalette="red" run={() => remove(i)}>
+          <Action tone="danger" run={() => remove(i)}>
             この変更を除く
           </Action>
         </details>
       ))}
       <div className="actions">
-        <Action colorPalette="blue" variant="solid" run={() => submit(false)}>
+        <Action variant="solid" run={() => submit(false)}>
           提案を登録
         </Action>
         <Action run={() => submit(true)}>直接適用</Action>
-        <Action colorPalette="red" variant="ghost" run={clear}>
+        <Action tone="danger" variant="ghost" run={clear}>
           クリア
         </Action>
       </div>

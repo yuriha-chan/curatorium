@@ -36,7 +36,7 @@ export function Secrets({ status }: { status: Reply }) {
       actions={
         <>
           <Refresh run={reload} />
-          <Action variant="solid" colorPalette="blue" run={() => setEdit({})}>
+          <Action variant="solid" run={() => setEdit({})}>
             <Plus size={16} />
             新規登録
           </Action>
@@ -60,7 +60,7 @@ export function Secrets({ status }: { status: Reply }) {
             </div>
             <Action run={() => setEdit(item)}>編集</Action>
             <Action
-              colorPalette="red"
+              tone="danger"
               variant="ghost"
               title="削除"
               run={async () => {
@@ -148,7 +148,6 @@ function SecretEditor({
       ))}
       <Action
         variant="solid"
-        colorPalette="blue"
         disabled={!name || (!item.name && !value)}
         run={async () => {
           try {
@@ -196,7 +195,7 @@ export function Remotes({
       actions={
         <>
           <Refresh run={reload} />
-          <Action colorPalette="blue" variant="solid" run={() => setAdd(true)}>
+          <Action variant="solid" run={() => setAdd(true)}>
             <Plus size={16} />
             登録
           </Action>
@@ -216,7 +215,7 @@ export function Remotes({
               </strong>
               <small>{r.url}</small>
             </div>
-            <Status tone={r.commit ? "teal" : "gray"}>
+            <Status tone={r.commit ? "success" : "neutral"}>
               {r.commit ? r.commit.slice(0, 12) : "未取得"}
             </Status>
           </div>
@@ -257,7 +256,7 @@ export function Remotes({
               </>
             )}
             <Action
-              colorPalette="red"
+              tone="danger"
               run={async () => {
                 if (confirm(r.name + " の登録を解除するか。")) {
                   await admin("remote_remove", { name: r.name });
@@ -310,7 +309,6 @@ function RemoteEditor({ done }: { done: () => Promise<void> }) {
       </Field>
       <Action
         variant="solid"
-        colorPalette="blue"
         disabled={!name || !url || !ref}
         run={async () => {
           await admin("remote_register", { name, url, ref });

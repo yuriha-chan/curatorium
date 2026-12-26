@@ -15,6 +15,8 @@ import {
   Folder,
   Plug,
   Menu,
+  Moon,
+  Sun,
   Plus,
   KeyRound,
   LogOut,
@@ -62,6 +64,17 @@ const pages = [
   ["providers", "LLM接続", Plug],
 ] as const;
 type View = (typeof pages)[number][0];
+const colorModeKey = "curatorium.color-mode";
+function savedDarkMode() {
+  try {
+    return localStorage.getItem(colorModeKey) === "dark";
+  } catch {
+    return false;
+  }
+}
+const initialDarkMode = savedDarkMode();
+document.documentElement.classList.toggle("dark", initialDarkMode);
+
 class Boundary extends Component<{ children: ReactNode }, { error: string }> {
   state = { error: "" };
   static getDerivedStateFromError(e: unknown) {
@@ -79,6 +92,24 @@ class Boundary extends Component<{ children: ReactNode }, { error: string }> {
   }
 }
 function App() {
+  const [dark, setDark] = useState(initialDarkMode);
+  const toggleTheme = (
+    <IconAction
+      label={dark ? "デイモードに切り替える" : "ダークモードに切り替える"}
+      run={() => {
+        const enabled = !dark;
+        document.documentElement.classList.toggle("dark", enabled);
+        setDark(enabled);
+        try {
+          localStorage.setItem(colorModeKey, enabled ? "dark" : "light");
+        } catch {
+          return;
+        }
+      }}
+    >
+      {dark ? <Sun size={18} /> : <Moon size={18} />}
+    </IconAction>
+  );
   const [oauthCallback, setOAuthCallback] = useState(() => {
       const hash = location.hash;
       if (!hash.startsWith("#oauth=")) return "";
@@ -214,7 +245,10 @@ function App() {
       {!logged ? (
         <main className="login-screen">
           <section className="login-card">
-            <KeyRound size={30} />
+            <div className="spread">
+              <KeyRound size={30} />
+              {toggleTheme}
+            </div>
             <h1>
               {error
                 ? "接続できない"
@@ -272,7 +306,6 @@ function App() {
                   <Action
                     type="submit"
                     variant="solid"
-                    colorPalette="blue"
                     disabled={loginBusy}
                   >
                     {session.initialized
@@ -398,7 +431,10 @@ function App() {
                 </button>
                 <h1>{pages.find((p) => p[0] === view)?.[1]}</h1>
               </div>
-              {session?.sudo && <Status tone="teal">管理権限</Status>}
+              <div className="actions">
+                {session?.sudo && <Status tone="success">管理権限</Status>}
+                {toggleTheme}
+              </div>
             </header>
             {error && (
               <Notice error>

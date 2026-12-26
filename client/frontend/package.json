@@ -3,8 +3,8 @@
   "private": true,
   "scripts": {
     "build": "node check-widget-deps.mjs && tsc --project tsconfig.json --noEmit && node build.mjs",
-    "format": "prettier --write \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs ../priv/static/style.css",
-    "format:check": "prettier --check \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs ../priv/static/style.css",
+    "format": "prettier --write \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs style.css theme.css",
+    "format:check": "prettier --check \"*.ts\" \"*.tsx\" \"widget/**/*.ts\" \"widget/**/*.tsx\" build.mjs check-widget-deps.mjs test_widget_worker.mjs test_widget_boundary.mjs style.css theme.css",
     "test:widget": "node --test test_widget_worker.mjs test_widget_boundary.mjs",
     "check:widget": "node check-widget-deps.mjs"
   },

@@ -206,7 +206,7 @@ export default function Providers({
           title="ChatGPT / Codex"
           actions={
             <>
-              <Status tone={connected("chatgpt") ? "teal" : "gray"}>
+              <Status tone={connected("chatgpt") ? "success" : "neutral"}>
                 {connected("chatgpt")
                   ? "接続済み"
                   : state.chatgpt?.sharing_disabled
@@ -222,7 +222,6 @@ export default function Providers({
               ChatGPTアカウントで認証し、契約プランのモデルをCuratoriumから利用できるようにする。
             </p>
             <Action
-              colorPalette="blue"
               variant="solid"
               run={async () => {
                 const { url } = await admin("oauth_begin");
@@ -261,7 +260,7 @@ export default function Providers({
               認証を完了
             </Action>
             {connected("chatgpt") && (
-              <Action colorPalette="red" run={() => disconnect("chatgpt")}>
+              <Action tone="danger" run={() => disconnect("chatgpt")}>
                 接続を解除
               </Action>
             )}
@@ -272,7 +271,7 @@ export default function Providers({
         <Panel
           title="OpenCode Go"
           actions={
-            <Status tone={connected("opencode-go") ? "teal" : "gray"}>
+            <Status tone={connected("opencode-go") ? "success" : "neutral"}>
               {state["opencode-go"]?.reauth_required
                 ? "再ログインが必要"
                 : connected("opencode-go")
@@ -285,7 +284,6 @@ export default function Providers({
             <p>ブラウザで認証し、Goの契約があるワークスペースを選択する。</p>
             <Action
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 const a = await admin("go_oauth_begin");
                 const u = new URL(a.url);
@@ -348,7 +346,7 @@ export default function Providers({
               </Action>
             </details>
             {connected("opencode-go") && (
-              <Action colorPalette="red" run={() => disconnect("opencode-go")}>
+              <Action tone="danger" run={() => disconnect("opencode-go")}>
                 接続を解除
               </Action>
             )}
@@ -359,7 +357,7 @@ export default function Providers({
         <Panel
           title="OpenAI互換API"
           actions={
-            <Status tone={credential.configured ? "teal" : "gray"}>
+            <Status tone={credential.configured ? "success" : "neutral"}>
               {credential.configured ? "設定済み" : "未設定"}
             </Status>
           }
@@ -387,7 +385,6 @@ export default function Providers({
             </Field>
             <Action
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 try {
                   await admin("credential_set", {
@@ -414,7 +411,7 @@ export default function Providers({
                   接続を確認
                 </Action>
                 <Action
-                  colorPalette="red"
+                  tone="danger"
                   run={async () => {
                     if (confirm("認証情報を削除するか。")) {
                       await admin("credential_delete");
@@ -469,7 +466,6 @@ export default function Providers({
             <Action
               disabled={!model}
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 await admin("provider_select", { provider, model });
                 await refresh();
@@ -515,7 +511,6 @@ export default function Providers({
             <Action
               disabled={!auxModel}
               variant="solid"
-              colorPalette="blue"
               run={async () => {
                 await admin("auxiliary_select", { provider: auxProvider, model: auxModel });
                 await refresh();

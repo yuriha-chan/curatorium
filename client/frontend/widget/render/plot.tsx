@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import type { PlotNode, State, Value } from "../definition";
+const defaultPlotColor = "var(--theme-primary-fg)";
 const value = (v: Value, s: State) =>
   typeof v === "number" ? v : (s[v.ref] ?? 0);
 export function Plot({
@@ -74,7 +75,7 @@ export function Plot({
           <polyline
             key={i}
             points={points(s.points)}
-            stroke={s.color}
+            stroke={s.color ?? defaultPlotColor}
             strokeWidth="2"
             fill="none"
           />
@@ -84,15 +85,15 @@ export function Plot({
             {s.type === "polygon" ? (
               <polygon
                 points={points(s.points)}
-                fill={s.color}
+                fill={s.color ?? defaultPlotColor}
                 fillOpacity=".17"
-                stroke={s.color}
+                stroke={s.color ?? defaultPlotColor}
                 strokeWidth="2"
               />
             ) : s.type === "line" ? (
               <polyline
                 points={points(s.points)}
-                stroke={s.color}
+                stroke={s.color ?? defaultPlotColor}
                 fill="none"
               />
             ) : null}
@@ -103,7 +104,7 @@ export function Plot({
                   cx={X(p.x)}
                   cy={Y(p.y)}
                   r={s.draggable ? 7 : 3}
-                  fill={s.color}
+                  fill={s.color ?? defaultPlotColor}
                   className={s.draggable ? "draggable" : ""}
                   onPointerDown={
                     s.draggable

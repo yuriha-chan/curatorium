@@ -26,6 +26,9 @@ posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"}],"active":None}
 files={"sample.txt":b"hello"}
+event_stream=[]
+def activity(id,title,state,parent=None,actor='dialogue'):
+    return dict(id=id,at=1700000000+id,actor=actor,kind='activity',title=title,state=state,parent=parent)
 def snapshot(name):
     return dict(manifest=defs[name]['manifest'],running=True,privileges=status['privileges'].get(name,[]),access=[x for x in status['access'] if x[0]==name],messages=[x for x in status['messages'] if name in x])
 with sync_playwright() as p:
@@ -41,8 +44,14 @@ with sync_playwright() as p:
         if path=='/api/session': result={'initialized':True,'authenticated':True,'sudo':True}
         elif path=='/api/events':
             older='before=2' in r.request.url
-            result={'items':[dict(id=1 if older else 2,at=1700000000,actor='dialogue',kind='activity',title='Older event' if older else 'Recent event',state='done',parent=None,related=None)],'next_before':None if older else 2}
-        elif path=='/api/events/stream': return r.fulfill(status=200,content_type='text/event-stream',body='event: denied\ndata: {"error":"events_denied"}\n\n')
+            items=[activity(1,'Earlier activity','done')] if older else [
+                activity(2,'Recent activity','start'),
+                activity(3,'Nested activity','done',parent=2,actor='shell'),
+            ]
+            result={'items':items,'next_before':None if older else 2}
+        elif path=='/api/events/stream':
+            event_stream.append(r)
+            return
         elif path=='/api/chat':
             q=r.request.post_data_json
             if q.get("op")=="watch":
@@ -302,9 +311,25 @@ with sync_playwright() as p:
     page.get_by_role('button',name='過去の監査記録を取得').click()
     expect(page.locator('.audit-row')).to_have_count(2)
     page.get_by_role('button',name='実行イベント',exact=True).click()
-    expect(page.locator('.event-list')).to_contain_text('Recent event')
+    event=page.locator('[data-event-id="2"]')
+    toggle=event.get_by_role('button',name='Recent activity')
+    expect(event.get_by_text('実行中',exact=True)).to_be_visible()
+    expect(event.get_by_text('Nested activity')).to_be_visible()
+    assert toggle.evaluate('(el) => getComputedStyle(el).color === getComputedStyle(el.parentElement).color')
+    toggle.click()
+    expect(toggle).to_have_attribute('aria-expanded','false')
+    expect(event.get_by_text('Nested activity')).to_have_count(0)
+    finish=activity(4,'Result saved','done',parent=2)
+    event_stream[0].fulfill(status=200,content_type='text/event-stream',body=f'data: {json.dumps(finish)}\n\n')
+    expect(event.get_by_text('完了',exact=True)).to_be_visible()
+    expect(event.get_by_text('Result saved',exact=True)).to_be_visible()
+    expect(event).to_contain_text('終了 ')
+    expect(page.locator('[data-event-id="4"]')).to_have_count(0)
+    expect(toggle).to_have_attribute('aria-expanded','false')
+    toggle.click()
+    expect(event.get_by_text('Nested activity')).to_be_visible()
     page.get_by_role('button',name='過去のイベントを取得').click()
-    expect(page.locator('.event-list')).to_contain_text('Older event')
+    expect(page.locator('.event-list')).to_contain_text('Earlier activity')
     page.get_by_role('button',name='LLM接続',exact=True).click()
     page.get_by_role('button',name='Continue with ChatGPT').click()
     expect(page.get_by_role('link',name='認証ページを開く')).to_have_attribute('href','https://auth.openai.com/authorize?fixture=1')

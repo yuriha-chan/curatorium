@@ -599,3 +599,9 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </UIProvider>,
 );
+
+if ("serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/service-worker.js").catch(error => {
+    console.warn("Service worker registration failed", error);
+  });
+}

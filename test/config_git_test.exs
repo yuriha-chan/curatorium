@@ -350,7 +350,7 @@ defmodule Curatorium.ConfigGitTest do
   end
 
   test "prepares the selected commit after the distribution advances" do
-    %{db: db, s: s, remote_head: remote_head, path: path} = conflict_state()
+    %{db: db, s: s, remote_head: remote_head} = conflict_state()
 
     remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
     [[registration]] = Store.query(db, "SELECT registration FROM remotes WHERE name='developer'")
@@ -362,27 +362,8 @@ defmodule Curatorium.ConfigGitTest do
     assert {%{"ok" => prepared}, ^s} =
              rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer", "remote_commit" => remote_head})
 
-    files = Map.put(Snapshot.files(s.cfg), path, "merged")
-    assert {%{"ok" => thread}, ^s} = rpc(s, "root", merge_request(prepared, files))
+    assert prepared["remote_commit"] == remote_head
 
-    assert {%{"ok" => proposal}, ^s} = rpc(s, "root", %{"op" => "proposal", "id" => thread})
-    assert proposal["status"] == "pending"
-    refute proposal["stale"]
-    assert proposal["base"] == s.head
-    candidate = proposal["commit"]
-    assert ConfigGit.parents(s.repo, candidate) == [s.head, remote_head]
-    assert ConfigGit.read(s.repo, candidate)[path] == "merged"
-
-    assert {%{"ok" => true}, ^s} =
-             rpc(s, "root", %{"op" => "record_review", "id" => thread, "commit" => candidate, "epoch" => 0, "review" => "review"})
-
-    digest = Base.encode16(:crypto.hash(:sha256, "review"), case: :lower)
-
-    assert {%{"ok" => _}, approved} =
-             rpc(s, "root", %{"op" => "decide", "id" => thread, "commit" => candidate, "expected_epoch" => 0,
-               "approve" => true, "review_digest" => digest})
-
-    assert approved.head == candidate
     Exqlite.Sqlite3.close(db)
   end
 

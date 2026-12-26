@@ -41,6 +41,12 @@ import {
 } from "./ui";
 const Markdown = lazy(() => import("./markdown"));
 type Message = MessageRecord;
+const nativeFieldSizing = CSS.supports("field-sizing", "content");
+function resizeInput(input: HTMLTextAreaElement) {
+  if (nativeFieldSizing) return;
+  input.style.height = "0px";
+  input.style.height = input.scrollHeight + "px";
+}
 type Attachment = {
   file: File;
   path: string;
@@ -63,7 +69,7 @@ export default function Chat({
 }) {
   const { notify, proposal, revision, invalidateWidgets } = useUI();
   const [history, setHistory] = useState<Message[]>([]),
-    [draft, setDraft] = useState(""),
+    [hasText, setHasText] = useState(false),
     [usage, setUsage] = useState<Usage | null>(null),
     [activity, setActivity] = useState(""),
     [requestID, setRequestID] = useState<string | null>(null),
@@ -147,11 +153,8 @@ export default function Chat({
   }, [requestID, agentState, active]);
 
   useLayoutEffect(() => {
-    if (input.current) {
-      input.current.style.height = "0px";
-      input.current.style.height = input.current.scrollHeight + "px";
-    }
-  }, [draft, active]);
+    if (active && input.current) resizeInput(input.current);
+  }, [active]);
   useLayoutEffect(() => {
     if (stick.current && messages.current)
       messages.current.scrollTop = messages.current.scrollHeight;
@@ -270,9 +273,22 @@ export default function Chat({
       }
     }
   };
+  const syncInput = (field: HTMLTextAreaElement) => {
+    resizeInput(field);
+    const nonempty = field.value.trim() !== "";
+    if (nonempty !== hasText) setHasText(nonempty);
+  };
   const send = async () => {
-    if (!loaded || provisioning || attached.current.some(a=>a.state!=="done")) return;
-    const content = [draft.trim(),...attached.current.map(a=>{
+    const field = input.current;
+    if (!field || !loaded || provisioning || attached.current.some(a=>a.state!=="done")) return;
+    const text = field.value;
+    const clearInput = () => {
+      if (field.value !== text) return;
+      field.value = "";
+      resizeInput(field);
+      setHasText(false);
+    };
+    const content = [text.trim(),...attached.current.map(a=>{
       const label=a.file.name.replace(/[\\\[\]\r\n]/g," ");
       return (/\.(png|jpe?g|gif|webp)$/i.test(a.file.name)?"!":"")+"["+label+"](/shared/"+a.path+")";
     })].filter(Boolean).join("\n");
@@ -281,11 +297,11 @@ export default function Chat({
       await chat(question ? "answer" : "steer",{conversation,text:content,...(question?{question_id:question.id}:{})});
       setQuestion(null);
       setHistory(h=>[...h,{role:"user",content}]);
-      setDraft(""); setAttachments([]); attached.current=[];
+      clearInput(); setAttachments([]); attached.current=[];
       return;
     }
     const id=crypto.randomUUID();
-    setDraft(""); setAttachments([]); attached.current=[];
+    clearInput(); setAttachments([]); attached.current=[];
     setActivity("思考中"); setPartial(""); setAgentState("running");
     setHistory(h=>[...h,{role:"user",content}]);
     stick.current=true;
@@ -440,8 +456,7 @@ export default function Chat({
             ref={input}
             aria-label="メッセージ"
             rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onInput={(e) => syncInput(e.currentTarget)}
             placeholder={question ? "回答を入力…" : requestID ? "追加指示を入力…" : "メッセージを入力…"}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -453,7 +468,7 @@ export default function Chat({
           {requestID && <IconAction id="stop-chat" label="中断" run={cancel}><Square size={20}/></IconAction>}
           <Action id="send-chat" type="submit" title={requestID ? "追加指示" : "送信"} aria-label="送信"
             variant="solid" disabled={!loaded || provisioning ||
-            (!draft.trim() && !attachments.length) || attachments.some(a=>a.state!=="done")}>
+            (!hasText && !attachments.length) || attachments.some(a=>a.state!=="done")}>
             <Send size={18}/>
           </Action>
         </form>

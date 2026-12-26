@@ -61,6 +61,7 @@ export default function Chat({
   onSelect,
   refreshConversations,
   openWorkspace,
+  historyRevision,
   active,
 }: {
   conversation: number;
@@ -68,9 +69,10 @@ export default function Chat({
   onSelect: (id:number)=>void;
   refreshConversations: () => Promise<void>;
   openWorkspace: () => void;
+  historyRevision: number;
   active: boolean;
 }) {
-  const { notify, proposal, revision, invalidateWidgets } = useUI();
+  const { notify, proposal, refreshWorkspaceListing } = useUI();
   const [history, setHistory] = useState<Message[]>([]),
     [hasText, setHasText] = useState(false),
     [usage, setUsage] = useState<Usage | null>(null),
@@ -147,7 +149,7 @@ export default function Chat({
   useEffect(() => {
     if (active && !current.current && loaded)
       void load().catch(() => {});
-  }, [revision]);
+  }, [historyRevision]);
   useEffect(() => {
     if (!active || (!requestID && agentState !== "creating")) return;
     // Reconnect an independently running agent or observe environment creation.
@@ -213,7 +215,7 @@ export default function Chat({
           a.controller.signal,
         );
         update(a, { state: "done", status: "添付済み" });
-        invalidateWidgets();
+        refreshWorkspaceListing();
       } catch (e) {
         update(a, { state: "error", status: explain(e) });
       }

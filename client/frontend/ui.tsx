@@ -115,8 +115,7 @@ type AppActions = {
   notify: (text: string, error?: boolean) => void;
   preview: (path: string) => void;
   proposal: (id: string) => void;
-  revision: number;
-  invalidateWidgets: () => void;
+  refreshWorkspaceListing: () => void;
   sudo: boolean;
   elevate: () => Promise<void>;
 };
@@ -124,8 +123,7 @@ export const UIContext = createContext<AppActions>({
   notify: () => {},
   preview: () => {},
   proposal: () => {},
-  revision: 0,
-  invalidateWidgets: () => {},
+  refreshWorkspaceListing: () => {},
   sudo: false,
   elevate: async () => {},
 });

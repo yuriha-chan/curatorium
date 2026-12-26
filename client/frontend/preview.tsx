@@ -21,11 +21,12 @@ export function ImageView({ blob, alt }: { blob: Blob; alt: string }) {
   return url ? <img className="rendered-image" src={url} alt={alt} /> : null;
 }
 export default function Preview({ path }: { path: string }) {
-  const { invalidateWidgets } = useUI();
+  const { refreshWorkspaceListing } = useUI();
   const [data, setData] = useState<Uint8Array | null>(null),
     [error, setError] = useState(""),
     [editing, setEditing] = useState(false),
     [saving, setSaving] = useState(false),
+    [saved, setSaved] = useState(false),
     [saveError, setSaveError] = useState("");
   const editor = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -57,20 +58,18 @@ export default function Preview({ path }: { path: string }) {
   const save = async () => {
     const text = editor.current?.value;
     if (text === undefined || file?.text === undefined) return;
-    if (text === file.text.replace(/\r\n?/g, "\n")) {
-      setEditing(false);
-      return;
-    }
+    if (text === file.text.replace(/\r\n?/g, "\n")) return;
     const useCRLF = file.text.includes("\r\n") &&
       !/[\r\n]/.test(file.text.replaceAll("\r\n", ""));
     const bytes = new TextEncoder().encode(useCRLF ? text.replaceAll("\n", "\r\n") : text);
     setSaving(true);
+    setSaved(false);
     setSaveError("");
     try {
       await writeShared(path, bytes);
       setData(bytes);
-      setEditing(false);
-      invalidateWidgets();
+      setSaved(true);
+      refreshWorkspaceListing();
     } catch (e) {
       setSaveError(explain(e));
     } finally {
@@ -112,13 +111,17 @@ export default function Preview({ path }: { path: string }) {
               aria-label="ファイルの本文"
               className="file-editor"
               defaultValue={file.text}
+              onChange={() => setSaved(false)}
               rows={14}
               disabled={saving}
               autoFocus
             />
             {saveError && <Notice error>{saveError}</Notice>}
             <div className="actions">
-              <Action variant="solid" disabled={saving} run={save}>保存</Action>
+              <Action variant="solid" disabled={saving} run={save}>
+                {saving ? "保存中…" : "保存"}
+              </Action>
+              <small role="status">{saved ? "保存済み" : ""}</small>
               <Action disabled={saving} run={() => setEditing(false)}>編集を取り消す</Action>
             </div>
           </>
@@ -128,6 +131,7 @@ export default function Preview({ path }: { path: string }) {
             <div className="actions">
               <Action run={() => {
                 setSaveError("");
+                setSaved(false);
                 setEditing(true);
               }}>編集</Action>
             </div>

@@ -13,7 +13,7 @@ export default function Workspace({
   onNavigate: (path: string) => void;
   revision: number;
 }) {
-  const { preview, notify, invalidateWidgets } = useUI();
+  const { preview, notify, refreshWorkspaceListing } = useUI();
   const [listing, setListing] = useState<{ path: string; files: Reply[] } | null>(null),
     [refresh, setRefresh] = useState(0),
     [upload, setUpload] = useState(false),
@@ -57,7 +57,7 @@ export default function Workspace({
             own.signal,
           );
           report("アップロード完了");
-          invalidateWidgets();
+          refreshWorkspaceListing();
         } catch (e) {
           report("失敗 — " + explain(e));
         }

@@ -1,7 +1,5 @@
-// Host integration only: revision-driven loading and a React error boundary.
 // No authenticated actions are passed into the widget subtree.
 import { Component, useEffect, useState, type ReactNode } from "react";
-import { useUI } from "./ui";
 import { loadWidget, type LoadedWidget } from "./widget-loader";
 import { errorMessage } from "./widget/protocol";
 import { LocalNotice } from "./widget/render/controls";
@@ -9,7 +7,6 @@ import { useWidgetRuntime } from "./widget/runtime";
 import { WidgetRenderer } from "./widget/render/render";
 
 export default function Widget({ source }: { source: string }) {
-  const { revision } = useUI();
   const [loaded, setLoaded] = useState<LoadedWidget | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -32,7 +29,7 @@ export default function Widget({ source }: { source: string }) {
     return () => {
       active = false;
     };
-  }, [source, revision]);
+  }, [source]);
   return (
     <div className="dynamic-widget">
       {error ? (

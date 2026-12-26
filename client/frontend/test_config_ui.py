@@ -114,11 +114,13 @@ with sync_playwright() as p:
                 result='p'+str(len(proposals)+1)
                 proposals.append(dict(id=result,commit=result.ljust(40,'0'),base=status['head'],latest=result.ljust(40,'0'),versions=[dict(commit=result.ljust(40,'0'),actor='root',created=1700000000)],comments=[],reviews=[],stale=False,epoch=3,actor='root',status='pending',created=1700000000,review=None,changes=q['changes'],before_definitions={c['manifest']['name']:defs[c['manifest']['name']]['manifest'] for c in q['changes'] if c['action']=='define' and c['manifest']['name'] in defs},title=q['title'],review_required=any(c['action']!='state' for c in q['changes'])))
             elif op=='apply_changes': posted.append(q); result={'epoch':4}
-            elif op=='review':
+            elif op in ('review', 'submit_review'):
                 posted.append(q)
                 result=True
                 item=next(x for x in proposals if x['id']==q['id'])
-                item.update(review='Review text',review_epoch=3,reviews=[dict(actor='root',at=1700000000,epoch=3,review='Review text')])
+                text=q['review'] if op=='submit_review' else 'Review text'
+                item.update(review=text,review_epoch=item['epoch'])
+                item['reviews'].append(dict(actor='root',at=1700000000,epoch=item['epoch'],commit=item['commit'],review=text))
             elif op=='decide':
                 posted.append(q)
                 result=True
@@ -257,10 +259,18 @@ with sync_playwright() as p:
     expect(page.get_by_role('button',name='この提案を承認')).to_be_disabled()
     page.get_by_role('button',name='レビューを生成').click()
     expect(page.get_by_text('Review text',exact=True)).to_be_visible()
-    expect(page.locator('.commit-link')).to_be_visible()
+    expect(page.locator('.commit-link').first).to_be_visible()
+    manual_review='  変更セットを確認しました。\n承認は別途行います。  '
+    field=page.get_by_label('手動レビュー')
+    field.fill(manual_review)
+    page.get_by_role('button',name='レビューを記録').click()
+    expect(page.get_by_text('変更セットを確認しました。 承認は別途行います。',exact=True)).to_be_visible()
+    expect(field).to_have_value('')
+    assert posted[-1]==dict(op='submit_review',id='p1',commit='p1'.ljust(40,'0'),expected_epoch=3,review=manual_review)
+    assert proposals[0]['status']=='pending'
     page.get_by_role('button',name='この提案を承認').click()
     expect(page.locator('.pr-header')).to_contain_text('承認済み')
-    assert posted[-1]['review_digest']==hashlib.sha256(b'Review text').hexdigest()
+    assert posted[-1]['review_digest']==hashlib.sha256(manual_review.encode()).hexdigest()
     assert posted[-1]['commit']=='p1'.ljust(40,'0')
     tab('コンテナ')
     row('shell').get_by_role('button',name='生成',exact=True).click()

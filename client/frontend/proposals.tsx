@@ -259,6 +259,30 @@ function DefinitionDiff({ before, after }: { before: Reply; after: Reply }) {
     </div>
   );
 }
+function ManualReview({
+  submit,
+}: {
+  submit: (review: string) => Promise<void>;
+}) {
+  const [text, setText] = useState("");
+  return (
+    <>
+      <Field label="手動レビュー">
+        <Area value={text} onChange={(e) => setText(e.target.value)} rows={5} />
+      </Field>
+      <Action
+        disabled={!text.trim()}
+        run={async () => {
+          await submit(text);
+          setText((current) => (current === text ? "" : current));
+        }}
+      >
+        レビューを記録
+      </Action>
+    </>
+  );
+}
+
 export default function Proposal({
   id,
   close,
@@ -492,7 +516,7 @@ export default function Proposal({
                 {e.kind === "review" && <small>epoch {e.epoch}</small>}
                 {(e.review || e.body) && (
                   <Suspense fallback={<pre>{e.review || e.body}</pre>}>
-                    <Markdown content={e.review || e.body} />
+                    <Markdown content={e.review || e.body} rich={e.kind !== "review"} />
                   </Suspense>
                 )}
                 {e.kind === "decision" && (
@@ -580,6 +604,18 @@ export default function Proposal({
                 >
                   レビューを生成
                 </Action>
+                <ManualReview
+                  key={`${id}:${p.commit}:${p.epoch}`}
+                  submit={async (review) => {
+                    await admin("submit_review", {
+                      id,
+                      commit: p.commit,
+                      expected_epoch: p.epoch,
+                      review,
+                    });
+                    await load(p.commit);
+                  }}
+                />
               </>
             ) : (
               <p>起動・停止のみのためレビューは不要。</p>

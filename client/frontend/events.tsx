@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { localTime, type ExecutionEvent } from "./api";
 import type { useEvents } from "./event-state";
 import { Action, Empty, Panel, Refresh, Status, useUI } from "./ui";
+
 const labels: Record<string, string> = {
   change_proposed: "構成変更を提案",
   change_approved: "構成変更を承認",
@@ -10,18 +11,46 @@ const labels: Record<string, string> = {
   activity: "タスクの進行",
   change_applied: "構成変更を直接適用",
 };
+const stateLabels: Record<string, string> = {
+  start: "実行中",
+  progress: "進行中",
+  done: "完了",
+  error: "失敗",
+};
+
+type EventEntry = ExecutionEvent & {
+  end?: ExecutionEvent;
+  children: number[];
+};
+
+function eventEntries(items: ExecutionEvent[]) {
+  const entries = new Map<number, EventEntry>();
+  const roots: number[] = [];
+  for (const e of items) {
+    const parent = e.parent == null ? undefined : entries.get(e.parent);
+    if (
+      e.kind === "activity" &&
+      (e.state === "done" || e.state === "error") &&
+      parent?.kind === "activity" &&
+      parent.state === "start" &&
+      parent.actor === e.actor
+    ) {
+      parent.end = e;
+    } else {
+      entries.set(e.id, { ...e, children: [] });
+      (parent?.children ?? roots).push(e.id);
+    }
+  }
+  return { entries, roots: roots.reverse() };
+}
+
 export function Events({ state }: { state: ReturnType<typeof useEvents> }) {
   const { items, before, status, refresh, older } = state;
-  const ids = new Set(items.map((e) => e.id)),
-    children = new Map<number | null, ExecutionEvent[]>();
-  for (const e of items) {
-    const parent =
-      e.parent != null && ids.has(e.parent) && e.parent < e.id
-        ? e.parent
-        : null;
-    const list = children.get(parent) ?? [];
-    list.push(e);
-    children.set(parent, list);
+  const { entries, roots } = eventEntries(items);
+  const components = new Map<number, ReactElement>();
+  for (const [id, entry] of [...entries].reverse()) {
+    const children = entry.children.map((childId) => components.get(childId));
+    components.set(id, <Event key={id} entry={entry} children={children} />);
   }
   return (
     <Panel
@@ -36,74 +65,80 @@ export function Events({ state }: { state: ReturnType<typeof useEvents> }) {
       {before !== null && <Action run={older}>過去のイベントを取得</Action>}
       {!items.length && <Empty>実行イベントはない。</Empty>}
       <div className="event-list">
-        {(children.get(null) ?? [])
-          .slice()
-          .reverse()
-          .map((e) => (
-            <Event key={e.id} e={e} childrenById={children} />
-          ))}
+        {roots.map((id) => components.get(id))}
       </div>
     </Panel>
   );
 }
+
 function Event({
-  e,
-  childrenById,
+  entry,
+  children,
 }: {
-  e: ExecutionEvent;
-  childrenById: Map<number | null, ExecutionEvent[]>;
+  entry: EventEntry;
+  children: (ReactElement | undefined)[];
 }) {
   const { proposal } = useUI();
-  const kids = childrenById.get(e.id) ?? [];
+  const { end } = entry;
+  const state = end?.state ?? entry.state;
+  const title = entry.title ?? labels[entry.kind] ?? entry.kind;
   const [open, setOpen] = useState(true);
   return (
-    <div className="event" data-event-id={e.id}>
+    <div className="event" data-event-id={entry.id}>
       <div className="event-row">
-        <span className={"event-dot " + (e.state ?? "")} />
+        <span className={"event-dot " + (state ?? "")} />
         <div className="grow">
-          {kids.length ? (
+          {children.length ? (
             <button
-              className="entity-link"
+              type="button"
+              className="event-toggle"
               aria-expanded={open}
               onClick={() => setOpen(!open)}
             >
-              {open ? "⌄" : "›"} {e.title ?? labels[e.kind] ?? e.kind}
+              <span aria-hidden="true">{open ? "⌄" : "›"}</span> {title}
             </button>
           ) : (
-            <strong>{e.title ?? labels[e.kind] ?? e.kind}</strong>
+            <strong>{title}</strong>
           )}
           <small>
-            {[e.actor_title ? e.actor_title + " (" + e.actor + ")" : e.actor, e.related, e.at ? localTime(e.at) : ""]
+            {[
+              entry.actor_title
+                ? `${entry.actor_title} (${entry.actor})`
+                : entry.actor,
+              entry.related,
+              end?.related !== entry.related ? end?.related : null,
+              entry.state === "start"
+                ? `開始 ${localTime(entry.at)}`
+                : localTime(entry.at),
+              end && `終了 ${localTime(end.at)}`,
+            ]
               .filter(Boolean)
               .join(" · ")}
           </small>
-          {e.kind === "change_proposed" && e.related && (
+          {end?.title && end.title !== title && <small>{end.title}</small>}
+          {entry.kind === "change_proposed" && entry.related && (
             <Action
               variant="ghost"
               run={() => {
-                if (e.related) proposal(e.related);
+                if (entry.related) proposal(entry.related);
               }}
             >
               提案を確認
             </Action>
           )}
         </div>
-        {e.state && (
+        {state && (
           <Status
             tone={
-              e.state === "error" ? "red" : e.state === "done" ? "teal" : "blue"
+              state === "error" ? "red" : state === "done" ? "teal" : "gray"
             }
           >
-            {e.state}
+            {stateLabels[state] ?? state}
           </Status>
         )}
       </div>
-      {open && kids.length > 0 && (
-        <div className="event-children">
-          {kids.map((k) => (
-            <Event key={k.id} e={k} childrenById={childrenById} />
-          ))}
-        </div>
+      {open && children.length > 0 && (
+        <div className="event-children">{children}</div>
       )}
     </div>
   );

@@ -940,6 +940,15 @@ input[type="range"] {
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--line);
 }
+.event-toggle {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-weight: bold;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .event-children {
   padding-left: var(--s4);
   border-left: 1px solid var(--line);
@@ -958,9 +967,6 @@ input[type="range"] {
 }
 .event-dot.error {
   background: var(--red);
-}
-.event-dot.start {
-  background: var(--accent);
 }
 .dynamic-widget {
   padding: var(--s3);

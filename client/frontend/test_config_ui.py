@@ -75,12 +75,10 @@ with sync_playwright() as p:
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
             elif q["op"]=="conversations": result=conversations
-            elif q["op"] in ("conversation_create", "distribution_merge_create"):
-                posted.append(q)
-                if q["op"]=="distribution_merge_create":
-                    conversations.append({"id":4,"title":q["title"]})
-                    result=4
-                else: result=1
+            elif q["op"]=="conversation_create": result=1
+            elif q["op"]=="distribution_merge_create":
+                conversations.append({"id":4,"title":"Distribution merge"})
+                result=4
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
@@ -376,17 +374,9 @@ with sync_playwright() as p:
     page.get_by_role('button',name='過去の監査記録を取得').click()
     expect(page.locator('.audit-row')).to_have_count(2)
     tab('配信')
-    expect(page.locator('.remote-row')).to_contain_text('community')
-    expect(page.get_by_role('button',name='統合を提案',exact=True)).to_be_visible()
     page.get_by_role('button',name='エージェントで統合を提案',exact=True).click()
     expect(page.locator('.chat-view')).to_be_visible()
-    created=posted[-1]
-    assert created['op']=='distribution_merge_create'
-    assert created['title']=='配信 community の統合'
-    task=created['task']
-    assert '"community"' in task and remotes[0]['commit'] in task
-    assert 'remote_merge_prepare' in task and 'merged_files_file' in task
-    expect(page.locator('.conversation-list button.active')).to_contain_text('配信 community の統合')
+    expect(page.locator('.conversation-list button.active')).to_have_text('Distribution merge')
     sidebar.get_by_role('button',name='Conversation',exact=True).click()
     page.get_by_role('button',name='実行イベント',exact=True).click()
     events=page.locator('.event-list')

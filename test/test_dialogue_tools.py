@@ -43,14 +43,7 @@ class DialogueToolsTest(unittest.TestCase):
             self.assertEqual(json.loads(exported.read_text()), inputs)
             self.assertEqual(reply, {"ok": {"path": path, "approved_head": "head", "remote_commit": "remote",
                                              "conflict_paths": ["file"]}})
-            merged = execute(f"""python3 - <<'PYTHON'
-import json
-from pathlib import Path
-conflict = json.loads(Path({path!r}).read_text())["conflicts"]["file"]
-Path({merged_path!r}).write_text(json.dumps({{"file": conflict["local"] + "と" + conflict["remote"]}}))
-PYTHON
-""", directory)
-            self.assertEqual(merged["exit_code"], 0)
+            Path(directory, merged_path).write_text(json.dumps({"file": "現行と配信"}), encoding="utf-8")
             reply = call_tool("remote_propose", {"name": "upstream", "approved_head": "head",
                                                    "remote_commit": "remote", "merged_files_file": merged_path}, {}, 5)
             self.assertEqual(reply, {"ok": {"id": "proposal"}})

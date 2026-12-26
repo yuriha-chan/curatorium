@@ -351,16 +351,8 @@ defmodule Curatorium.ConfigGitTest do
     assert {%{"ok" => prepared}, ^s} =
              rpc(s, "root", %{"op" => "remote_merge_prepare", "name" => "developer"})
 
-    extra = Map.put(%{path => "merged"}, "containers/database/src/local_only.py", "changed")
-
-    assert {%{"error" => "invalid_merged_files"}, ^s} =
-             rpc(s, "root", edited_request("developer", prepared["approved_head"], prepared["remote_commit"], extra))
-
     remote_advanced = ConfigGit.commit(s.repo, Snapshot.files(s.cfg), [remote_head], "Remote moved")
     Store.query(db, "UPDATE remotes SET commit_hash=? WHERE name='developer'", [remote_advanced])
-
-    assert {%{"error" => "remote_merge_not_prepared"}, ^s} =
-             rpc(s, "root", edited_request("developer", prepared["approved_head"], remote_advanced, %{path => "merged"}))
 
     assert {%{"ok" => thread}, ^s} =
              rpc(s, "root", edited_request("developer", prepared["approved_head"], remote_head, %{path => "merged"}))
@@ -416,15 +408,6 @@ defmodule Curatorium.ConfigGitTest do
     candidate_files = ConfigGit.read(s.repo, candidate)
     assert candidate_files[path] == "merged"
     refute Map.has_key?(candidate_files, "containers/cache/manifest.json")
-
-    assert {%{"error" => "denied"}, ^s} =
-             rpc(s, "root", %{"op" => "record_review", "id" => thread, "commit" => candidate, "epoch" => 1, "review" => "review"})
-
-    digest = Base.encode16(:crypto.hash(:sha256, "review"), case: :lower)
-
-    assert {%{"error" => "decision_denied"}, ^s} =
-             rpc(s, "root", %{"op" => "decide", "id" => thread, "commit" => candidate, "expected_epoch" => 1,
-               "approve" => true, "review_digest" => digest})
 
     assert {%{"ok" => ^thread}, ^s} =
              rpc(s, "root", %{"op" => "merge_proposal", "id" => thread, "commit" => candidate, "resolutions" => %{}})

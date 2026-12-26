@@ -6,7 +6,7 @@
 
 このソースは開発用の実装であり、実運用の前に専用Linuxホストで統合検証を行うこと。カーネル、Podman、cgroup、SELinux/AppArmor、外部ネットワークポリシーを信頼境界とする。ホストの通常利用アカウントではなく専用の非rootアカウントを使用し、管理ソケットをTCP公開せず、サービス用の外向き通信についてもホスト及び内部ネットワーク宛てを遮断する。
 
-必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman、slirp4netns、cgroup v2、64ビットLinux（非特権user/mount namespace、openat2対応）、util-linux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
+必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman（catatonitなど、Podmanが使用するコンテナinitバイナリを含む）、slirp4netns、cgroup v2、64ビットLinux（非特権user/mount namespace、openat2対応）、util-linux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
 
 専用アカウントのセッションで以下を実行する。最初に管理者がPython実行環境のイメージを検証し、ローカルに導入する。
 

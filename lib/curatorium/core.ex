@@ -1,6 +1,9 @@
 defmodule Curatorium.Core do
   use GenServer
+  require Logger
   alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build, ConfigGit, Snapshot}
+
+  @admin_update_timeout 60
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -31,14 +34,7 @@ defmodule Curatorium.Core do
     end
     ConfigGit.publish(repo, head)
     bindings = Runtime.runtimes()
-    cfg = Enum.reduce(cfg["types"], cfg, fn {name, d}, acc ->
-      names = Build.runtime_names(d["manifest"])
-      if Map.take(cfg["runtime_bindings"] || %{}, names) != Map.take(bindings, names) do
-        put_in(acc, ["types", name, "revision"], Policy.token())
-      else
-        acc
-      end
-    end) |> Map.put("runtime_bindings", bindings)
+    cfg = bind_runtimes(cfg, bindings)
     cfg = update_in(cfg["containers"], fn containers ->
       Map.new(containers, fn {name, d} -> {name, if(d["running"], do: Map.put(d, "generation", Policy.token()), else: d)} end)
     end)
@@ -48,8 +44,23 @@ defmodule Curatorium.Core do
     end)
     results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(db, "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
     state = %{db: db, repo: repo, head: head, epoch: epoch, cfg: cfg, build_jobs: %{}, build_results: results, runtime: %{status: %{}, inflight: nil}, offers: %{}, waiting: %{}, relays: %{}}
+    update = case Store.query(db, "SELECT document FROM admin_update WHERE id=1") do
+      [[document]] -> Jason.decode!(document)
+      [] -> nil
+    end
     send(self(), :tick)
-    {:ok, state}
+    {:ok, Map.put(state, :admin_update, update)}
+  end
+
+  defp bind_runtimes(cfg, bindings) do
+    Enum.reduce(cfg["types"], cfg, fn {name, d}, acc ->
+      names = Build.runtime_names(d["manifest"])
+      if Map.take(cfg["runtime_bindings"] || %{}, names) != Map.take(bindings, names) do
+        put_in(acc, ["types", name, "revision"], Policy.token())
+      else
+        acc
+      end
+    end) |> Map.put("runtime_bindings", bindings)
   end
 
   defp load_config(db) do
@@ -154,6 +165,7 @@ defmodule Curatorium.Core do
   end
 
   def handle_info(:tick, s) do
+    s = expire_admin_update(s)
     schedule(s)
     Process.send_after(self(), :tick, 5_000)
     {:noreply, s |> request_builds() |> request_reconcile()}
@@ -167,6 +179,21 @@ defmodule Curatorium.Core do
       {:noreply, s}
     end
   end
+  def handle_info({:admin_readiness, epoch, result}, %{epoch: epoch, admin_update: update} = s)
+      when not is_nil(update) do
+    s = case result do
+      :ok ->
+        next = expire_admin_update(s)
+        if next.epoch == epoch, do: finish_admin_update(next), else: next
+      {:error, reason} ->
+        update = Map.put(update, "failure", reason)
+        if update != s.admin_update, do: save_admin_update(s.db, update)
+        expire_admin_update(%{s | admin_update: update})
+    end
+    {:noreply, s}
+  end
+  def handle_info({:admin_readiness, _, _}, s), do: {:noreply, s}
+
   def handle_info({:runtime_finished, epoch}, s) do
     if s.runtime.inflight == epoch do
       s = put_in(s.runtime.inflight, nil)
@@ -216,7 +243,8 @@ defmodule Curatorium.Core do
   end
 
   defp request_builds(s) do
-    Enum.reduce(s.cfg["types"], s, fn {type, d}, acc ->
+    types = if Map.get(s, :admin_update), do: Map.take(s.cfg["types"], ~w(root auth)), else: s.cfg["types"]
+    Enum.reduce(types, s, fn {type, d}, acc ->
       revision = d["revision"]
       manifest = d["manifest"]
       if manifest["build"] && not Map.has_key?(acc.build_results, revision) &&
@@ -284,7 +312,9 @@ defmodule Curatorium.Core do
 
 
   defp request_reconcile(%{runtime: %{inflight: nil}} = s) do
-    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, Map.put(s.cfg, "build_results", s.build_results)})
+    cfg = Map.put(s.cfg, "build_results", s.build_results)
+    cfg = if Map.get(s, :admin_update), do: Map.put(cfg, "verify_admin", true), else: cfg
+    GenServer.cast(Runtime, {:reconcile, self(), s.epoch, cfg})
     put_in(s.runtime.inflight, s.epoch)
   end
   defp request_reconcile(s), do: s
@@ -537,6 +567,7 @@ defmodule Curatorium.Core do
       proposals = Store.query(s.db, "SELECT id,status,title FROM proposals WHERE actor=? AND actor_storage=? ORDER BY created DESC", [name, s.cfg["containers"][name]["storage"]])
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "subtypes" => subtype_status(s.cfg), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
+        "admin_update" => Map.take(Map.get(s, :admin_update) || %{}, ~w(phase failure)),
         "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "effective_privileges" => Enum.filter(Policy.privileges(), &Policy.privileged?(s.cfg, name, &1)),
         "available_services" => Enum.filter(Map.keys(defs), &(Policy.allowed?(s.cfg, "access", name, &1) and Policy.active?(s.cfg, &1))),
@@ -564,6 +595,7 @@ defmodule Curatorium.Core do
       end)
       {ok(%{"epoch" => s.epoch, "head" => s.head, "runtimes" => Map.keys(s.cfg["runtime_bindings"] || %{}), "hooks" => s.cfg["hooks"], "containers" => defs, "types" => type_status(s), "subtypes" => subtype_status(s.cfg), "instance_access" => s.cfg["instance_access"],
         "instance_messages" => s.cfg["instance_messages"], "retired" => s.cfg["retired"], "runtime" => s.runtime.status,
+        "admin_update" => Map.take(Map.get(s, :admin_update) || %{}, ~w(phase failure)),
         "privileges" => s.cfg["privileges"], "access" => access_metadata(s.cfg), "messages" => s.cfg["messages"],
         "scheduler" => s.cfg["scheduler"]}), s}
     else
@@ -697,7 +729,7 @@ defmodule Curatorium.Core do
     with true <- Policy.privileged?(s.cfg, name, change["action"]),
          {:ok, cfg} <- Policy.apply_change(s.cfg, change) do
       {reply, next} = apply_configuration(s, name, cfg, [change], instance_change_title(change), nil)
-      reply = if change["action"] == "instantiate", do: put_in(reply, ["ok", "identity"], Policy.identity(cfg, Policy.address(change["type"], change["instance"]))), else: reply
+      reply = if reply["ok"] && change["action"] == "instantiate", do: put_in(reply, ["ok", "identity"], Policy.identity(cfg, Policy.address(change["type"], change["instance"]))), else: reply
       {reply, next}
     else
       {:error, reason} -> {err(reason), s}
@@ -893,7 +925,18 @@ defmodule Curatorium.Core do
     end
   end
 
-  defp apply_configuration(s, actor, cfg, changes, title, proposal_id, candidate \\ nil) do
+  defp apply_configuration(s, actor, cfg, changes, title, proposal_id, candidate \\ nil)
+
+  defp apply_configuration(%{admin_update: update} = s, _, _, _, _, _, _) when not is_nil(update),
+    do: {err("configuration_update_in_progress"), s}
+
+  defp apply_configuration(s, actor, cfg, changes, title, proposal_id, candidate) do
+    cfg = renew_proxy_generations(s.cfg, cfg)
+    update = if admin_replaced?(s.cfg, cfg) do
+      %{"phase" => "applying", "deadline" => now() + @admin_update_timeout,
+        "before" => s.cfg, "before_head" => s.head, "proposal" => proposal_id}
+    end
+
     epoch = s.epoch + 1
     files = Snapshot.files(cfg)
     # A merge commit with no tree changes still records the accepted distribution ancestor.
@@ -913,23 +956,102 @@ defmodule Curatorium.Core do
       Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
       Store.query(s.db, "DELETE FROM messages WHERE sender='$scheduler'")
       prune_messages(s, cfg)
-      if head != s.head do
-        next = %{s|cfg: cfg}
-        for target <- cfg["hooks"], Policy.active?(cfg,target), do: enqueue(next,"$hook",target,%{"type"=>"configuration_changed","head"=>head})
-      end
+      if update, do: save_admin_update(s.db, update), else: notify_configuration_hooks(s, cfg, head)
       Store.audit(s.db, actor, if(proposal_id, do: "approved", else: "applied_directly"),
         %{"id" => proposal_id, "epoch" => epoch, "head"=>head,"title" => title, "changes" => Enum.map(changes, & &1["action"])})
       Store.event(s.db, actor, if(proposal_id, do: "change_approved", else: "change_applied"), title, "done", nil, proposal_id, Policy.instance_title(Policy.container(s.cfg, actor)))
     end)
     if head != s.head, do: ConfigGit.publish(s.repo,head)
-    {ok(%{"epoch" => epoch, "head"=>head,"runtime" => "reconciling"}), configuration_committed(%{s|head: head}, cfg, epoch)}
+    next = s |> Map.put(:head, head) |> Map.put(:admin_update, update)
+    {ok(%{"epoch" => epoch, "head"=>head,"runtime" => "reconciling"}), configuration_committed(next, cfg, epoch)}
   end
 
   defp rollback_task(s, actor, target, revision, cfg) do
     {reply,next} = apply_configuration(s,actor,cfg,Snapshot.changes(s.cfg,cfg,[]),"Rollback #{target} to #{revision}",nil)
-    Store.audit(s.db,actor,"task_rolled_back",%{"name"=>target,"revision"=>revision,"epoch"=>next.epoch})
-    Store.event(s.db,actor,"task_rolled_back",nil,"done",nil,target)
+    if reply["ok"] do
+      Store.audit(s.db,actor,"task_rolled_back",%{"name"=>target,"revision"=>revision,"epoch"=>next.epoch})
+      Store.event(s.db,actor,"task_rolled_back",nil,"done",nil,target)
+    end
     {reply,next}
+  end
+
+  defp admin_replaced?(before, cfg) do
+    before["types"]["root"]["manifest"]["endpoint"] == "admin" and
+      before["types"]["auth"]["manifest"]["endpoint"] == "auth" and
+      (Enum.any?(~w(root auth), &(Policy.identity(before, &1) != Policy.identity(cfg, &1))) or
+        Policy.connection_scopes(before, "root", "auth") != Policy.connection_scopes(cfg, "root", "auth"))
+  end
+
+  defp renew_proxy_generations(before, cfg) do
+    update_in(cfg["containers"], fn containers ->
+      Map.new(containers, fn {name, d} ->
+        changed = d["generation"] == before["containers"][name]["generation"] and
+          Runtime.proxy_enabled?(before, name) != Runtime.proxy_enabled?(cfg, name)
+        {name, if(changed, do: Map.put(d, "generation", Policy.token()), else: d)}
+      end)
+    end)
+  end
+
+  defp save_admin_update(db, update), do:
+    Store.query(db, "INSERT OR REPLACE INTO admin_update VALUES(1,?)", [Jason.encode!(update)])
+
+  defp notify_configuration_hooks(s, cfg, head) do
+    if head != s.head do
+      next = %{s | cfg: cfg}
+      for target <- cfg["hooks"], Policy.active?(cfg, target),
+        do: enqueue(next, "$hook", target, %{"type" => "configuration_changed", "head" => head})
+    end
+  end
+
+  defp expire_admin_update(%{admin_update: %{"phase" => "applying", "deadline" => deadline} = update} = s) do
+    if now() >= deadline, do: revert_admin_update(s, update), else: s
+  end
+  defp expire_admin_update(s), do: s
+
+  defp finish_admin_update(%{admin_update: update} = s) do
+    Store.transaction(s.db, fn ->
+      Store.query(s.db, "DELETE FROM admin_update WHERE id=1")
+      notify_configuration_hooks(%{s | head: update["before_head"]}, s.cfg, s.head)
+      Store.audit(s.db, "$runtime", "admin_update_ready", %{"head" => s.head, "phase" => update["phase"]})
+      Store.event(s.db, "$runtime", "admin_update_ready", "管理経路の準備完了", "done", nil, update["proposal"])
+    end)
+    send(self(), :reconcile)
+    %{s | admin_update: nil}
+  end
+
+  defp revert_admin_update(s, update) do
+    cfg = bind_runtimes(update["before"], s.cfg["runtime_bindings"])
+    cfg = update_in(cfg["containers"], fn containers ->
+      Map.new(containers, fn {name, d} ->
+        renew = name in ~w(root auth) or d["generation"] != s.cfg["containers"][name]["generation"]
+        {name, if(renew, do: Map.put(d, "generation", Policy.token()), else: d)}
+      end)
+    end)
+    epoch = s.epoch + 1
+    title = "Revert administration update"
+    reason = update["failure"] || "admin_readiness_timeout"
+    head = ConfigGit.commit(s.repo, Snapshot.files(cfg), [s.head], title <> "\n\n" <> reason)
+    recovery = %{"phase" => "recovering", "before_head" => update["before_head"], "proposal" => update["proposal"]}
+    Store.transaction(s.db, fn ->
+      Store.query(s.db, "UPDATE config SET epoch=?,document=? WHERE id=1", [epoch, Jason.encode!(cfg)])
+      Store.query(s.db, "UPDATE config_head SET commit_hash=? WHERE id=1", [head])
+      save_admin_update(s.db, recovery)
+      if update["proposal"] do
+        Store.query(s.db, "UPDATE proposals SET status='pending',decided=NULL,selected=NULL WHERE id=?", [update["proposal"]])
+      end
+      Store.record_task_revisions(s.db, epoch, cfg, s.repo, head, s.cfg)
+      Store.query(s.db, "UPDATE schedule SET nonce=NULL,epoch=NULL WHERE id=1")
+      prune_messages(s, cfg)
+      Store.audit(s.db, "$runtime", "admin_update_reverted", %{"failed_head" => s.head,
+        "before_head" => update["before_head"], "head" => head, "reason" => reason, "proposal" => update["proposal"]})
+      Store.event(s.db, "$runtime", "admin_update_reverted", "管理経路の更新を取り消しました: " <> reason,
+        "error", nil, update["proposal"])
+    end)
+    ConfigGit.publish(s.repo, head)
+    Logger.warning("Administration update reverted: #{s.head} -> #{head} (#{reason})")
+    results = Map.new(for {_, d} <- cfg["types"], [result] <- Store.query(s.db,
+      "SELECT result FROM builds WHERE revision=?", [d["revision"]]), do: {d["revision"], Jason.decode!(result)})
+    configuration_committed(%{s | head: head, admin_update: recovery, build_results: results}, cfg, epoch)
   end
 
   defp prune_messages(s, cfg) do

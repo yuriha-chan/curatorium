@@ -124,6 +124,7 @@ defmodule Curatorium.Podman do
         &{&1, "http://127.0.0.1:3128"})), else: env
       %{
         "name" => name, "image" => manifest["image"],
+        "init" => true, "stop_signal" => 15, "stop_timeout" => 5,
         "entrypoint" => if(proxy, do: ["/curatorium/proxy-entry"], else: [hd(manifest["command"])]),
         "command" => if(proxy, do: manifest["command"], else: tl(manifest["command"])), "user" => "0:0",
         "env" => env,

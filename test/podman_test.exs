@@ -14,6 +14,13 @@ defmodule Curatorium.PodmanTest do
     ]})
   end
 
+  test "container init forwards SIGTERM with a five-second stop timeout" do
+    manifest = %{"image" => "sha256:test", "command" => ["/bin/worker"], "network" => false}
+    spec = Podman.container_spec("worker", "instance", "generation", manifest, [], false)
+    assert Map.take(spec, ~w(init stop_signal stop_timeout)) ==
+      %{"init" => true, "stop_signal" => 15, "stop_timeout" => 5}
+  end
+
   test "HTTP service grant installs a loopback proxy without changing the container network" do
     cfg = Enum.reduce(~w(shell worker dialogue http llm), Curatorium.Policy.empty(), fn name, cfg ->
       m = %{"name" => name, "kind" => if(name in ~w(http llm), do: "service", else: "task"), "runtime" => "python", "command" => ["python3"], "files" => %{"main.py" => "pass"}, "security" => "test", "network" => false, "shared" => false, "endpoint" => nil}

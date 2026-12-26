@@ -389,7 +389,15 @@ with sync_playwright() as p:
     page.locator('.model-label').click()
     page.locator('#chat-effort').select_option('high')
     click('閉じる')
-    page.locator('#chat-input').fill('Stream text')
+    composer = page.locator('#chat-input')
+    send_chat = page.locator('#send-chat')
+    expect(send_chat).to_be_disabled()
+    single_line_height = composer.evaluate('(e) => e.offsetHeight')
+    composer.fill('First line\nSecond line\nThird line')
+    expect(send_chat).to_be_enabled()
+    assert composer.evaluate('(e) => e.offsetHeight') > single_line_height
+    composer.fill('Stream text')
+    assert composer.evaluate('(e) => e.offsetHeight') == single_line_height
     with page.expect_file_chooser() as picker:
         page.locator('#chat-attachment-open').click()
     picker.value.set_files({"name":"notes.txt","mimeType":"text/plain","buffer":b"attached"})
@@ -399,6 +407,9 @@ with sync_playwright() as p:
     assert files[attachment]==b"attached"
     page.locator('#send-chat').click()
     expect(page.locator('#messages strong')).to_have_text('Streamed')
+    expect(composer).to_have_value('')
+    expect(send_chat).to_be_disabled()
+    assert composer.evaluate('(e) => e.offsetHeight') == single_line_height
     expect(page.get_by_text('Checking the context.', exact=True)).to_have_count(1)
     expect(page.locator('.message.user .message-role')).to_contain_text('あなた')
     assert posted[-1]['after_message']==2

@@ -77,6 +77,7 @@ with sync_playwright() as p:
             elif q["op"]=="conversations": result=conversations
             elif q["op"]=="conversation_create": result=1
             elif q["op"]=="distribution_merge_create":
+                assert (q["name"], q["commit"]) == (remotes[0]["name"], remotes[0]["commit"])
                 conversations.append({"id":4,"title":"Distribution merge"})
                 result=4
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True

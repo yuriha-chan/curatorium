@@ -4,7 +4,7 @@ defmodule Curatorium.Core do
   alias Curatorium.{Store, Policy, Runtime, Gateway, Relay, Build, ConfigGit, Snapshot}
 
   @admin_update_timeout 60
-  @sleep_grace_ms 60_000
+  @sleep_grace_ms :timer.hours(1)
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 

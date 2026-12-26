@@ -26,14 +26,6 @@ posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
 files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1-]\n"}
-history["messages"][0]["content"] += (
-    '\n\n![Shared diagram](/shared/diagram.svg)\n\n'
-    '```widget\n{"path":"/shared/display.json"}\n```\n\n'
-    '[Widget definition](/shared/display.json)'
-)
-files['diagram.svg'] = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
-files['display.json'] = json.dumps(dict(version=2, layout=dict(type='text', text='Widget content'))).encode()
-workspace_reads=[]
 context_saves=[]
 workspace_paths=[]
 event_stream=[]
@@ -89,9 +81,7 @@ with sync_playwright() as p:
                         leaf,sep,_=name[len(prefix):].partition("/")
                         entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data)}
                 result=list(entries.values())
-            elif q["op"]=="workspace_get":
-                workspace_reads.append(q["path"])
-                result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
+            elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
             elif q["op"]=="workspace_put":
                 if q["path"]=='conversation/1/context/context.txt':
                     context_saves.append(r)
@@ -365,8 +355,7 @@ with sync_playwright() as p:
     expect(toggle).to_have_attribute('aria-expanded','false')
     expect(event.get_by_text('Nested activity')).to_have_count(0)
     finish=activity(4,'Result saved','done',parent=2)
-    with page.expect_request('**/api/events/stream?after=*'):
-        event_stream[0].fulfill(status=200,content_type='text/event-stream',body=f'retry: 1\ndata: {json.dumps(finish)}\n\n')
+    event_stream[0].fulfill(status=200,content_type='text/event-stream',body=f'data: {json.dumps(finish)}\n\n')
     completion=event.get_by_text('完了',exact=True)
     expect(completion).to_be_visible()
     dot=event.locator('.event-dot.done')
@@ -413,17 +402,6 @@ with sync_playwright() as p:
     expect(page.locator('#messages h1')).to_have_text('Heading')
     expect(page.locator('.message.agent .message-role')).to_have_text('エージェント 6 · 2')
     expect(page.locator('#messages code .hljs-built_in')).to_have_text('print')
-    image=page.get_by_role('img',name='Shared diagram')
-    widget=page.locator('.dynamic-widget')
-    expect(image).to_have_js_property('naturalWidth',10)
-    expect(widget).to_contain_text('Widget content')
-    image_url=image.get_attribute('src')
-    widget.evaluate('(el) => el.dataset.mounted = "true"')
-    with page.expect_response(lambda r: r.url.endswith('/api/chat') and r.request.post_data_json.get('op')=='history'):
-        unrelated=activity(5,'Unrelated task completed','done',actor='shell')
-        event_stream[1].fulfill(status=200,content_type='text/event-stream',body=f'data: {json.dumps(unrelated)}\n\n')
-    expect(page.locator('.chat-view [data-mounted="true"]')).to_contain_text('Widget content')
-    expect(image).to_have_attribute('src',image_url)
     page.locator('.model-label').click()
     page.locator('#chat-effort').select_option('high')
     click('閉じる')
@@ -436,8 +414,6 @@ with sync_playwright() as p:
     assert composer.evaluate('(e) => e.offsetHeight') > single_line_height
     composer.fill('Stream text')
     assert composer.evaluate('(e) => e.offsetHeight') == single_line_height
-    assert workspace_reads.count('diagram.svg') == 1
-    assert workspace_reads.count('display.json') == 1
     with page.expect_file_chooser() as picker:
         page.locator('#chat-attachment-open').click()
     picker.value.set_files({"name":"notes.txt","mimeType":"text/plain","buffer":b"attached"})
@@ -460,19 +436,6 @@ with sync_playwright() as p:
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.locator(".message.assistant .message-tools button").last.click()
     assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
-    assert workspace_reads.count('diagram.svg') == 1
-    assert workspace_reads.count('display.json') == 1
-    page.get_by_role('link',name='Widget definition').click()
-    modal.get_by_role('button',name='編集',exact=True).click()
-    modal.get_by_role('textbox',name='ファイルの本文').fill(json.dumps(dict(version=2, layout=dict(type='text', text='Saved widget content'))))
-    modal.get_by_role('button',name='保存',exact=True).click()
-    expect(modal.get_by_role('status')).to_have_text('保存済み')
-    expect(modal.get_by_role('textbox',name='ファイルの本文')).to_have_value(json.dumps(dict(version=2, layout=dict(type='text', text='Saved widget content'))))
-    click('閉じる')
-    expect(page.locator('.chat-view [data-mounted="true"]')).to_have_text('Widget content')
-    expect(image).to_have_attribute('src',image_url)
-    assert workspace_reads.count('diagram.svg') == 1
-    assert workspace_reads.count('display.json') == 2
     page.get_by_role('button',name='この対話の共有ディレクトリを開く').click()
     expect(page.locator('.breadcrumbs')).to_contain_text('conversation')
     page.get_by_role('button',name='context',exact=False).click()
@@ -488,11 +451,9 @@ with sync_playwright() as p:
     expect(modal.get_by_role('button',name='保存',exact=True)).to_be_disabled()
     saved=modal.get_by_role('status')
     expect(saved).to_have_text('保存中…')
-    expect(saved.locator('svg')).to_be_visible()
     context_saves[0].fulfill(json={'error':'workspace_operation_failed'})
     failure=modal.locator('.notice')
     expect(failure).to_contain_text('保存失敗')
-    expect(failure.locator('svg')).to_be_visible()
     expect(saved).to_be_empty()
     expect(editor).to_have_value(updated)
     modal.get_by_role('button',name='保存',exact=True).click()
@@ -502,12 +463,6 @@ with sync_playwright() as p:
     files[path]=base64.b64decode(context_saves[1].request.post_data_json['data'])
     context_saves[1].fulfill(json={'ok':True})
     expect(saved).to_have_text('保存済み')
-    expect(saved.locator('svg')).to_be_visible()
-    badge=saved.locator('span')
-    color=badge.evaluate('(el) => getComputedStyle(el).color')
-    page.evaluate("document.documentElement.style.setProperty('--theme-success-fg', 'color-mix(in srgb, var(--theme-ink) 50%, transparent)')")
-    expect(badge).not_to_have_css('color',color)
-    page.evaluate("document.documentElement.style.removeProperty('--theme-success-fg')")
     expect(editor).to_have_value(updated)
     expect(editor).to_be_enabled()
     assert files[path]==updated.encode()

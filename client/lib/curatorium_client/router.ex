@@ -37,6 +37,25 @@ defmodule CuratoriumClient.Router do
     route(conn)
   end
 
+  defp route(%{method: "GET", request_path: "/service-worker.js"} = conn) do
+    conn
+    |> put_resp_header("content-security-policy", "default-src 'none'")
+    |> put_resp_content_type("text/javascript; charset=utf-8")
+    |> send_file(200, Path.join(static_dir(), "service-worker.js"))
+  end
+
+  defp route(%{method: "GET", request_path: "/manifest.webmanifest"} = conn) do
+    conn
+    |> put_resp_content_type("application/manifest+json")
+    |> send_file(200, Path.join(static_dir(), "manifest.webmanifest"))
+  end
+
+  defp route(%{method: "GET", request_path: path} = conn) when path in ["/icon-192.png", "/icon-512.png"] do
+    conn
+    |> put_resp_content_type("image/png", nil)
+    |> send_file(200, Path.join(static_dir(), String.trim_leading(path, "/")))
+  end
+
   defp route(%{method: "GET", request_path: "/widget-worker.js"} = conn) do
     conn
     |> put_resp_header("content-security-policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'")

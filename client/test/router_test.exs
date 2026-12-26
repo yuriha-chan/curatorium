@@ -33,6 +33,23 @@ defmodule CuratoriumClient.RouterTest do
     assert get_resp_header(worker, "content-security-policy") == ["default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'"]
   end
 
+  test "serves the installation metadata and its same-origin resources" do
+    page = Router.call(conn(:get, "/"), [])
+    assert page.resp_body =~ ~s(rel="manifest" href="/manifest.webmanifest")
+
+    for {path, type} <- [
+          {"/manifest.webmanifest", "application/manifest+json"},
+          {"/service-worker.js", "text/javascript"},
+          {"/icon-192.png", "image/png"},
+          {"/icon-512.png", "image/png"}
+        ] do
+      c = Router.call(conn(:get, path), [])
+      assert c.status == 200
+      assert [content_type] = get_resp_header(c, "content-type")
+      assert content_type |> String.split(";") |> hd() == type
+    end
+  end
+
   test "bootstrap and arbitrary administrative operations cannot be forwarded" do
     for {path, op} <- [{"/api/auth", "bootstrap"}, {"/api/admin", "connect"}] do
       c = conn(:post, path, Jason.encode!(%{"op" => op}))

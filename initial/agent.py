@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 import agent_tools
@@ -231,46 +232,64 @@ def run(token):
         report(STATE["state"], result=result)
 
 
+@dataclass(frozen=True)
+class WatchSnapshot:
+    partial: str
+    activity: str
+    usage: dict | None
+    state: str
+    question: dict | None
+    tool_output_id: int
+
+
 def watch(request, client):
     generation = request.get("request_id")
-    previous = None
     after = request.get("after_message")
-    after = after if type(after) is int and 0 < after <= 2**63 - 1 else 0
+    last_message_id = after if type(after) is int and 0 < after <= 2**63 - 1 else 0
+    previous = None
     token = Cancellation()
+
     def disconnected():
-        cancel_on_disconnect(client,token)
+        cancel_on_disconnect(client, token)
         with LOCK:
             LOCK.notify_all()
-    threading.Thread(target=disconnected,daemon=True).start()
+
+    threading.Thread(target=disconnected, daemon=True).start()
     while not token.cancelled:
         with LOCK:
             if token.cancelled:
                 break
             terminal = STATE.get("active") != generation
             if terminal and STATE.get("last_id") != generation:
-                return {"error":"generation_not_active"}
-            outcome = STATE.get("result") if terminal else None
-            snapshot = (STATE["partial"], STATE["activity"], STATE.get("usage"), STATE["state"], STATE.get("question"), STATE.get("tool_output_id", 0))
+                return {"error": "generation_not_active"}
+            outcome = STATE["result"] if terminal else None
+            snapshot = WatchSnapshot(
+                partial=STATE["partial"],
+                activity=STATE["activity"],
+                usage=STATE.get("usage"),
+                state=STATE["state"],
+                question=STATE.get("question"),
+                tool_output_id=STATE.get("tool_output_id", 0),
+            )
             if not terminal and snapshot == previous:
                 LOCK.wait()
                 continue
-            previous = snapshot
-            committed = []
-            if snapshot[5] > after:
-                for event in conversation.history(SCOPE["id"], after):
-                    if event["id"] > snapshot[5]:
-                        break
-                    if "tool_batch" in event and (message := conversation.display_message(event)):
-                        committed.append(message)
-                after = snapshot[5]
-        for message in committed:
-            write(client, {"event":"message", "message":message})
+        previous = snapshot
+
+        if last_message_id < snapshot.tool_output_id:
+            for message in conversation.tool_output_messages(
+                SCOPE["id"], after=last_message_id, through=snapshot.tool_output_id,
+            ):
+                write(client, {"event": "message", "message": message})
+            last_message_id = snapshot.tool_output_id
         if terminal:
             return outcome
-        for frame in ({"event":"text","text":snapshot[0]}, {"event":"activity","title":snapshot[1]},
-                      {"event":"usage","usage":snapshot[2]}, {"event":"state","state":snapshot[3],"question":snapshot[4]}):
-            write(client, frame)
-    return {"error":"watch_disconnected"}
+
+        write(client, {"event": "text", "text": snapshot.partial})
+        write(client, {"event": "activity", "title": snapshot.activity})
+        write(client, {"event": "usage", "usage": snapshot.usage})
+        write(client, {"event": "state", "state": snapshot.state, "question": snapshot.question})
+    return {"error": "watch_disconnected"}
 
 
 def deliver(request):

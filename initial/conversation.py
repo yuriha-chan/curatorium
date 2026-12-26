@@ -99,22 +99,38 @@ def agent_message(event):
     return event.get("role") == "user" and type(event.get("sender")) is int
 
 
+def tool_output_message(mid, output_order):
+    text = "\n\n".join(part["text"] for part in output_order if "text" in part)
+    if text:
+        return {"id": mid, "role": "assistant", "content": text}
+
+
 def display_message(event):
     if "tool_batch" in event:
-        text = "\n\n".join(part["text"] for part in event.get("output_order", []) if "text" in part)
-        if text:
-            return {"id": event["id"], "role": "assistant", "content": text}
-    elif event.get("role") in ("user", "assistant", "error"):
+        return tool_output_message(event["id"], event.get("output_order", []))
+    if event.get("role") in ("user", "assistant", "error"):
         message = portable_event(event)
         if agent_message(event):
             message["role"] = "agent"
         return message
 
 
-def history(cid, after=0):
+def history(cid):
     with database() as db:
         return [{"id": mid, **json.loads(event)} for mid, event in db.execute(
-            "SELECT id,event FROM messages WHERE conversation=? AND id>? ORDER BY id", (cid, after))]
+            "SELECT id,event FROM messages WHERE conversation=? ORDER BY id", (cid,))]
+
+
+def tool_output_messages(cid, *, after, through):
+    with database() as db:
+        rows = db.execute("""
+            SELECT id, json_extract(event, '$.output_order') FROM messages
+            WHERE conversation = ? AND id > ? AND id <= ?
+              AND json_type(event, '$.tool_batch') = 'array'
+            ORDER BY id
+        """, (cid, after, through))
+        return [message for mid, output_order in rows
+                if (message := tool_output_message(mid, json.loads(output_order) if output_order else []))]
 
 
 class WorkspaceMarkdown(MarkdownIt):

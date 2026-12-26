@@ -68,7 +68,7 @@ class DialogueWorkflowTest(unittest.TestCase):
                 answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,
                                                       on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
-            batch = conversation.history(cid, after=1)[0]
+            _, batch, _ = conversation.history(cid)
             self.assertEqual(conversation.display_message(batch), {"id":2,"role":"assistant","content":"Checking the context."})
             self.assertIn("Checking the context.", json.dumps(observed[1]))
             import agent

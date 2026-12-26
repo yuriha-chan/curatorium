@@ -120,7 +120,7 @@ function App() {
         return "";
       }
     }),
-    [widgetRevision, setWidgetRevision] = useState(0);
+    [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [notice, setNotice] = useState<{ text: string; error: boolean } | null>(
@@ -237,8 +237,7 @@ function App() {
         notify,
         preview: setPreview,
         proposal: openProposal,
-        revision: eventState.revision + widgetRevision,
-        invalidateWidgets: () => setWidgetRevision((x) => x + 1),
+        refreshWorkspaceListing: () => setWorkspaceRevision((x) => x + 1),
         sudo: !!session?.sudo,
         elevate,
       }}
@@ -461,6 +460,7 @@ function App() {
                     <Suspense fallback={<Busy />}>
                       {cid !== null && (
                         <Chat
+                          historyRevision={eventState.revision}
                           key={cid}
                           conversation={cid}
                           title={conversations.find((c) => c.id === cid)?.title ?? ""}
@@ -507,7 +507,7 @@ function App() {
                         active={view === "workspace"}
                         path={workspacePath}
                         onNavigate={setWorkspacePath}
-                        revision={widgetRevision}
+                        revision={workspaceRevision}
                       />
                     </Suspense>
                   </Boundary>

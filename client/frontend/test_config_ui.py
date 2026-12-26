@@ -26,6 +26,7 @@ posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
 files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1-]\n"}
+context_saves=[]
 workspace_paths=[]
 event_stream=[]
 def activity(id,title,state,parent=None,actor='dialogue'):
@@ -81,7 +82,12 @@ with sync_playwright() as p:
                         entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data)}
                 result=list(entries.values())
             elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
-            elif q["op"]=="workspace_put": files[q["path"]]=base64.b64decode(q["data"]); result=True
+            elif q["op"]=="workspace_put":
+                if q["path"]=='conversation/1/context/context.txt':
+                    context_saves.append(r)
+                    return
+                files[q["path"]]=base64.b64decode(q["data"])
+                result=True
             elif q["op"]=="projects": result=[]
             else: raise RuntimeError(q)
         elif path=='/api/admin':
@@ -442,8 +448,26 @@ with sync_playwright() as p:
     updated='@./メモ.md\n!messages[1-]\n'
     editor.fill(updated)
     modal.get_by_role('button',name='保存',exact=True).click()
-    expect(modal.locator('.file-preview')).to_have_text(updated)
-    assert files['conversation/1/context/context.txt']==updated.encode()
+    expect(modal.get_by_role('button',name='保存',exact=True)).to_be_disabled()
+    saved=modal.get_by_role('status')
+    expect(saved).to_have_text('保存中…')
+    context_saves[0].fulfill(json={'error':'workspace_operation_failed'})
+    failure=modal.locator('.notice')
+    expect(failure).to_contain_text('保存失敗')
+    expect(saved).to_be_empty()
+    expect(editor).to_have_value(updated)
+    modal.get_by_role('button',name='保存',exact=True).click()
+    expect(modal.get_by_role('button',name='保存',exact=True)).to_be_disabled()
+    expect(saved).to_have_text('保存中…')
+    path='conversation/1/context/context.txt'
+    files[path]=base64.b64decode(context_saves[1].request.post_data_json['data'])
+    context_saves[1].fulfill(json={'ok':True})
+    expect(saved).to_have_text('保存済み')
+    expect(editor).to_have_value(updated)
+    expect(editor).to_be_enabled()
+    assert files[path]==updated.encode()
+    editor.fill(updated+'unsaved')
+    expect(saved).to_be_empty()
     click('閉じる')
     page.locator('.breadcrumbs').get_by_role('button',name='/shared',exact=True).click()
     page.get_by_role('button',name='sample.txt',exact=False).click()

@@ -15,6 +15,7 @@ export type MessageRecord = {
   role: string;
   content: string;
   id?: number;
+  sender?: number | null;
   proposal_ids?: string[];
   detail?: string;
 };

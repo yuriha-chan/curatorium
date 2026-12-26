@@ -24,7 +24,7 @@ secrets=[]
 provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},"compatible":{"connected":False},"active":None,"auxiliary":None}
 posted=[]
 expected_changes=[]
-history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"}],"active":None}
+history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
 files={"sample.txt":b"hello"}
 event_stream=[]
 def activity(id,title,state,parent=None,actor='dialogue'):
@@ -59,8 +59,9 @@ with sync_playwright() as p:
                 return r.fulfill(status=200,content_type="application/x-ndjson",body=json.dumps({"event":"delta","text":""})+"\n")
             if q.get("stream"):
                 posted.append(q)
-                history["messages"] += [{"role":"user","content":q["text"]},{"role":"assistant","content":"**Streamed** response"}]
-                frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
+                progress={"id":4,"role":"assistant","content":"Checking the context."}
+                history["messages"] += [{"id":3,"role":"user","content":q["text"]},progress,{"id":5,"role":"assistant","content":"**Streamed** response"}]
+                frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":progress["content"]},{"event":"message","message":progress},{"event":"text","text":""},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
             elif q["op"]=="conversations": result=[{"id":1,"title":"Conversation"}]
@@ -383,6 +384,7 @@ with sync_playwright() as p:
     click('閉じる')
     nav('対話')
     expect(page.locator('#messages h1')).to_have_text('Heading')
+    expect(page.locator('.message.agent .message-role')).to_have_text('エージェント 6 · 2')
     expect(page.locator('#messages code .hljs-built_in')).to_have_text('print')
     page.locator('.model-label').click()
     page.locator('#chat-effort').select_option('high')
@@ -397,6 +399,9 @@ with sync_playwright() as p:
     assert files[attachment]==b"attached"
     page.locator('#send-chat').click()
     expect(page.locator('#messages strong')).to_have_text('Streamed')
+    expect(page.get_by_text('Checking the context.', exact=True)).to_have_count(1)
+    expect(page.locator('.message.user .message-role')).to_contain_text('あなた')
+    assert posted[-1]['after_message']==2
     assert posted[-1]['effort']=='high'
     assert posted[-1]['text']=="Stream text\n[notes.txt](/shared/"+attachment+")"
     expect(page.locator('.attachment-list')).not_to_be_visible()

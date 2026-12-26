@@ -113,7 +113,7 @@ export default function Chat({
     setEffort(h.effort ?? "");
     setLoaded(true);
     if (attach && h.active && active && !current.current)
-      void observe(h.active, {op:"watch", conversation, request_id:h.active, stream:true});
+      void observe(h.active, {op:"watch", conversation, request_id:h.active, stream:true, after_message:h.messages?.at(-1)?.id});
   };
   const catalog = async () => {
     const m = await chat<ModelCatalog>("models");
@@ -240,6 +240,10 @@ export default function Chat({
           if (!alive.current || current.current !== abort) return;
           if (item.event === "activity") setActivity(item.title);
           if (item.event === "usage") setUsage(item.usage);
+          if (item.event === "message") {
+            const message: Message = item.message;
+            setHistory(previous=>previous.some(m=>m.id===message.id) ? previous : [...previous,message]);
+          }
           if (item.event === "text") setPartial(item.text);
           if (item.event === "delta") setPartial(p=>p+item.text);
           if (item.event === "state") { setAgentState(item.state); setQuestion(item.question ?? null); }
@@ -286,7 +290,7 @@ export default function Chat({
     setHistory(h=>[...h,{role:"user",content}]);
     stick.current=true;
     await observe(id,{conversation,text:content,selection:selection?JSON.parse(selection):null,
-                      effort:effort||null,request_id:id,stream:true});
+                      effort:effort||null,request_id:id,stream:true,after_message:history.at(-1)?.id});
   };
   const cancel = async () => {
     try {
@@ -523,7 +527,9 @@ function MessageView({
           ? "あなた"
           : m.role === "assistant"
             ? "Curatorium"
-            : "エラー"}
+            : m.role === "agent"
+              ? `エージェント ${m.sender}`
+              : "エラー"}
         {m.id ? " · " + m.id : ""}
       </div>
       <div className="bubble">

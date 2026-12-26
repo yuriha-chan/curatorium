@@ -1,7 +1,7 @@
-import { useState, type ReactElement } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { localTime, type ExecutionEvent } from "./api";
 import type { useEvents } from "./event-state";
-import { Action, Empty, Panel, Refresh, Status, useUI } from "./ui";
+import { Action, Empty, Panel, Refresh, Status, Toggle, useUI } from "./ui";
 
 const labels: Record<string, string> = {
   change_proposed: "構成変更を提案",
@@ -41,12 +41,30 @@ function eventEntries(items: ExecutionEvent[]) {
       (parent?.children ?? roots).push(e.id);
     }
   }
-  return { entries, roots: roots.reverse() };
+  return { entries, roots };
 }
 
-export function Events({ state }: { state: ReturnType<typeof useEvents> }) {
+export function Events({
+  state,
+  active,
+}: {
+  state: ReturnType<typeof useEvents>;
+  active: boolean;
+}) {
   const { items, before, status, refresh, older } = state;
-  const { entries, roots } = eventEntries(items);
+  const [agentOnly, setAgentOnly] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const followEnd = useRef(true);
+  useLayoutEffect(() => {
+    if (active) followEnd.current = true;
+  }, [active]);
+  useLayoutEffect(() => {
+    if (active && list.current && followEnd.current)
+      list.current.scrollTop = list.current.scrollHeight;
+  }, [active, items, agentOnly]);
+  const { entries, roots } = eventEntries(
+    agentOnly ? items.filter((item) => item.actor.startsWith("agent/")) : items,
+  );
   const components = new Map<number, ReactElement>();
   for (const [id, entry] of [...entries].reverse()) {
     const children = entry.children.map((childId) => components.get(childId));
@@ -57,15 +75,28 @@ export function Events({ state }: { state: ReturnType<typeof useEvents> }) {
       title="実行イベント"
       actions={
         <>
+          <Toggle checked={agentOnly} onChange={setAgentOnly}>
+            エージェントのみ
+          </Toggle>
           <small>{status}</small>
           <Refresh run={refresh} />
         </>
       }
     >
-      {before !== null && <Action run={older}>過去のイベントを取得</Action>}
-      {!items.length && <Empty>実行イベントはない。</Empty>}
-      <div className="event-list">
-        {roots.map((id) => components.get(id))}
+      <div
+        className="event-list"
+        ref={list}
+        onScroll={(e) => {
+          const node = e.currentTarget;
+          followEnd.current = node.scrollHeight - node.clientHeight - node.scrollTop < 2;
+        }}
+      >
+        {before !== null && <Action run={older}>過去のイベントを取得</Action>}
+        {roots.length ? (
+          roots.map((id) => components.get(id))
+        ) : (
+          <Empty>{agentOnly ? "エージェントの実行イベントはない。" : "実行イベントはない。"}</Empty>
+        )}
       </div>
     </Panel>
   );

@@ -11,6 +11,8 @@ import {
 import {
   MessagesSquare,
   Activity,
+  ChevronDown,
+  ChevronRight,
   Settings,
   Folder,
   Plug,
@@ -134,6 +136,7 @@ function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]),
     [cid, setCid] = useState<number | null>(null),
     [projects, setProjects] = useState<Project[]>([]),
+    [openProjects, setOpenProjects] = useState<Set<string>>(new Set()),
     [projectDialog, setProjectDialog] = useState(false),
     [newTitle, setNewTitle] = useState(""),
     [projectName, setProjectName] = useState(""),
@@ -200,6 +203,7 @@ function App() {
       setProposalId("");
       setPreview("");
       setProjects([]);
+      setOpenProjects(new Set());
       setAccount(false);
     }
   }, [logged, refreshConversations, notify, navigate]);
@@ -213,6 +217,7 @@ function App() {
   const addConversation = async (project = "") => {
     const id = await chat<number>("conversation_create", {project:project || null});
     await refreshConversations();
+    if (project) setOpenProjects((prev) => new Set(prev).add(project));
     selectConversation(id);
   };
   const createProject = async () => {
@@ -220,6 +225,15 @@ function App() {
     await refreshConversations();
     setProjectDialog(false);
   };
+  const openThreads = new Set<number>();
+  if (view === "dialogue") {
+    let thread = conversations.find((c) => c.id === cid);
+    while (thread && !openThreads.has(thread.id)) {
+      openThreads.add(thread.id);
+      const parent = thread.parent;
+      thread = conversations.find((c) => c.id === parent);
+    }
+  }
   const conversationTree = (parent: number | null, project: string | null, level = 0): ReactNode =>
     conversations.filter((c) => (c.parent ?? null) === parent && (parent !== null || (c.project ?? null) === project)).map((c) => (
       <div key={c.id}>
@@ -228,7 +242,7 @@ function App() {
           <span className="conversation-name">{c.title || "新規会話"}</span>
           {["creating","running","waiting"].includes(c.state ?? "") && <span className={"conversation-state " + c.state} title={c.state} />}
         </button>
-        {conversationTree(c.id,project,level+1)}
+        {openThreads.has(c.id) && conversationTree(c.id, project, level + 1)}
       </div>
     ));
   return (
@@ -371,12 +385,35 @@ function App() {
                   <Plus size={15}/>
                 </IconAction>
               </div>
-              {projects.map((p) => <div key={p.name} className="project-group">
-                <div className="spread project-heading"><span><Folder size={14}/> {p.title}</span>
-                  <IconAction label={p.title+"に会話を作成"} run={() => addConversation(p.name)}><Plus size={14}/></IconAction>
-                </div>
-                {conversationTree(null,p.name)}
-              </div>)}
+              {projects.map((p) => {
+                const expanded = openProjects.has(p.name);
+                const Chevron = expanded ? ChevronDown : ChevronRight;
+                return (
+                  <div key={p.name} className="project-group">
+                    <div className="project-heading">
+                      <button
+                        type="button"
+                        className="project-toggle"
+                        aria-expanded={expanded}
+                        onClick={() => setOpenProjects((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(p.name)) next.delete(p.name);
+                          else next.add(p.name);
+                          return next;
+                        })}
+                      >
+                        <Chevron size={14} />
+                        <Folder size={14} />
+                        <span className="conversation-name">{p.title}</span>
+                      </button>
+                      <IconAction label={p.title + "に会話を作成"} run={() => addConversation(p.name)}>
+                        <Plus size={14} />
+                      </IconAction>
+                    </div>
+                    {expanded && conversationTree(null, p.name)}
+                  </div>
+                );
+              })}
               {projects.length > 0 && <div className="project-heading">プロジェクト未所属</div>}
               {conversationTree(null,null)}
             </nav>
@@ -478,10 +515,10 @@ function App() {
                 </section>
               )}
               {visited.has("activity") && (
-                <section className="view" hidden={view !== "activity"}>
+                <section className="view activity-view" hidden={view !== "activity"}>
                   <Boundary>
                     <Suspense fallback={<Busy />}>
-                      <Events state={eventState} />
+                      <Events state={eventState} active={view === "activity"} />
                     </Suspense>
                   </Boundary>
                 </section>

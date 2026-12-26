@@ -50,6 +50,8 @@ with sync_playwright() as p:
             items=[activity(1,'Earlier activity','done')] if older else [
                 activity(2,'Recent activity','start'),
                 activity(3,'Nested activity','done',parent=2,actor='shell'),
+                activity(4,'Agent activity','done',parent=2,actor='agent/a-1'),
+                *(activity(i,f'Activity {i}','done') for i in range(5,30)),
             ]
             result={'items':items,'next_before':None if older else 2}
         elif path=='/api/events/stream':
@@ -66,7 +68,11 @@ with sync_playwright() as p:
                 frames=[{"event":"activity","title":"Processing"},{"event":"delta","text":progress["content"]},{"event":"message","message":progress},{"event":"text","text":""},{"event":"delta","text":"**Streamed** "},{"event":"delta","text":"response"},{"event":"result","response":{"ok":{"text":"**Streamed** response","proposal_ids":[]}}}]
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
-            elif q["op"]=="conversations": result=[{"id":1,"title":"Conversation"}]
+            elif q["op"]=="conversations": result=[
+                {"id":1,"title":"Conversation"},
+                {"id":2,"title":"Project conversation","project":"demo"},
+                {"id":3,"title":"Subagent conversation","parent":2,"project":"demo"},
+            ]
             elif q["op"]=="conversation_create": result=1
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
@@ -88,7 +94,7 @@ with sync_playwright() as p:
                     return
                 files[q["path"]]=base64.b64decode(q["data"])
                 result=True
-            elif q["op"]=="projects": result=[]
+            elif q["op"]=="projects": result=[{"name":"demo","title":"Demo project"}]
             else: raise RuntimeError(q)
         elif path=='/api/admin':
             q=r.request.post_data_json
@@ -171,6 +177,22 @@ with sync_playwright() as p:
     expect(page.locator('html')).to_have_css('color-scheme','dark')
     sidebar=page.locator('.sidebar')
     dark_sidebar=sidebar.evaluate('(el) => getComputedStyle(el).backgroundColor')
+    project=sidebar.get_by_role('button',name='Demo project',exact=True)
+    project_chat=sidebar.get_by_role('button',name='Project conversation',exact=True)
+    subagent=sidebar.get_by_role('button',name='Subagent conversation',exact=True)
+    expect(project).to_have_attribute('aria-expanded','false')
+    expect(project_chat).not_to_be_visible()
+    project.click()
+    expect(project_chat).to_be_visible()
+    expect(subagent).not_to_be_visible()
+    project_chat.click()
+    expect(subagent).to_be_visible()
+    subagent.click()
+    expect(subagent).to_have_class('active')
+    sidebar.get_by_role('button',name='Conversation',exact=True).click()
+    expect(subagent).not_to_be_visible()
+    project.click()
+    expect(project_chat).not_to_be_visible()
     page.get_by_role('button',name='構成管理',exact=True).click()
     expect(page.locator('.container-grid')).to_contain_text('dialogue')
     modal=page.get_by_role('dialog')
@@ -346,6 +368,11 @@ with sync_playwright() as p:
     page.get_by_role('button',name='過去の監査記録を取得').click()
     expect(page.locator('.audit-row')).to_have_count(2)
     page.get_by_role('button',name='実行イベント',exact=True).click()
+    events=page.locator('.event-list')
+    rows=events.locator(':scope > .event')
+    expect(rows.first).to_have_attribute('data-event-id','2')
+    expect(rows.last).to_have_attribute('data-event-id','29')
+    expect(rows.last).to_be_in_viewport()
     event=page.locator('[data-event-id="2"]')
     toggle=event.get_by_role('button',name='Recent activity')
     expect(event.get_by_text('実行中',exact=True)).to_be_visible()
@@ -354,7 +381,7 @@ with sync_playwright() as p:
     toggle.click()
     expect(toggle).to_have_attribute('aria-expanded','false')
     expect(event.get_by_text('Nested activity')).to_have_count(0)
-    finish=activity(4,'Result saved','done',parent=2)
+    finish=activity(30,'Result saved','done',parent=2)
     event_stream[0].fulfill(status=200,content_type='text/event-stream',body=f'data: {json.dumps(finish)}\n\n')
     completion=event.get_by_text('完了',exact=True)
     expect(completion).to_be_visible()
@@ -368,12 +395,17 @@ with sync_playwright() as p:
     page.evaluate("document.documentElement.style.removeProperty('--theme-success-fg')")
     expect(event.get_by_text('Result saved',exact=True)).to_be_visible()
     expect(event).to_contain_text('終了 ')
-    expect(page.locator('[data-event-id="4"]')).to_have_count(0)
+    expect(page.locator('[data-event-id="30"]')).to_have_count(0)
     expect(toggle).to_have_attribute('aria-expanded','false')
     toggle.click()
     expect(event.get_by_text('Nested activity')).to_be_visible()
     page.get_by_role('button',name='過去のイベントを取得').click()
-    expect(page.locator('.event-list')).to_contain_text('Earlier activity')
+    expect(rows.first).to_contain_text('Earlier activity')
+    page.get_by_text('エージェントのみ',exact=True).click()
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text('Agent activity')
+    page.get_by_text('エージェントのみ',exact=True).click()
+    expect(rows.first).to_contain_text('Earlier activity')
     page.get_by_role('button',name='LLM接続',exact=True).click()
     page.get_by_role('button',name='Continue with ChatGPT').click()
     expect(page.get_by_role('link',name='認証ページを開く')).to_have_attribute('href','https://auth.openai.com/authorize?fixture=1')

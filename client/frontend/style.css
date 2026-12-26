@@ -710,6 +710,9 @@ input[type="range"] {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.proposal-list .entity-link {
+  color: var(--theme-ink);
+}
 .chips {
   display: flex;
   gap: var(--s1);
@@ -934,6 +937,16 @@ input[type="range"] {
 .file-editor {
   font-family: monospace;
   max-height: 65vh;
+}
+.activity-view > .panel {
+  height: 100%;
+}
+.activity-view .panel-body {
+  min-height: 0;
+}
+.event-list {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .event-row {
   display: flex;
@@ -1175,8 +1188,12 @@ input[type="range"] {
   min-width: 0;
 }
 .project-heading { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--theme-muted); padding:4px 6px; }
-.project-heading span { display:flex; align-items:center; gap:6px; min-width:0; }
+.project-heading > span { display:flex; align-items:center; gap:6px; min-width:0; }
 .project-group { padding-bottom:6px; }
+.project-group .project-heading { padding:0; }
+.project-group .project-heading > button { width:auto; flex:none; }
+.project-group .project-heading > .project-toggle { flex:1; min-width:0; }
+.project-toggle svg { flex-shrink:0; }
 .conversation-list button { display:flex; align-items:center; gap:6px; width:100%; }
 .conversation-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .conversation-state { width:7px; height:7px; flex:0 0 7px; border-radius:50%; background:var(--theme-primary-solid); }

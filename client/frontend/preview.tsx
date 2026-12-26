@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { CheckCircle, Clock3, Download } from "lucide-react";
 import { readShared, writeShared, explain } from "./api";
-import { Action, Area, Busy, Notice, useUI } from "./ui";
+import { Action, Area, Busy, Notice, Status, useUI } from "./ui";
 import { imageBlob } from "./images";
 export function useBlob(blob: Blob | null) {
   const [url, setUrl] = useState("");
@@ -116,12 +116,16 @@ export default function Preview({ path }: { path: string }) {
               disabled={saving}
               autoFocus
             />
-            {saveError && <Notice error>{saveError}</Notice>}
+            {saveError && <Notice error>保存失敗：{saveError}</Notice>}
             <div className="actions">
-              <Action variant="solid" disabled={saving} run={save}>
-                {saving ? "保存中…" : "保存"}
-              </Action>
-              <small role="status">{saved ? "保存済み" : ""}</small>
+              <Action variant="solid" disabled={saving} run={save}>保存</Action>
+              <span role="status">
+                {saving ? (
+                  <Status tone="info"><Clock3 size={14} aria-hidden="true" /> 保存中…</Status>
+                ) : saved ? (
+                  <Status tone="success"><CheckCircle size={14} aria-hidden="true" /> 保存済み</Status>
+                ) : null}
+              </span>
               <Action disabled={saving} run={() => setEditing(false)}>編集を取り消す</Action>
             </div>
           </>

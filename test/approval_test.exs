@@ -60,7 +60,7 @@ defmodule Curatorium.ApprovalTest do
     assert {%{"error" => "configuration_update_in_progress"}, ^applying} = call(applying, "root", request)
 
     expired = put_in(applying.admin_update["deadline"], 0)
-    assert {:noreply, recovering} = Core.handle_info({:admin_readiness, 1, {:error, "podman_remove_failed"}}, expired)
+    assert {:noreply, recovering} = Core.handle_info({:admin_readiness, {1, nil}, {:error, "podman_remove_failed"}}, expired)
     assert recovering.epoch == 2
     assert Curatorium.ConfigGit.read(s.repo, recovering.head) == Curatorium.Snapshot.files(cfg)
     assert recovering.cfg["privileges"]["worker"] == ["events:read"]
@@ -68,8 +68,8 @@ defmodule Curatorium.ApprovalTest do
       [cfg["containers"]["root"]["generation"], applying.cfg["containers"]["root"]["generation"]]
     assert {%{"error" => "configuration_update_in_progress"}, ^recovering} =
       call(recovering, "root", Map.put(request, "expected_epoch", 2))
-    assert {:noreply, ^recovering} = Core.handle_info({:admin_readiness, 1, :ok}, recovering)
-    assert {:noreply, ready} = Core.handle_info({:admin_readiness, 2, :ok}, recovering)
+    assert {:noreply, ^recovering} = Core.handle_info({:admin_readiness, {1, nil}, :ok}, recovering)
+    assert {:noreply, ready} = Core.handle_info({:admin_readiness, {2, nil}, :ok}, recovering)
     assert ready.admin_update == nil
     assert [] = Store.query(db, "SELECT document FROM admin_update")
     assert [%{"detail" => %{"reason" => "podman_remove_failed", "failed_head" => ^candidate}}] =
@@ -81,7 +81,7 @@ defmodule Curatorium.ApprovalTest do
     assert {%{"ok" => true}, ^ready} = call(ready, "root", %{"op" => "record_review", "id" => id,
       "commit" => rebased, "epoch" => 2, "review" => "review again"})
     assert {%{"ok" => %{"epoch" => 3}}, retry} = approve(ready, id, rebased, "review again")
-    assert {:noreply, applied} = Core.handle_info({:admin_readiness, 3, :ok}, retry)
+    assert {:noreply, applied} = Core.handle_info({:admin_readiness, {3, nil}, :ok}, retry)
     assert applied.admin_update == nil
     refute Policy.privileged?(applied.cfg, "worker", "events:read")
   end

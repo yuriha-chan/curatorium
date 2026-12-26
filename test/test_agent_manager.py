@@ -110,6 +110,29 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(dialogue.handle(req),{"ok":"job"})
             service.assert_called_once_with("agent-manager",{"op":"submit","conversation":1,"text":"hi"})
 
+    def test_agent_sleeps_only_when_quiescent_and_cancels_before_handling_work(self):
+        source = {"type": "agent-manager", "instance": "default"}
+        state = {"state": "running", "active": "turn"}
+        child = {"id": 2, "relation": "child", "state": "waiting"}
+        with patch.multiple(agent, SCOPE={"id": 1}, STATE=state, WORK=0, SLEEP_REQUESTED=False), \
+             patch.object(agent, "service", return_value={"ok": [child]}), \
+             patch.object(agent, "rpc", return_value={"ok": True}) as rpc:
+            agent.check_idle()
+            state.update(state="idle", active=None)
+            agent.check_idle()
+            rpc.assert_not_called()
+            child["state"] = "idle"
+            self.assertTrue(agent.check_idle())
+            rpc.assert_called_once_with("sleep")
+            rpc.reset_mock()
+
+            def process(request, client):
+                rpc.assert_called_once_with("cancel_sleep")
+                return {"ok": True}
+
+            with patch.object(agent, "handle_request", side_effect=process):
+                self.assertEqual(agent.handle(source, {"op": "submit"}), {"ok": True})
+
     def test_wait_resumes_on_authenticated_durable_delivery(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(agent,"IDENTITY",Path(path,"identity.json")), patch.object(agent,"RUN",Path(path,"run.json")), patch.object(agent,"SCOPE",None), patch.object(agent,"STATE",{"state":"idle","inbox":0,"seen":0,"active":None,"partial":"","activity":""}), patch.object(agent,"TOKEN",None):
             manager_source={"type":"agent-manager","instance":"default","id":"g"}

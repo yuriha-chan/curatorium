@@ -35,17 +35,17 @@ defmodule Curatorium.Runtime do
       releases: MapSet.new(), proxy_entry: nil}}
   end
 
-  def handle_cast({:reconcile, core, epoch, cfg}, runtime) do
-    runtime = Map.put(runtime, :job, {core, epoch})
+  def handle_cast({:reconcile, core, plan, cfg}, runtime) do
+    runtime = Map.put(runtime, :job, {core, plan})
     {runtime, statuses} = if current?(runtime), do: reconcile(runtime, cfg), else: {runtime, %{}}
     if cfg["verify_admin"] == true do
-      send(core, {:admin_readiness, epoch, admin_readiness(runtime.run, statuses)})
+      send(core, {:admin_readiness, plan, admin_readiness(runtime.run, statuses)})
     end
-    send(core, {:runtime_finished, epoch})
+    send(core, {:runtime_finished, plan})
     {:noreply, Map.delete(runtime, :job)}
   end
 
-  defp current?(%{job: {core, epoch}}), do: GenServer.call(core, {:runtime_current, epoch}, :infinity)
+  defp current?(%{job: {core, plan}}), do: GenServer.call(core, {:runtime_current, plan}, :infinity)
   defp current(rt), do: if(current?(rt), do: :ok, else: {:error, "reconciling"})
 
   defp admin_readiness(run, statuses) do
@@ -78,8 +78,8 @@ defmodule Curatorium.Runtime do
           nil -> {"not_defined", rt}
           definition -> reconcile_name(rt, cfg, name, definition)
         end
-        {core, epoch} = rt.job
-        send(core, {:runtime_status, epoch, name, status})
+        {core, plan} = rt.job
+        send(core, {:runtime_status, plan, name, status})
         {:cont, {rt, Map.put(statuses, name, status)}}
       else
         {:halt, {rt, statuses}}
@@ -89,6 +89,8 @@ defmodule Curatorium.Runtime do
 
   defp reconcile_name(rt, cfg, name, definition) do
     proxy = proxy_enabled?(cfg, name)
+    definition = if MapSet.member?(cfg["sleep_stopped"], definition["storage"]),
+      do: Map.put(definition, "running", false), else: definition
     {effective, build_status} = effective_definition(definition, cfg["build_results"], cfg["runtime_bindings"])
     {status, rt} = reconcile_one(rt, cfg["instance"], name, effective, proxy)
     status = if status == "stopped" and build_status != nil, do: build_status, else: status
@@ -98,7 +100,7 @@ defmodule Curatorium.Runtime do
   defp reconcile_retired(rt, cfg) do
     Enum.reduce_while(cfg["retired"], rt, fn {storage, d}, rt ->
       if current?(rt) do
-        {core, epoch} = rt.job
+        {core, {epoch, _}} = rt.job
         {result, rt} = retire(rt, cfg["instance"], storage, d)
         send(core, {:instance_removed, epoch, storage, result})
         {:cont, rt}
@@ -246,8 +248,8 @@ defmodule Curatorium.Runtime do
           MapSet.member?(rt.launched, {storage, d["generation"]}) ->
             case current(rt) do
               :ok ->
-                {core, epoch} = rt.job
-                case GenServer.call(core, {:runtime_renew_generation, epoch, name, d["generation"]}, :infinity) do
+                {core, plan} = rt.job
+                case GenServer.call(core, {:runtime_renew_generation, plan, name, d["generation"]}, :infinity) do
                   {:ok, id} ->
                     rt = drop_launched(rt, storage)
                     ensure_running(rt, instance, name, pod_name, Map.put(d, "generation", id), false, proxy_entry)

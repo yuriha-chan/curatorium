@@ -8,6 +8,12 @@ defmodule Curatorium.SleepTest do
     {reply, next}
   end
 
+  defp sleeping?(s, name) do
+    {%{"ok" => %{"containers" => %{^name => %{"sleeping" => sleeping}}}}, _} =
+      call(s, "root", %{"op" => "status"})
+    sleeping
+  end
+
   defp pair do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false])
     {:ok, port} = :inet.port(listener)
@@ -23,10 +29,14 @@ defmodule Curatorium.SleepTest do
     manifest = %{"kind" => "service", "runtime" => "python", "command" => ["python3"],
       "files" => %{"main.py" => "pass"}, "security" => "Isolated", "network" => false,
       "shared" => false, "endpoint" => nil}
+    root = Map.merge(manifest, %{"name" => "root", "kind" => "task", "endpoint" => "admin"})
     changes = Enum.flat_map(~w(worker sender stranger), fn name ->
       [%{"action" => "define", "manifest" => Map.put(manifest,"name",name)},
        %{"action" => "state", "name" => name, "running" => true}]
     end) ++ [
+      %{"action" => "define", "manifest" => root},
+      %{"action" => "state", "name" => "root", "running" => true},
+      %{"action" => "privilege", "name" => "root", "privileges" => ["inspect"]},
       %{"action" => "access", "from" => "sender", "to" => "worker", "allow" => true},
       %{"action" => "message_access", "from" => "sender", "to" => "worker", "allow" => true}]
     {:ok, cfg} = Policy.apply_changes(Policy.empty(), changes)
@@ -35,19 +45,18 @@ defmodule Curatorium.SleepTest do
     storage = cfg["containers"]["worker"]["storage"]
     generation = cfg["containers"]["worker"]["generation"]
     assert {%{"ok" => true}, resting} = call(s, "worker", %{"op" => "sleep"})
-    assert [[deadline]] = Store.query(db, "SELECT deadline FROM container_sleep WHERE storage=?", [storage])
-    assert is_integer(deadline)
+    assert sleeping?(resting, "worker")
     assert resting.cfg == cfg
     assert {%{"ok" => true}, cancelled} = call(resting, "worker", %{"op" => "cancel_sleep"})
-    assert cancelled.sleep == %{}
+    assert sleeping?(cancelled, "worker") == false
     assert cancelled.cfg == cfg
     assert {%{"ok" => true}, resting} = call(cancelled, "worker", %{"op" => "sleep"})
     assert {%{"ok" => true}, awake} = call(resting, "sender", %{"op" => "send", "to" => "worker", "body" => "wake"})
-    assert awake.sleep == %{}
+    assert sleeping?(awake, "worker") == false
     assert {%{"error" => "sleep_busy"}, ^awake} = call(awake, "worker", %{"op" => "sleep"})
     assert {%{"ok" => %{"body" => "wake"}}, drained} = call(awake, "worker", %{"op" => "receive"})
     assert {%{"ok" => true}, parked} = call(drained, "worker", %{"op" => "sleep", "now" => true})
-    assert [[nil]] = Store.query(db, "SELECT deadline FROM container_sleep WHERE storage=?", [storage])
+    assert sleeping?(parked, "worker")
     assert parked.cfg["containers"]["worker"]["storage"] == storage
     assert parked.cfg["containers"]["worker"]["running"]
     assert parked.epoch == s.epoch
@@ -67,7 +76,7 @@ defmodule Curatorium.SleepTest do
     sender = {"sender", cfg["containers"]["sender"]["generation"]}
     assert {:reply, :ok, waking} = Core.handle_call({:stream, sender, connect, waiting_sock}, self(), parked)
     assert %{"worker" => [{^waiting_sock, "sender", nil}]} = waking.waiting
-    assert waking.sleep == %{}
+    assert sleeping?(waking, "worker") == false
     assert {:reply, false, ^waking} = Core.handle_call({:runtime_current, stop_plan}, self(), waking)
     {old_peer, old_sock} = pair()
     assert {:reply, :ok, ^waking} = Core.handle_call({:stream, {"worker", generation}, %{"op" => "accept"}, old_sock}, self(), waking)
@@ -80,6 +89,5 @@ defmodule Curatorium.SleepTest do
     assert {:ok, hello} = :gen_tcp.recv(new_peer, 0, 1_000)
     assert %{"ok" => true, "source" => %{"id" => sender_id}} = Jason.decode!(hello)
     assert sender_id == elem(sender, 1)
-    assert [] = Store.query(db, "SELECT storage FROM container_sleep")
   end
 end

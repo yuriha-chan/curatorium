@@ -99,7 +99,7 @@ class ConversationImageTest(unittest.TestCase):
                 self.assertEqual(mixed[1]["type"], "input_image")
 
         cid = conversation.create(initial="!messages[1-]\n!contextUsage\n")
-        workspace.write_file(conversation.context_path(cid), b"@/shared/absent.md")
+        workspace.write_file(conversation.context_path(cid), b"!messages[1-]\n@/shared/absent.md")
         with self.assertRaises(FileNotFoundError):
             conversation.context_request(cid, ROUTE, "prompt")
 

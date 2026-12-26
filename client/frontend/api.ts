@@ -59,6 +59,11 @@ const errorLabels: Record<string, string> = {
   auth_service_failed: "認証サービスへの接続または認証状態の確認に失敗した。",
   service_denied: "サービス接続が拒否された。起動設定と接続権限を確認する。",
   sudo_required: "パスキーで管理権限を有効化する必要がある。",
+  invalid_review_target: "レビュー対象の候補を確認してください。",
+  invalid_review_text: "レビュー本文を入力してください。NUL 文字は使えません。",
+  review_text_too_large: "レビュー本文は UTF-8 で 64 KiB 以下にしてください。",
+  not_pending: "この提案は審査待ちではありません。",
+  stale_proposal: "構成が変更されました。提案を更新し、候補を確認してください。",
   stale_rollback_preview:
     "構成が変更されたため、履歴を開き直して復元内容を確認する必要がある。",
   revision_not_found: "指定されたタスクの履歴が見つからない。",

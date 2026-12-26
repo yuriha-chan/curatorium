@@ -75,9 +75,9 @@ with sync_playwright() as p:
                 return r.fulfill(status=200,content_type="application/x-ndjson",body="".join(json.dumps(x)+"\n" for x in frames))
             elif q["op"]=="models": result={"models":[]}
             elif q["op"]=="conversations": result=conversations
-            elif q["op"]=="conversation_create":
+            elif q["op"] in ("conversation_create", "distribution_merge_create"):
                 posted.append(q)
-                if q.get("task"):
+                if q["op"]=="distribution_merge_create":
                     conversations.append({"id":4,"title":q["title"]})
                     result=4
                 else: result=1
@@ -381,7 +381,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='エージェントで統合を提案',exact=True).click()
     expect(page.locator('.chat-view')).to_be_visible()
     created=posted[-1]
-    assert created['op']=='conversation_create'
+    assert created['op']=='distribution_merge_create'
     assert created['title']=='配信 community の統合'
     task=created['task']
     assert '"community"' in task and remotes[0]['commit'] in task

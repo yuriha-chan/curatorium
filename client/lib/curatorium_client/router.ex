@@ -151,6 +151,13 @@ defmodule CuratoriumClient.Router do
     end
   end
 
+  defp post(conn, "/api/chat", %{"op" => "distribution_merge_create", "title" => title, "task" => task})
+      when is_binary(title) and is_binary(task) do
+    request = %{"op" => "conversation_create", "title" => title, "task" => task,
+      "subtype" => "distribution-merge", "shell_subtype" => "distribution-merge"}
+    json(conn, IPC.request(:dialogue, auth_fields(conn, request)))
+  end
+
   defp post(conn, "/api/chat", %{"op" => op} = payload)
       when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "cancel", "workspace_list", "workspace_get", "workspace_put", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
     keys = case op do

@@ -90,6 +90,10 @@ def main():
         {"action": "privilege", "name": "integrator", "privileges": ["proposal:merge"]},
         {"action": "hooks", "targets": ["integrator"]},
     ])
+    changes.extend({
+        "action": "define_subtype", "type": name, "name": "distribution-merge",
+        "security": "Marks distribution conflict resolution and candidate submission. Adds no authority and does not receive administrator credentials.",
+    } for name in ("agent", "shell"))
     changes.extend({"action":"destroy_instance","name":name} for name in ("agent","shell"))
     changes.append({"action": "scheduler", "settings": {"decider": "decider", "targets": ["dialogue"], "minutes": 5}})
     args.output.parent.mkdir(parents=True, exist_ok=True)

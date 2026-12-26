@@ -237,7 +237,7 @@ function App() {
     selectConversation(id);
   };
   const proposeRemoteMerge = async (name: string, commit: string) => {
-    const id = await chat<number>("conversation_create", {
+    const id = await chat<number>("distribution_merge_create", {
       title: `配信 ${name} の統合`,
       task: remoteMergeTask(name, commit),
     });

@@ -77,7 +77,7 @@ defmodule Curatorium.Core do
         true = Policy.active?(cfg, "root")
         {:ok, cfg} = Policy.apply_change(cfg, %{"action" => "privilege", "name" => "root", "privileges" => Policy.privileges()})
         cfg = Enum.reduce(input["changes"], cfg, fn c, acc ->
-          true = c["action"] in ["access", "message_access", "scheduler", "privilege", "hooks", "instantiate", "destroy_instance"]
+          true = c["action"] in ["define_subtype", "access", "message_access", "scheduler", "privilege", "hooks", "instantiate", "destroy_instance"]
           {:ok, acc} = Policy.apply_change(acc, c)
           acc
         end)

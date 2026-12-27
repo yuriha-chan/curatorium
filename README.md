@@ -144,7 +144,7 @@ cat data/define-example.json # 管理画面の提案フォームに貼り付け�
 - `{"op":"propose","change":...}` : action固有のpropose privilegeが必要。
 - `{"op":"schedule_decision","nonce":"...","delivery":{"to":"task","body":...}}` : 登録済み決定タスクが受け取ったnonceを使用する。deliveryはnullでもよい。
 
-実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parentは省略可能で、自己の過去のイベントIDに限定する。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを記録時の表示用親IDの導出に使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。履歴（events_read）は `before`、stream（events_stream）は `after` を排他的IDカーソルとして指定する。両方とも `limit` でページ件数を指定できる（既定100件、最大1,000件）。履歴の返値は `{"items":[...],"next_before":...}` であり、next_beforeがnullならこれより前の記録はない。streamは昇順の配列である。Webは過去のページを追加取得でき、後続はSSEとして配信する。rootのauditも同じbefore、limit、next_beforeを使う（`bin/ctl.py audit --limit 100 --before 123`）。保存した履歴の自動削除は行わない。
+実行イベントは `{"op":"activity","title":"結果を検証中","state":"progress","parent":123}` で明示的に発行できる。parent は省略でき、通常は自己のイベント ID を使う。子エージェントの応答開始は、Manager が登録した依頼元の応答開始を参照できる。詳細は `metadata` に JSON オブジェクトとして付けられる。メッセージ送受信とサービス接続はフレームワークが本文を記録せずに内部メタデータとして保持する。実行イベント取得APIは明示的なactivityと構成変更だけを返し、内部通信レコードを記録時の表示用親IDの導出に使用する。events:readの保有者は `{"op":"events_read"}`、events:streamの保有者は `{"op":"events_stream","after":123}` で取得する。履歴（events_read）は `before`、stream（events_stream）は `after` を排他的IDカーソルとして指定する。両方とも `limit` でページ件数を指定できる（既定100件、最大1,000件）。履歴の返値は `{"items":[...],"next_before":...}` であり、next_beforeがnullならこれより前の記録はない。streamは昇順の配列である。Webは過去のページを追加取得でき、後続はSSEとして配信する。rootのauditも同じbefore、limit、next_beforeを使う（`bin/ctl.py audit --limit 100 --before 123`）。保存した履歴の自動削除は行わない。
 
 コンテナは `rpc("sleep")` で自分の休眠を申告できる。停止までの既定の猶予は60分。`rpc("sleep", now=True)` は停止猶予を省く。受信待ちメッセージや接続があると `sleep_busy` を返し、確立済みの中継が残る間は停止しない。休眠中でも認可済みのメッセージまたはサービス接続で起床する。管理者による停止とは異なり、登録と私有データを維持する。ホスト endpoint への直接入力は Core による起床を起こさない。申告する側は停止前に必要な状態を保存し、休眠後に Core を経由しない仕事を始めない。 停止判断前であれば、申告したコンテナは `rpc("cancel_sleep")` で申告を取り消せる。
 
@@ -175,7 +175,7 @@ PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
 
 認証の有効期間を管理者が指定する場合は、auth定義内の `auth_config.json` に正の秒数 `session_seconds`、`sudo_seconds`、`challenge_seconds` を明示する。短時間のsudo JWT、署名検証、セッションへの束縛、使い切りchallengeは維持される。指定がなければ既存の認証契約との互換性を保つ。
 
-対話がLLMへ返す各ツール結果は16,000 Unicode文字以内であり、この範囲に切り詰め通知を含める。超過した場合は部分結果であることと、focused read（対象ファイルの特定行を読む、検索範囲を絞る等）を促すメッセージを返す。会話のツール実行件数やコンテナ間RPCには同じ上限を適用しない。shellの既定実行期限は60秒で、ツール引数 `timeout_seconds` に正の有限秒数を指定すれば呼出しごとに変更できる。shellツールの `title` に処理内容を指定すると実行イベントにそのタイトルを表示する。例えば `{"title":"データを集計する","command":"python3 script.py","timeout_seconds":180}` は「データを集計する」のタイトルで180秒の期限を指定する。titleを省略した呼出しでは汎用のシェル実行タイトルを使用する。期限超過時は停止理由 `timeout` と、その時点までの標準出力・標準エラーが返る。
+対話がLLMへ返す各ツール結果は16,000 Unicode文字以内であり、この範囲に切り詰め通知を含める。超過した場合は部分結果であることと、focused read（対象ファイルの特定行を読む、検索範囲を絞る等）を促すメッセージを返す。会話のツール実行件数やコンテナ間RPCには同じ上限を適用しない。shellの既定実行期限は60秒で、ツール引数 `timeout_seconds` に正の有限秒数を指定すれば呼出しごとに変更できる。shellツールの `title` に処理内容を指定すると実行イベントにそのタイトルを表示する。例えば `{"title":"データを集計する","command":"python3 script.py","timeout_seconds":180}` は「データを集計する」のタイトルで180秒の期限を指定する。titleを省略した呼出しでは汎用のシェル実行タイトルを使用する。コマンド本文は実行イベントの詳細から読めるため、資格情報をコマンドに記述しない。期限超過時は停止理由 `timeout` と、その時点までの標準出力・標準エラーが返る。
 
 
 

@@ -962,13 +962,42 @@ input[type="range"] {
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--theme-line);
 }
+.event-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+}
 .event-toggle {
   border: 0;
   padding: 0;
   background: none;
   color: inherit;
+  font: inherit;
   font-weight: bold;
   text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.event-open {
+  flex: 1;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  cursor: pointer;
+}
+.event-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+.event-detail code {
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .event-children {

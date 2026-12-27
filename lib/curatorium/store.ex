@@ -59,15 +59,22 @@ defmodule Curatorium.Store do
     CREATE TABLE IF NOT EXISTS container_sleep (storage TEXT PRIMARY KEY, deadline INTEGER);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
-      kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT, execution_parent INTEGER, actor_title TEXT
+      kind TEXT NOT NULL, title TEXT, state TEXT NOT NULL, parent INTEGER, related TEXT, execution_parent INTEGER, actor_title TEXT,
+      metadata TEXT, actor_storage TEXT
     );
     CREATE INDEX IF NOT EXISTS events_actor ON events(actor,id);
     CREATE INDEX IF NOT EXISTS events_execution ON events(id) WHERE kind IN (#{@execution_kinds});
+    CREATE TABLE IF NOT EXISTS activity_parents (
+      storage TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(storage,event_id)
+    );
     CREATE TABLE IF NOT EXISTS shared_files (name TEXT PRIMARY KEY, contents TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK(id=1), last_at INTEGER NOT NULL, nonce TEXT, epoch INTEGER);
     INSERT OR IGNORE INTO schedule VALUES(1, 0, NULL, NULL);
     """)
-    unless Enum.any?(query(db, "PRAGMA table_info(events)"), fn row -> Enum.at(row, 1) == "actor_title" end), do: :ok = S.execute(db, "ALTER TABLE events ADD COLUMN actor_title TEXT")
+    event_columns = Enum.map(query(db, "PRAGMA table_info(events)"), &Enum.at(&1, 1))
+    for column <- ~w(actor_title metadata actor_storage), column not in event_columns do
+      :ok = S.execute(db, "ALTER TABLE events ADD COLUMN #{column} TEXT")
+    end
     db
   end
 
@@ -144,11 +151,12 @@ defmodule Curatorium.Store do
     end
   end
 
-  def event(db, actor, kind, title, state, parent, related, actor_title \\ nil) do
+  def event(db, actor, kind, title, state, parent, related, actor_title \\ nil, opts \\ []) do
     query(db, """
-    INSERT INTO events(at,actor,kind,title,state,parent,related,actor_title,execution_parent)
-    VALUES(?,?,?,?,?,?,?,?,(SELECT CASE WHEN kind IN (#{@execution_kinds}) THEN id ELSE execution_parent END FROM events WHERE id=?))
-    """, [System.system_time(:second), actor, kind, title, state, parent, related, actor_title, parent])
+    INSERT INTO events(at,actor,kind,title,state,parent,related,actor_title,metadata,actor_storage,execution_parent)
+    VALUES(?,?,?,?,?,?,?,?,?,?,(SELECT CASE WHEN kind IN (#{@execution_kinds}) THEN id ELSE execution_parent END FROM events WHERE id=?))
+    """, [System.system_time(:second), actor, kind, title, state, parent, related, actor_title,
+      if(opts[:metadata], do: Jason.encode!(opts[:metadata])), opts[:actor_storage], parent])
     [[id]] = query(db, "SELECT last_insert_rowid()")
     id
   end
@@ -162,7 +170,7 @@ defmodule Curatorium.Store do
   def events(db, before, limit) when limit in 1..@maximum_page_size do
     {where, args} = if before == nil, do: {"", []}, else: {" AND id<?", [before]}
     rows = query(db, """
-      SELECT id,at,actor,kind,title,state,execution_parent,related,actor_title FROM events
+      SELECT id,at,actor,kind,title,state,execution_parent,related,actor_title,metadata FROM events
       WHERE kind IN (#{@execution_kinds})#{where} ORDER BY id DESC LIMIT ?
       """, args ++ [limit + 1])
     {page, next_before} = descending_page(rows, limit)
@@ -171,15 +179,16 @@ defmodule Curatorium.Store do
 
   def events_after(db, after_id, limit) when limit in 1..@maximum_page_size do
     rows = query(db, """
-      SELECT id,at,actor,kind,title,state,execution_parent,related,actor_title FROM events
+      SELECT id,at,actor,kind,title,state,execution_parent,related,actor_title,metadata FROM events
       WHERE id>? AND kind IN (#{@execution_kinds}) ORDER BY id LIMIT ?
       """, [after_id, limit])
     Enum.map(rows, &execution_event/1)
   end
 
-  defp execution_event([id, at, actor, kind, title, state, parent, related, actor_title]) do
+  defp execution_event([id, at, actor, kind, title, state, parent, related, actor_title, metadata]) do
     %{"id" => id, "at" => at, "actor" => actor, "kind" => kind, "title" => title,
-      "state" => state, "parent" => parent, "related" => related, "actor_title" => actor_title}
+      "state" => state, "parent" => parent, "related" => related, "actor_title" => actor_title,
+      "metadata" => if(metadata, do: Jason.decode!(metadata))}
   end
 
   def audit_page(db, before, limit) when limit in 1..@maximum_page_size do

@@ -204,7 +204,7 @@ def distribution_merge_task(name, prepared):
     )
 
 
-def create(*, title=None, parent=None, project=None, share=False, context=None, files=None, task=None, selection=None, effort=None, events=None, fork_source=None, subtype=None, shell_subtype=None, distribution_merge=None):
+def create(*, title=None, parent=None, project=None, share=False, context=None, files=None, task=None, selection=None, effort=None, events=None, fork_source=None, subtype=None, shell_subtype=None, distribution_merge=None, response_parent=None):
     for value in (subtype, shell_subtype):
         if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", value)):
             raise ValueError("invalid_subtype")
@@ -248,7 +248,7 @@ def create(*, title=None, parent=None, project=None, share=False, context=None, 
         db.execute("UPDATE agents SET title=?, mounts=?, setup=? WHERE id=?",
                    (title or f"会話 {cid}",json.dumps(mounts),json.dumps(setup,ensure_ascii=False),cid))
         if task:
-            db.execute("INSERT INTO mailbox(target,message) VALUES(?,?)",(cid,json.dumps({"sender":parent["id"] if parent else None,"kind":"task","text":task},ensure_ascii=False)))
+            db.execute("INSERT INTO mailbox(target,message) VALUES(?,?)",(cid,json.dumps({"sender":parent["id"] if parent else None,"kind":"task","text":task,"response_parent":response_parent},ensure_ascii=False)))
     threading.Thread(target=provision,args=(cid,),daemon=True).start()
     return {"ok":cid}
 
@@ -264,7 +264,13 @@ def drain(cid):
             if not owner or owner["state"] == "creating" or (owner["state"] == "failed" and owner["setup"]):
                 return
             try:
-                reply = service(agent_name(cid),{"op":"deliver","delivery_id":pending["id"],**json.loads(pending["message"])})
+                message = json.loads(pending["message"])
+                parent = message.pop("response_parent", None)
+                if parent is not None and message["kind"] == "task" and owner["parent"] is not None and owner["parent"] == message["sender"]:
+                    link = rpc("activity_delegate", **{"from":agent_name(owner["parent"]), "to":agent_name(cid), "parent":parent})
+                    if link.get("ok") is True:
+                        message["response_parent"] = parent
+                reply = service(agent_name(cid),{"op":"deliver","delivery_id":pending["id"],**message})
                 if "ok" in reply:
                     with database() as db:
                         db.execute("DELETE FROM mailbox WHERE id=?",(pending["id"],))
@@ -354,7 +360,8 @@ def spawn(owner, request):
         prefs = result(service(agent_name(owner["id"]),{"op":"history"}))
     return create(title=request["title"],parent=owner,project=owner["project"],share=request.get("share_workspace",False),
                   context=context,files=files,task=request["task"],selection=request.get("selection",prefs["selection"]),
-                  effort=request.get("effort",prefs["effort"]),events=events,fork_source=fork_source,subtype=request.get("subtype"),shell_subtype=request.get("shell_subtype"))
+                  effort=request.get("effort",prefs["effort"]),events=events,fork_source=fork_source,subtype=request.get("subtype"),shell_subtype=request.get("shell_subtype"),
+                  response_parent=request.get("response_parent"))
 
 
 def copy_files(source,target):

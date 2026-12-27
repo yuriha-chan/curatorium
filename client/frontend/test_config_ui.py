@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
-import hashlib, os, shlex, json, base64
+import hashlib, os, shlex, json, base64, re, time
 base = Path(__file__).resolve().parent.parent / "priv" / "static"
 runtime = 'python'
 def definition(name,kind='task',endpoint=None):
@@ -36,8 +36,9 @@ files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1
 context_saves=[]
 workspace_paths=[]
 event_stream=[]
-def activity(id,title,state,parent=None,actor='dialogue'):
-    return dict(id=id,at=1700000000+id,actor=actor,kind='activity',title=title,state=state,parent=parent)
+at=int(time.time())-60
+def activity(id,title,state,parent=None,actor='dialogue',metadata=None):
+    return dict(id=id,at=at+id,actor=actor,kind='activity',title=title,state=state,parent=parent,metadata=metadata)
 def snapshot(name):
     return dict(manifest=defs[name]['manifest'],running=True,privileges=status['privileges'].get(name,[]),access=[x for x in status['access'] if x[0]==name],messages=[x for x in status['messages'] if name in x])
 with sync_playwright() as p:
@@ -54,11 +55,13 @@ with sync_playwright() as p:
         if path=='/api/session': result={'initialized':True,'authenticated':signed_in,'sudo':signed_in}
         elif path=='/api/events':
             older='before=2' in r.request.url
-            items=[activity(1,'Earlier activity','done')] if older else [
+            items=[dict(activity(1,'Earlier activity','done'),at=at-25*3600)] if older else [
                 activity(2,'Recent activity','start'),
-                activity(3,'Nested activity','done',parent=2,actor='shell'),
+                activity(3,'Nested activity','done',parent=2,actor='shell',metadata={'command':'python3 tool.py'}),
                 activity(4,'Agent activity','done',parent=2,actor='agent/a-1'),
-                *(activity(i,f'Activity {i}','done') for i in range(5,30)),
+                *(activity(i,f'Activity {i}','done') for i in range(5,28)),
+                activity(28,'Dialogue group','done'),
+                activity(29,'Same actor child','done',parent=28,actor='dialogue'),
             ]
             result={'items':items,'next_before':None if older else 2}
         elif path=='/api/events/stream':
@@ -399,13 +402,27 @@ with sync_playwright() as p:
     page.get_by_role('button',name='実行イベント',exact=True).click()
     events=page.locator('.event-list')
     rows=events.locator(':scope > .event')
+    expect(events.get_by_role('button',name='Agent activity',exact=True)).to_be_visible()
+    expect(events.get_by_role('button',name='Recent activity',exact=True)).not_to_be_visible()
+    page.get_by_text('エージェントのみ',exact=True).click()
     expect(rows.first).to_have_attribute('data-event-id','2')
-    expect(rows.last).to_have_attribute('data-event-id','29')
+    expect(rows.last).to_have_attribute('data-event-id','28')
     expect(rows.last).to_be_in_viewport()
     event=page.locator('[data-event-id="2"]')
-    toggle=event.get_by_role('button',name='Recent activity')
+    toggle=event.get_by_role('button',name='子イベントを表示')
     expect(event.get_by_text('実行中',exact=True)).to_be_visible()
     expect(event.get_by_text('Nested activity')).to_be_visible()
+    expect(page.locator('[data-event-id="3"]')).to_contain_text('shell')
+    child=page.locator('[data-event-id="29"]')
+    expect(child).to_contain_text('Same actor child')
+    expect(child).not_to_contain_text('dialogue')
+    expect(child.locator('.event-row')).to_contain_text(re.compile(r'\d{2}:\d{2}:\d{2}'))
+    page.locator('[data-event-id="3"]').get_by_role('button',name='Nested activity',exact=True).click()
+    expect(modal.get_by_role('heading',name='Nested activity',exact=True)).to_be_visible()
+    expect(modal).to_contain_text('shell')
+    expect(modal).to_contain_text('python3 tool.py')
+    modal.get_by_role('button',name='閉じる').click()
+    expect(modal).to_have_count(0)
     assert toggle.evaluate('(el) => getComputedStyle(el).color === getComputedStyle(el.parentElement).color')
     toggle.click()
     expect(toggle).to_have_attribute('aria-expanded','false')
@@ -423,13 +440,14 @@ with sync_playwright() as p:
     expect(dot).to_have_css('background-color',after)
     page.evaluate("document.documentElement.style.removeProperty('--theme-success-fg')")
     expect(event.get_by_text('Result saved',exact=True)).to_be_visible()
-    expect(event).to_contain_text('終了 ')
+    expect(event.locator('.event-row')).to_contain_text(re.compile(r'\d{2}:\d{2}:\d{2}- \(28秒\)'))
     expect(page.locator('[data-event-id="30"]')).to_have_count(0)
     expect(toggle).to_have_attribute('aria-expanded','false')
     toggle.click()
     expect(event.get_by_text('Nested activity')).to_be_visible()
     page.get_by_role('button',name='過去のイベントを取得').click()
     expect(rows.first).to_contain_text('Earlier activity')
+    expect(rows.first.locator('time')).not_to_have_text(re.compile(r'^\d{2}:\d{2}:\d{2}$'))
     page.get_by_text('エージェントのみ',exact=True).click()
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text('Agent activity')

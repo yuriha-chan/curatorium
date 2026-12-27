@@ -210,17 +210,32 @@ def waiting_ready():
             start_locked(active)
 
 
+def finish_response_event(parent, error):
+    if parent is None:
+        return
+    try:
+        rpc("activity", title="応答を中断" if error else "応答を完了",
+            state="error" if error else "done", parent=parent)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 def run(token, title, response_parent):
     cid = SCOPE["id"]
-    parent = None
+    with LOCK:
+        parent = STATE.get("response_event")
     outcome = None
     error = None
     try:
         report("running")
-        start = rpc("activity", title=title, state="start", parent=response_parent)
-        if response_parent is not None and start.get("error") == "activity_invalid_parent":
-            start = rpc("activity", title=title, state="start")
-        parent = start.get("ok")
+        if parent is None:
+            start = rpc("activity", title=title, state="start", parent=response_parent)
+            if response_parent is not None and start.get("error") == "activity_invalid_parent":
+                start = rpc("activity", title=title, state="start")
+            parent = start.get("ok")
+            if parent is not None:
+                with LOCK:
+                    update(response_event=parent)
         prefs = conversation.preferences(cid)
         route = service("llm", {"op":"resolve_model","selection":prefs["selection"]}, parent=parent, cancellation=token)
         if "error" in route:
@@ -288,13 +303,10 @@ def run(token, title, response_parent):
                 start_locked(STATE["active"])
                 continuing = True
             else:
+                finish_response_event(parent, error)
                 update(state="failed" if error and error != "generation_cancelled" else "cancelled" if error else "idle",
                        last_id=STATE["active"], result=result, active=None, activity="", partial="", waiting=None, question=None,
-                       response_parent=None)
-    try:
-        rpc("activity", title="メッセージ待ち" if wait else "応答を完了" if not error else "応答を中断", state="error" if error else "done", parent=parent)
-    except (OSError, ValueError, RuntimeError):
-        pass
+                       response_parent=None, response_event=None)
     if continuing:
         return
     if wait:
@@ -489,8 +501,9 @@ def handle_request(request, client):
                 TOKEN.cancel()
                 return {"ok":True}
             conversation.append(cid, {"role":"error","content":"generation_cancelled"})
+            finish_response_event(STATE.get("response_event"), "generation_cancelled")
             update(state="cancelled", last_id=STATE["active"], result={"error":"generation_cancelled"},
-                   active=None, waiting=None, question=None, activity="", partial="", response_parent=None)
+                   active=None, waiting=None, question=None, activity="", partial="", response_parent=None, response_event=None)
         report("cancelled", result={"error":"generation_cancelled"})
         return {"ok":True}
     return {"error":"unknown_operation"}
@@ -508,7 +521,9 @@ if __name__ == "__main__":
                 if STATE.get("partial"):
                     conversation.append(SCOPE["id"], {"role":"assistant","content":STATE["partial"]})
                 conversation.append(SCOPE["id"], {"role":"error","content":"generation_interrupted"})
-                update(state="failed",last_id=STATE["active"],result={"error":"generation_interrupted"}, active=None, activity="", partial="", response_parent=None)
+                finish_response_event(STATE.get("response_event"), "generation_interrupted")
+                update(state="failed",last_id=STATE["active"],result={"error":"generation_interrupted"},
+                       active=None, activity="", partial="", response_parent=None, response_event=None)
         if STATE["state"] == "waiting":
             threading.Thread(target=waiting_ready, daemon=True).start()
         else:

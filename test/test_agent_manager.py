@@ -212,6 +212,65 @@ class AgentManagerTest(unittest.TestCase):
                 self.assertEqual(delivered[0]["sender"],2)
                 self.assertIn("continue",json.dumps(runs[-1]))
 
+    def test_waiting_for_child_report_keeps_one_response_event_until_completion(self):
+        source = {"type": "agent-manager", "instance": "default"}
+        state = {"state": "idle", "active": None, "inbox": 0, "seen": 0, "partial": "", "activity": ""}
+        events, model_parents, results = [], [], []
+        waiting, finished = threading.Event(), threading.Event()
+
+        def core(op, **request):
+            if op == "activity":
+                event_id = len(events) + 1
+                events.append({"id": event_id, **request})
+                return {"ok": event_id}
+            return {"ok": {}}
+
+        def service(target, request, *, parent=None, **kwargs):
+            if target == "llm" and request["op"] == "resolve_model":
+                model_parents.append(parent)
+                return {"ok": {"provider": "test", "model": "m", "context": "route"}}
+            if target == "agent-manager" and request["op"] == "agents":
+                return {"ok": [{"id": 2, "relation": "child", "state": "idle"}]}
+            if target == "agent-manager" and request["op"] == "report":
+                if request["state"] == "waiting":
+                    waiting.set()
+                if request.get("result") is not None:
+                    results.append(request["result"])
+                    finished.set()
+            return {"ok": True}
+
+        def turn(read_inputs, *args, **kwargs):
+            inputs = read_inputs()
+            if "child findings" not in json.dumps(inputs):
+                return {"waiting": {"kind": "children", "agents": [2]}}
+            return {"ok": {"text": "response complete"}}
+
+        with tempfile.TemporaryDirectory() as path, \
+             patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), \
+             patch.object(workspace, "ROOT", path), \
+             patch.multiple(agent, IDENTITY=Path(path, "identity.json"), RUN=Path(path, "run.json"),
+                            SCOPE=None, STATE=state, TOKEN=None), \
+             patch.object(agent, "rpc", side_effect=core), patch.object(agent, "service", side_effect=service), \
+             patch.object(agent, "dialogue_turn", side_effect=turn):
+            scope = {"id": 1, "default_context": "!messages[1-]\n"}
+            workspace.write_file(conversation.context_path(1), scope["default_context"].encode())
+            self.assertEqual(agent.handle(source, {"op": "initialize", "scope": scope}), {"ok": True})
+            self.assertEqual(agent.handle(source, {"op": "deliver", "delivery_id": 1, "sender": 3,
+                                                  "kind": "task", "text": "Review the findings"}), {"ok": True})
+            self.assertTrue(waiting.wait(3))
+            lifecycle = [event for event in events if event["state"] in ("start", "done", "error")]
+            self.assertEqual([event["state"] for event in lifecycle], ["start"])
+            response = lifecycle[0]["id"]
+
+            self.assertEqual(agent.handle(source, {"op": "deliver", "delivery_id": 2, "sender": 2,
+                                                  "kind": "result", "text": "child findings"}), {"ok": True})
+            self.assertTrue(finished.wait(3))
+            self.assertEqual(results[0].get("ok", {}).get("text"), "response complete")
+            self.assertEqual(model_parents, [response, response])
+            terminal = [(event["state"], event.get("parent")) for event in events
+                        if event["state"] in ("start", "done", "error")]
+            self.assertEqual(terminal, [("start", None), ("done", response)])
+
     def test_nudge_and_tool_dispatch_scope(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
             cid=conversation.create(initial="!messages[1-]\n!runningSubagents\n")

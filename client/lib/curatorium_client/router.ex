@@ -4,6 +4,21 @@ defmodule CuratoriumClient.Router do
 
   @session "__Host-curatorium-session"
   @sudo "__Host-curatorium-sudo"
+  @brand_assets %{
+    "/icon-192.png" => "image/png",
+    "/icon-512.png" => "image/png",
+    "/favicon.svg" => "image/svg+xml",
+    "/favicon-32.png" => "image/png",
+    "/apple-touch-icon.png" => "image/png",
+    "/icons/app.svg" => "image/svg+xml",
+    "/icons/traced-64.png" => "image/png",
+    "/icons/traced-128.png" => "image/png",
+    "/icons/traced-192.png" => "image/png",
+    "/icons/traced-512.png" => "image/png",
+    "/icons/traced-1024.png" => "image/png",
+    "/loading-128.webp" => "image/webp",
+    "/loading-256.webp" => "image/webp"
+  }
   @auth %{
     "status" => [], "logout" => [], "register_begin" => ["password"],
     "register_finish" => ["id", "credential"], "login_begin" => [],
@@ -50,9 +65,9 @@ defmodule CuratoriumClient.Router do
     |> send_file(200, Path.join(static_dir(), "manifest.webmanifest"))
   end
 
-  defp route(%{method: "GET", request_path: path} = conn) when path in ["/icon-192.png", "/icon-512.png"] do
+  defp route(%{method: "GET", request_path: path} = conn) when is_map_key(@brand_assets, path) do
     conn
-    |> put_resp_content_type("image/png", nil)
+    |> put_resp_content_type(Map.fetch!(@brand_assets, path), nil)
     |> send_file(200, Path.join(static_dir(), String.trim_leading(path, "/")))
   end
 

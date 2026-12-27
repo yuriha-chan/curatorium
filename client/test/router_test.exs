@@ -33,15 +33,23 @@ defmodule CuratoriumClient.RouterTest do
     assert get_resp_header(worker, "content-security-policy") == ["default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'"]
   end
 
-  test "serves the installation metadata and its same-origin resources" do
+  test "serves installation metadata and branding from the same origin" do
     page = Router.call(conn(:get, "/"), [])
     assert page.resp_body =~ ~s(rel="manifest" href="/manifest.webmanifest")
+    assert page.resp_body =~ ~s(rel="icon" href="/favicon.svg")
+    assert page.resp_body =~ ~s(rel="icon" href="/favicon-32.png")
+    assert page.resp_body =~ ~s(rel="apple-touch-icon" href="/apple-touch-icon.png")
 
     for {path, type} <- [
           {"/manifest.webmanifest", "application/manifest+json"},
           {"/service-worker.js", "text/javascript"},
           {"/icon-192.png", "image/png"},
-          {"/icon-512.png", "image/png"}
+          {"/icon-512.png", "image/png"},
+          {"/favicon.svg", "image/svg+xml"},
+          {"/favicon-32.png", "image/png"},
+          {"/apple-touch-icon.png", "image/png"},
+          {"/loading-128.webp", "image/webp"},
+          {"/loading-256.webp", "image/webp"}
         ] do
       c = Router.call(conn(:get, path), [])
       assert c.status == 200

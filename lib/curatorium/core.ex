@@ -465,15 +465,13 @@ defmodule Curatorium.Core do
     {result, s}
   end
 
-  defp rpc(s, "agent-manager", %{"op" => "activity_delegate", "from" => from, "to" => to, "parent" => id}) do
-    with true <- Store.cursor?(id) and id > 0 and from != to,
-         %{"type" => "agent", "storage" => owner} <- s.cfg["containers"][from],
-         %{"type" => "agent", "storage" => recipient} <- s.cfg["containers"][to],
-         [[^id]] <- Store.query(s.db,
-           "SELECT id FROM events WHERE id=? AND actor=? AND actor_storage=? AND kind='activity' AND state='start'",
-           [id, from, owner]) do
+  defp rpc(s, name, %{"op" => "activity_allow_child", "parent" => id, "to" => target}) do
+    storage = s.cfg["containers"][name]["storage"]
+    with true <- Store.cursor?(id) and id > 0,
+         %{"storage" => recipient} <- Map.get(s.cfg["containers"], Policy.target(target)),
+         [[^id]] <- Store.query(s.db, "SELECT id FROM events WHERE id=? AND actor=? AND actor_storage=?", [id, name, storage]) do
       Store.query(s.db, "INSERT OR IGNORE INTO activity_parents(storage,event_id) VALUES(?,?)", [recipient, id])
-      {ok(true), s}
+      {ok(), s}
     else
       _ -> {err("activity_invalid_parent"), s}
     end
@@ -488,7 +486,7 @@ defmodule Curatorium.Core do
     cond do
       metadata != nil and not is_map(metadata) -> {err("activity_invalid_metadata"), s}
       id == nil or own_parent(s, name, id) != nil or
-          (state == "start" and Store.cursor?(id) and
+          (Store.cursor?(id) and
             Store.query(s.db, "SELECT event_id FROM activity_parents WHERE storage=? AND event_id=?", [storage, id]) == [[id]]) ->
         event = Store.event(s.db, name, "activity", title, state, id, nil, Policy.instance_title(container),
           metadata: metadata, actor_storage: storage)

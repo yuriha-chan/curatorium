@@ -1,4 +1,4 @@
-from sdk import service
+from sdk import rpc, service
 
 def tool(name, description, properties, required=()):
     return {"name":name, "description":description, "parameters":{"type":"object","properties":properties,"required":list(required),"additionalProperties":False}}
@@ -36,6 +36,19 @@ def dispatch(name, args, parent, cancellation, *, response_event=None):
                 return {"error":"invalid_wait"}
         return {"ok":{"wait":{"agents":ids or [], "kind":"children" if ids else "message"}}}
     request = {**args, "op":name}
-    if name == "spawn_agent" and response_event is not None:
-        request["response_parent"] = response_event
-    return service("agent-manager", request, parent=parent, cancellation=cancellation)
+    if name != "spawn_agent":
+        return service("agent-manager", request, parent=parent, cancellation=cancellation)
+    task = request.pop("task")
+    if not isinstance(task,str) or not task.strip():
+        return {"error":"invalid_task"}
+    prepared = service("agent-manager", request, parent=parent, cancellation=cancellation)
+    if "error" in prepared:
+        return prepared
+    child = prepared["ok"]
+    if response_event is not None:
+        allowed = rpc("activity_allow_child", parent=response_event, to=child["target"])
+        if "error" in allowed:
+            return allowed
+    assigned = service("agent-manager", {"op":"assign_task", "to":child["id"], "text":task,
+                       "response_parent":response_event}, parent=parent, cancellation=cancellation)
+    return assigned if "error" in assigned else {"ok":child["id"]}

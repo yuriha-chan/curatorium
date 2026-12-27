@@ -217,7 +217,10 @@ def run(token, title, response_parent):
     error = None
     try:
         report("running")
-        parent = rpc("activity", title=title, state="start", parent=response_parent).get("ok")
+        start = rpc("activity", title=title, state="start", parent=response_parent)
+        if response_parent is not None and start.get("error") == "activity_invalid_parent":
+            start = rpc("activity", title=title, state="start")
+        parent = start.get("ok")
         prefs = conversation.preferences(cid)
         route = service("llm", {"op":"resolve_model","selection":prefs["selection"]}, parent=parent, cancellation=token)
         if "error" in route:

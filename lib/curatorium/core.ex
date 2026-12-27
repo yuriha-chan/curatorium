@@ -1249,7 +1249,7 @@ defmodule Curatorium.Core do
   defp prune_sleep(s, cfg) do
     for {name, d} <- s.cfg["containers"], Map.has_key?(s[:sleep] || %{}, d["storage"]) do
       next = cfg["containers"][name]
-      if not (next && next["running"] && next["storage"] == d["storage"] && next["generation"] == d["generation"]) do
+      unless next && next["running"] && next["storage"] == d["storage"] && next["generation"] == d["generation"] do
         Store.query(s.db, "DELETE FROM container_sleep WHERE storage=?", [d["storage"]])
       end
     end

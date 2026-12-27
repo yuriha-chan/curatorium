@@ -69,7 +69,8 @@ defmodule Curatorium.InstanceBuildTest do
     assert {:reply, %{"error" => "instance_management_denied"}, ^initial} = rpc.(initial, "shell/b", request)
     assert {:reply, %{"ok" => %{"epoch" => 1}}, created} = rpc.(initial, "worker/a", request)
     assert Policy.active?(created.cfg, "shell/c")
-    assert {:reply, %{"ok" => %{"epoch" => 2}}, deleted} = rpc.(created, "worker/a", %{"op" => "destroy_instance", "name" => "shell/c"})
+    assert {:reply, %{"ok" => true}, sleeping} = rpc.(created, "shell/c", %{"op" => "sleep"})
+    assert {:reply, %{"ok" => %{"epoch" => 2}}, deleted} = rpc.(sleeping, "worker/a", %{"op" => "destroy_instance", "name" => "shell/c"})
     refute Policy.active?(deleted.cfg, "shell/c")
     assert map_size(deleted.cfg["retired"]) == 1
     Exqlite.Sqlite3.close(db)

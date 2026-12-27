@@ -52,6 +52,54 @@ class AgentManagerTest(unittest.TestCase):
             self.assertEqual(manager.handle(child_identity,{"op":"workspace_get","path":"anything"}),{"error":"unknown_operation"})
             self.assertEqual(manager.handle(child_identity,{"op":"shell","instance":"s-999","request":{"op":"run","command":"pwd"}}),{"error":"shell_denied"})
 
+    def test_spawn_delivers_work_linked_to_the_parent_response(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(manager, "DB", Path(path, "registry.sqlite3")), \
+             patch.object(workspace, "ROOT", path):
+            with patch.object(manager, "provision"):
+                parent = manager.create(title="Parent")["ok"]
+            source = {"type":"agent", "instance":f"a-{parent}", "scope":["basic"]}
+            instances, grants, deliveries = {}, set(), []
+            delivered = threading.Event()
+            delivery_lock = threading.RLock()
+
+            def wake(cid):
+                with delivery_lock:
+                    manager.drain(cid)
+
+            def framework(op, **request):
+                if op == "design_context":
+                    return {"ok":{"containers":{}, "runtime":instances.copy()}}
+                if op == "instantiate":
+                    instances[f'{request["type"]}/{request["instance"]}'] = "running"
+                    return {"ok":True}
+                return {"error":"unknown_operation"}
+
+            def allow(op, *, parent, to):
+                if op != "activity_allow_child" or to not in instances or parent != 101:
+                    return {"error":"activity_invalid_parent"}
+                grants.add((to, parent))
+                return {"ok":True}
+
+            def to_agent(target, request):
+                if request["op"] == "history":
+                    return {"ok":{"selection":None, "effort":None}}
+                if request["op"] == "deliver":
+                    reference = request.get("response_parent")
+                    deliveries.append((target, request["sender"], request["kind"], request["text"],
+                                       reference if (target, reference) in grants else None))
+                    delivered.set()
+                return {"ok":True}
+
+            with patch.object(manager, "rpc", side_effect=framework), patch.object(manager, "service", side_effect=to_agent), \
+                 patch.object(manager, "kick", side_effect=wake), patch.object(agent_tools, "rpc", side_effect=allow), \
+                 patch.object(agent_tools, "service", side_effect=lambda target, request, **_: manager.handle(source, request)):
+                reply = agent_tools.dispatch("spawn_agent", {"title":"Child", "task":"Inspect"},
+                                             102, None, response_event=101)
+                self.assertIn("ok", reply)
+                self.assertTrue(delivered.wait(3))
+                with delivery_lock:
+                    self.assertEqual(deliveries, [(manager.agent_name(reply["ok"]), parent, "task", "Inspect", 101)])
+
     def test_conversation_starts_with_default_title_and_can_be_renamed(self):
         with tempfile.TemporaryDirectory() as path, patch.object(manager,"DB",Path(path,"registry.sqlite3")), patch.object(workspace,"ROOT",path), patch.object(manager,"provision"):
             user = {"type":"dialogue","instance":"default","id":"generation","scope":["admin"]}
@@ -163,6 +211,65 @@ class AgentManagerTest(unittest.TestCase):
                 self.assertEqual(len(delivered),1)
                 self.assertEqual(delivered[0]["sender"],2)
                 self.assertIn("continue",json.dumps(runs[-1]))
+
+    def test_waiting_for_child_report_keeps_one_response_event_until_completion(self):
+        source = {"type": "agent-manager", "instance": "default"}
+        state = {"state": "idle", "active": None, "inbox": 0, "seen": 0, "partial": "", "activity": ""}
+        events, model_parents, results = [], [], []
+        waiting, finished = threading.Event(), threading.Event()
+
+        def core(op, **request):
+            if op == "activity":
+                event_id = len(events) + 1
+                events.append({"id": event_id, **request})
+                return {"ok": event_id}
+            return {"ok": {}}
+
+        def service(target, request, *, parent=None, **kwargs):
+            if target == "llm" and request["op"] == "resolve_model":
+                model_parents.append(parent)
+                return {"ok": {"provider": "test", "model": "m", "context": "route"}}
+            if target == "agent-manager" and request["op"] == "agents":
+                return {"ok": [{"id": 2, "relation": "child", "state": "idle"}]}
+            if target == "agent-manager" and request["op"] == "report":
+                if request["state"] == "waiting":
+                    waiting.set()
+                if request.get("result") is not None:
+                    results.append(request["result"])
+                    finished.set()
+            return {"ok": True}
+
+        def turn(read_inputs, *args, **kwargs):
+            inputs = read_inputs()
+            if "child findings" not in json.dumps(inputs):
+                return {"waiting": {"kind": "children", "agents": [2]}}
+            return {"ok": {"text": "response complete"}}
+
+        with tempfile.TemporaryDirectory() as path, \
+             patch.object(conversation, "DATABASE", Path(path, "history.sqlite3")), \
+             patch.object(workspace, "ROOT", path), \
+             patch.multiple(agent, IDENTITY=Path(path, "identity.json"), RUN=Path(path, "run.json"),
+                            SCOPE=None, STATE=state, TOKEN=None), \
+             patch.object(agent, "rpc", side_effect=core), patch.object(agent, "service", side_effect=service), \
+             patch.object(agent, "dialogue_turn", side_effect=turn):
+            scope = {"id": 1, "default_context": "!messages[1-]\n"}
+            workspace.write_file(conversation.context_path(1), scope["default_context"].encode())
+            self.assertEqual(agent.handle(source, {"op": "initialize", "scope": scope}), {"ok": True})
+            self.assertEqual(agent.handle(source, {"op": "deliver", "delivery_id": 1, "sender": 3,
+                                                  "kind": "task", "text": "Review the findings"}), {"ok": True})
+            self.assertTrue(waiting.wait(3))
+            lifecycle = [event for event in events if event["state"] in ("start", "done", "error")]
+            self.assertEqual([event["state"] for event in lifecycle], ["start"])
+            response = lifecycle[0]["id"]
+
+            self.assertEqual(agent.handle(source, {"op": "deliver", "delivery_id": 2, "sender": 2,
+                                                  "kind": "result", "text": "child findings"}), {"ok": True})
+            self.assertTrue(finished.wait(3))
+            self.assertEqual(results[0].get("ok", {}).get("text"), "response complete")
+            self.assertEqual(model_parents, [response, response])
+            terminal = [(event["state"], event.get("parent")) for event in events
+                        if event["state"] in ("start", "done", "error")]
+            self.assertEqual(terminal, [("start", None), ("done", response)])
 
     def test_nudge_and_tool_dispatch_scope(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):

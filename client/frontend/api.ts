@@ -46,6 +46,7 @@ export type ExecutionEvent = {
   state: string;
   parent: number | null;
   related?: string | null;
+  metadata?: Record<string, unknown> | null;
 };
 
 const errorLabels: Record<string, string> = {

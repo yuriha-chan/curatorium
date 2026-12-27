@@ -1,7 +1,18 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import { localTime, type ExecutionEvent } from "./api";
+import type { ExecutionEvent } from "./api";
+import { Time, TimeSpan } from "./event-time";
 import type { useEvents } from "./event-state";
-import { Action, Empty, Panel, Refresh, Status, Toggle, useUI } from "./ui";
+import {
+  Action,
+  Empty,
+  Field,
+  Modal,
+  Panel,
+  Refresh,
+  Status,
+  Toggle,
+  useUI,
+} from "./ui";
 
 const labels: Record<string, string> = {
   change_proposed: "構成変更を提案",
@@ -52,7 +63,8 @@ export function Events({
   active: boolean;
 }) {
   const { items, before, status, refresh, older } = state;
-  const [agentOnly, setAgentOnly] = useState(false);
+  const [agentOnly, setAgentOnly] = useState(true);
+  const [selected, setSelected] = useState<number | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const followEnd = useRef(true);
   useLayoutEffect(() => {
@@ -65,11 +77,25 @@ export function Events({
   const { entries, roots } = eventEntries(
     agentOnly ? items.filter((item) => item.actor.startsWith("agent/")) : items,
   );
+  const now = Date.now() / 1000;
   const components = new Map<number, ReactElement>();
   for (const [id, entry] of [...entries].reverse()) {
     const children = entry.children.map((childId) => components.get(childId));
-    components.set(id, <Event key={id} entry={entry} children={children} />);
+    components.set(
+      id,
+      <Event
+        key={id}
+        entry={entry}
+        parentActor={
+          entry.parent == null ? undefined : entries.get(entry.parent)?.actor
+        }
+        now={now}
+        select={setSelected}
+        children={children}
+      />,
+    );
   }
+  const detail = selected === null ? undefined : entries.get(selected);
   return (
     <Panel
       title="実行イベント"
@@ -88,63 +114,83 @@ export function Events({
         ref={list}
         onScroll={(e) => {
           const node = e.currentTarget;
-          followEnd.current = node.scrollHeight - node.clientHeight - node.scrollTop < 2;
+          followEnd.current =
+            node.scrollHeight - node.clientHeight - node.scrollTop < 2;
         }}
       >
         {before !== null && <Action run={older}>過去のイベントを取得</Action>}
         {roots.length ? (
           roots.map((id) => components.get(id))
         ) : (
-          <Empty>{agentOnly ? "エージェントの実行イベントはない。" : "実行イベントはない。"}</Empty>
+          <Empty>
+            {agentOnly
+              ? "エージェントの実行イベントはない。"
+              : "実行イベントはない。"}
+          </Empty>
         )}
       </div>
+      {detail && (
+        <EventDetail entry={detail} now={now} close={() => setSelected(null)} />
+      )}
     </Panel>
   );
 }
 
 function Event({
   entry,
+  parentActor,
+  now,
+  select,
   children,
 }: {
   entry: EventEntry;
+  parentActor?: string;
+  now: number;
+  select: (id: number) => void;
   children: (ReactElement | undefined)[];
 }) {
   const { proposal } = useUI();
   const { end } = entry;
   const state = end?.state ?? entry.state;
   const title = entry.title ?? labels[entry.kind] ?? entry.kind;
-  const [open, setOpen] = useState(true);
+
+  const [expanded, setExpanded] = useState(true);
   return (
     <div className="event" data-event-id={entry.id}>
       <div className="event-row">
         <span className={"event-dot " + (state ?? "")} />
         <div className="grow">
-          {children.length ? (
+          <div className="event-heading">
+            {children.length > 0 && (
+              <button
+                type="button"
+                className="event-toggle"
+                aria-expanded={expanded}
+                aria-label="子イベントを表示"
+                onClick={() => setExpanded(!expanded)}
+              >
+                <span aria-hidden="true">{expanded ? "⌄" : "›"}</span>
+              </button>
+            )}
             <button
               type="button"
-              className="event-toggle"
-              aria-expanded={open}
-              onClick={() => setOpen(!open)}
+              className="event-open"
+              onClick={() => select(entry.id)}
             >
-              <span aria-hidden="true">{open ? "⌄" : "›"}</span> {title}
+              <strong>{title}</strong>
             </button>
-          ) : (
-            <strong>{title}</strong>
-          )}
+          </div>
           <small>
             {[
-              entry.actor_title
-                ? `${entry.actor_title} (${entry.actor})`
-                : entry.actor,
+              parentActor !== entry.actor ? eventActor(entry) : null,
               entry.related,
               end?.related !== entry.related ? end?.related : null,
-              entry.state === "start"
-                ? `開始 ${localTime(entry.at)}`
-                : localTime(entry.at),
-              end && `終了 ${localTime(end.at)}`,
             ]
               .filter(Boolean)
-              .join(" · ")}
+              .map((label, index) => (
+                <span key={index}>{label} · </span>
+              ))}
+            <EventTime entry={entry} reference={now} />
           </small>
           {end?.title && end.title !== title && <small>{end.title}</small>}
           {entry.kind === "change_proposed" && entry.related && (
@@ -161,16 +207,85 @@ function Event({
         {state && (
           <Status
             tone={
-              state === "error" ? "danger" : state === "done" ? "success" : "neutral"
+              state === "error"
+                ? "danger"
+                : state === "done"
+                  ? "success"
+                  : "neutral"
             }
           >
             {stateLabels[state] ?? state}
           </Status>
         )}
       </div>
-      {open && children.length > 0 && (
+      {expanded && children.length > 0 && (
         <div className="event-children">{children}</div>
       )}
     </div>
+  );
+}
+
+function eventActor(entry: EventEntry) {
+  return entry.actor_title
+    ? `${entry.actor_title} (${entry.actor})`
+    : entry.actor;
+}
+
+function EventTime({
+  entry,
+  reference,
+}: {
+  entry: EventEntry;
+  reference: number;
+}) {
+  if (entry.end || entry.state === "start" || entry.state === "progress")
+    return (
+      <TimeSpan start={entry.at} end={entry.end?.at} reference={reference} />
+    );
+  return <Time at={entry.at} reference={reference} />;
+}
+
+function commandOf(event: ExecutionEvent | undefined) {
+  const command = event?.metadata?.command;
+  return typeof command === "string" ? command : null;
+}
+
+function EventDetail({
+  entry,
+  now,
+  close,
+}: {
+  entry: EventEntry;
+  now: number;
+  close: () => void;
+}) {
+  const { end } = entry;
+  const state = end?.state ?? entry.state;
+  const title = entry.title ?? labels[entry.kind] ?? entry.kind;
+  const command = commandOf(entry) ?? commandOf(end);
+  return (
+    <Modal title={title} close={close} wide>
+      <div className="event-detail">
+        {state && <Field label="状態">{stateLabels[state] ?? state}</Field>}
+        <Field label="時刻">
+          <EventTime entry={entry} reference={now} />
+        </Field>
+        {end && (
+          <Field label="終了時刻">
+            <Time at={end.at} reference={now} />
+          </Field>
+        )}
+        <Field label="主体">{eventActor(entry)}</Field>
+        {entry.related && <Field label="関連">{entry.related}</Field>}
+        {end?.title && end.title !== title && (
+          <Field label="終了時の名前">{end.title}</Field>
+        )}
+        {command !== null && (
+          <Field label="コマンド">
+            <code>{command}</code>
+          </Field>
+        )}
+      </div>
+    </Modal>
   );
 }

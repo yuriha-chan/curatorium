@@ -241,6 +241,7 @@ defmodule Curatorium.Core do
     end
   end
   def handle_info({:instance_removed, epoch, storage, :ok}, s) when epoch == s.epoch do
+    Store.query(s.db, "DELETE FROM activity_parents WHERE storage=?", [storage])
     cfg = Map.update!(s.cfg, "retired", &Map.delete(&1, storage))
     Store.query(s.db, "UPDATE config SET document=? WHERE id=1", [Jason.encode!(cfg)])
     {:noreply, %{s | cfg: cfg, runtime: %{s.runtime | status: Map.delete(s.runtime.status, "$retired/" <> storage)}}}
@@ -464,13 +465,33 @@ defmodule Curatorium.Core do
     {result, s}
   end
 
+  defp rpc(s, name, %{"op" => "activity_allow_child", "parent" => id, "to" => target}) do
+    storage = s.cfg["containers"][name]["storage"]
+    with true <- Store.cursor?(id) and id > 0,
+         %{"storage" => recipient} <- Map.get(s.cfg["containers"], Policy.target(target)),
+         [[^id]] <- Store.query(s.db, "SELECT id FROM events WHERE id=? AND actor=? AND actor_storage=?", [id, name, storage]) do
+      Store.query(s.db, "INSERT OR IGNORE INTO activity_parents(storage,event_id) VALUES(?,?)", [recipient, id])
+      {ok(), s}
+    else
+      _ -> {err("activity_invalid_parent"), s}
+    end
+  end
+
   defp rpc(s, name, %{"op" => "activity", "title" => title, "state" => state} = request)
       when is_binary(title) and title != "" and state in ["start", "progress", "done", "error"] do
-    parent = own_parent(s, name, request["parent"])
-    if request["parent"] == nil or parent != nil do
-      {ok(Store.event(s.db, name, "activity", title, state, parent, nil, Policy.instance_title(Policy.container(s.cfg, name)))), s}
-    else
-      {err("activity_invalid_parent"), s}
+    container = Policy.container(s.cfg, name)
+    storage = container["storage"]
+    id = request["parent"]
+    metadata = request["metadata"]
+    cond do
+      metadata != nil and not is_map(metadata) -> {err("activity_invalid_metadata"), s}
+      id == nil or own_parent(s, name, id) != nil or
+          (Store.cursor?(id) and
+            Store.query(s.db, "SELECT event_id FROM activity_parents WHERE storage=? AND event_id=?", [storage, id]) == [[id]]) ->
+        event = Store.event(s.db, name, "activity", title, state, id, nil, Policy.instance_title(container),
+          metadata: metadata, actor_storage: storage)
+        {ok(event), s}
+      true -> {err("activity_invalid_parent"), s}
     end
   end
 

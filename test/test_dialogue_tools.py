@@ -129,9 +129,9 @@ class DialogueToolsTest(unittest.TestCase):
         self.assertEqual(service.call_args_list[2].args, ("agent-manager", {"op":"shell","request":{"op":"run","command":"sleep 1","timeout_seconds":0.2,"title":timed_title}}))
         self.assertEqual(service.call_args_list[2].kwargs, {"parent": 4})
         self.assertEqual([x.kwargs for x in rpc.call_args_list], [
-            {"title": title, "state": "start", "parent": 1},
+            {"title": title, "state": "start", "parent": 1, "metadata": {"command": "printf hello"}},
             {"title": title, "state": "done", "parent": 2},
-            {"title": timed_title, "state": "start", "parent": 1},
+            {"title": timed_title, "state": "start", "parent": 1, "metadata": {"command": "sleep 1"}},
             {"title": timed_title + "（タイムアウト）", "state": "error", "parent": 4},
         ])
 

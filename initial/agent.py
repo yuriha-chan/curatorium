@@ -174,7 +174,7 @@ def response_title(text):
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     if not line:
         return "対話に応答"
-    preview = line[:40] + ("…" if len(line) > 40 or "\n" in text.strip() else "")
+    preview = line[:12] + ("…" if len(line) > 12 or "\n" in text.strip() else "")
     return f"「{preview}」に応答"
 
 

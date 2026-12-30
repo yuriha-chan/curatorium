@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Group } from "@chakra-ui/react";
 import {
   Box as BoxIcon,
   GitPullRequest,
@@ -20,7 +21,6 @@ import {
   Check,
   Empty,
   Field,
-  Group,
   Modal,
   Notice,
   Panel,

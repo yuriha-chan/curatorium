@@ -9,7 +9,6 @@ import {
   Textarea,
   Progress,
   Switch,
-  Group,
   createSystem,
   defaultConfig,
   defineConfig,
@@ -129,7 +128,6 @@ export const UIContext = createContext<AppActions>({
   elevate: async () => {},
 });
 export const useUI = () => useContext(UIContext);
-export { Group };
 export function Action({
   run,
   children,

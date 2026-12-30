@@ -43,20 +43,18 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),7)
             self.assertEqual(agent.handle({"type":"agent","instance":"a-2"},{"op":"history"}),{"error":"denied"})
 
-    def test_fork_keeps_opening_message_and_appends_new_one(self):
+    def test_fork_keeps_context_prefix_and_adds_conversation_notice(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
             parent = conversation.create(initial="!messages[1-]\n")
             conversation.append(parent, {"role":"user","content":"hello"})
             exported = [conversation.portable_event(e) for e in conversation.history(parent)]
             child = conversation.create(initial="!messages[1-]\n", events=exported)
-            history = conversation.history(child)
-            self.assertEqual([e.get("kind") for e in history], ["conversation", None, "conversation"])
-            self.assertEqual(history[0]["content"], conversation.history(parent)[0]["content"])
-            self.assertIn(f'"conversation": {child}', history[-1]["content"])
             route = {"provider":"test","model":"m"}
             before = conversation.context_request(parent, route, "prompt")["input"]
             after = conversation.context_request(child, route, "prompt")["input"]
             self.assertEqual(after[:len(before)], before)
+            self.assertEqual(json.loads(after[-1]["content"].split("\n", 1)[1]),
+                             {"conversation": child, "context_file": "/shared/" + conversation.context_path(child)})
 
     def test_context_reload_usage_and_image_inputs(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):

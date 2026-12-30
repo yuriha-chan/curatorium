@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Group } from "@chakra-ui/react";
 import {
   Box as BoxIcon,
   GitPullRequest,
@@ -77,6 +78,7 @@ export default function Admin({
     [dialog, setDialog] = useState<DialogState | null>(null),
     [id, setId] = useState(""),
     [json, setJSON] = useState(""),
+    [instanceFilters, setInstanceFilters] = useState<Record<string, string>>({}),
     [draftOpen, setDraftOpen] = useState(true);
   const refresh = async () => {
     const s = await admin("status");
@@ -499,7 +501,16 @@ export default function Admin({
           <div className="container-grid">
             {Object.entries<Reply>(s.types)
               .sort(([a], [b]) => a.localeCompare(b))
-              .map(([name, d]) => (
+              .map(([name, d]) => {
+                const instances = Object.entries<Reply>(s.containers).filter(
+                  ([, i]) => i.type === name,
+                );
+                const filter = instanceFilters[name] ?? "all";
+                const shown =
+                  filter === "all"
+                    ? instances
+                    : instances.filter(([key]) => s.runtime?.[key] === filter);
+                return (
                 <article className="container-card" key={name}>
                   <div className="spread">
                     <button
@@ -607,9 +618,37 @@ export default function Admin({
                           </div>
                         );
                       })}
-                    {Object.entries<Reply>(s.containers)
-                      .filter(([, i]) => i.type === name)
-                      .map(([key, i]) => (
+                    <details className="instance-list">
+                      <summary>インスタンス ({instances.length})</summary>
+                      <Group
+                        attached
+                        className="instance-filter"
+                        role="group"
+                        aria-label="インスタンスの状態"
+                      >
+                        {(
+                          [
+                            ["running", "稼働中"],
+                            ["stopped", "停止中"],
+                            ["all", "全て"],
+                          ] as const
+                        ).map(([value, label]) => (
+                          <Action
+                            key={value}
+                            aria-pressed={filter === value}
+                            variant={filter === value ? "solid" : "outline"}
+                            run={() =>
+                              setInstanceFilters((f) => ({
+                                ...f,
+                                [name]: value,
+                              }))
+                            }
+                          >
+                            {label}
+                          </Action>
+                        ))}
+                      </Group>
+                      {shown.map(([key, i]) => (
                         <div className="instance-row" key={key}>
                           <div>
                             <strong>{i.title || i.instance}</strong>{i.title && <small>{i.instance}</small>}
@@ -680,6 +719,10 @@ export default function Admin({
                           )}
                         </div>
                       ))}
+                      {shown.length === 0 && (
+                        <Empty>該当するインスタンスはない。</Empty>
+                      )}
+                    </details>
                   </div>
                   <div className="actions">
                     <Action run={() => definition(name)}>定義</Action>
@@ -714,7 +757,8 @@ export default function Admin({
                       )}
                   </div>
                 </article>
-              ))}
+                );
+              })}
           </div>
         </Panel>
       )}

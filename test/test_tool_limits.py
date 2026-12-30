@@ -50,7 +50,7 @@ class ToolLimitsTest(unittest.TestCase):
                 self.assertEqual(len(outputs[0]["output"]), 16_000)
                 self.assertIn("Tool result truncated", outputs[0]["output"])
                 self.assertIn("focused read", outputs[0]["output"])
-                tag = conversation.tool_tag(2, 0)
+                tag = conversation.tool_tag(3, 0)
                 self.assertEqual(outputs[0]["output"], tag + dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(tag)))
             inference += 1
             if inference == 9:
@@ -73,7 +73,7 @@ class ToolLimitsTest(unittest.TestCase):
                 outcome = dialogue_tools.dialogue_turn(lambda: conversation.context_request(cid,ROUTE,"prompt"), ROUTE, {}, None,
                                                        on_event=lambda event: conversation.append(cid,event), on_update=lambda mid,event: conversation.update_event(cid,mid,event))
         self.assertEqual((inference, calls, outcome["ok"]["text"]), (9, 24, "done"))
-        self.assertEqual(outcome["ok"]["events"][0]["tool_batch"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(conversation.tool_tag(2, 0))))
+        self.assertEqual(outcome["ok"]["events"][0]["tool_batch"][0]["result"], dialogue_tools.tool_result_text({"ok": "x" * 120000}, 16_000 - len(conversation.tool_tag(3, 0))))
     def test_tool_text_budget_includes_notice_and_preserves_small_results(self):
         reply = {"ok": "日本語 tests"}
         self.assertEqual(dialogue_tools.tool_result_text(reply), json.dumps(reply, ensure_ascii=False))

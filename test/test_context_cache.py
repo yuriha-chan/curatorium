@@ -106,7 +106,7 @@ class ContextCacheTest(unittest.TestCase):
             self.assertEqual(second_input[:len(first_input) + len(native)], first_input + native)
             outputs = second_input[-2:]
             self.assertEqual([item["call_id"] for item in outputs], ["c1", "c2"])
-            self.assertTrue(outputs[0]["output"].startswith("[message 2 / tool 1]\n"))
+            self.assertTrue(outputs[0]["output"].startswith("[message 3 / tool 1]\n"))
             self.assertEqual(requests[0]["tools"], requests[1]["tools"])
             self.assertNotEqual(requests[0]["instructions"], requests[1]["instructions"])
             conversation.append(self.cid, {"role":"user","content":"Continue."})
@@ -114,16 +114,16 @@ class ContextCacheTest(unittest.TestCase):
             self.assertEqual(turn()["ok"]["text"], "Done again.")
         self.assertEqual(requests[2]["input"][:len(second_input)+len(normal)], second_input + normal)
         saved = conversation.history(self.cid)
-        self.assertEqual(saved[1]["native"]["items"], native)
-        self.assertEqual(saved[2]["native"]["items"], normal)
-        self.assertNotIn("native", conversation.portable_event(saved[2]))
+        self.assertEqual(saved[2]["native"]["items"], native)
+        self.assertEqual(saved[3]["native"]["items"], normal)
+        self.assertNotIn("native", conversation.portable_event(saved[3]))
 
         # The actual prefix changes, not merely the turn-scoped instructions.
         workspace.write_file("progress.md", b"Edited project data.")
         rebuilt = self.inputs()["input"]
         self.assertFalse(any(i.get("type") == "reasoning" for i in rebuilt))
         self.assertIn(call("c1"), rebuilt)
-        self.assertEqual(conversation.history(self.cid)[2]["native"]["items"], normal)
+        self.assertEqual(conversation.history(self.cid)[3]["native"]["items"], normal)
         compatible = llm.route_reference({"provider": "chatgpt", "model": "gpt-6.1"})
         self.assertNotIn("r3-encrypted", json.dumps(self.inputs(compatible)))
 

@@ -739,6 +739,16 @@ input[type="range"] {
   border-bottom: 1px solid var(--theme-line);
   padding: var(--s1) 0;
 }
+.instance-list > summary {
+  font-weight: 500;
+  color: var(--theme-muted);
+}
+.instance-row + .instance-list {
+  border-top: 1px solid var(--theme-line);
+}
+.instance-filter {
+  padding: var(--s1) 0;
+}
 .instance-row {
   display: flex;
   align-items: center;

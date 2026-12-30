@@ -16,8 +16,10 @@ status["subtypes"]={"shell":{
     "legacy":dict(security="legacy security",allow_privileges=[],deny_privileges=[],effective_security_models=[{"type":"shell","subtype":None,"security":"shell base security"},{"type":"shell","subtype":"legacy","security":"legacy security"}]),
 }}
 status["containers"]["shell/restricted-a"]=dict(running=True,generation='g1',kind='service',runtime='python',network=False,shared=False,endpoint=None,type='shell',instance='restricted-a',subtype='restricted',title='Restricted A',sleeping=True,allow_privileges=[],deny_privileges=[],workspace_allocation={'project':'ro'})
+status["containers"]["shell/stop-a"]=dict(running=False,generation='g1',kind='service',runtime='python',network=False,shared=False,endpoint=None,type='shell',instance='stop-a',subtype=None,title='Stopped A',sleeping=False,allow_privileges=[],deny_privileges=[],workspace_allocation={})
 status["containers"]["memory"]["sleeping"]=False
 status["runtime"]["shell/restricted-a"]="running"
+status["runtime"]["shell/stop-a"]="stopped"
 status["instance_access"]=[{"from":{"type":"shell","subtype":"restricted"},"to":{"type":"http"},"allow":True,"scope":["basic"]},{"from":{"type":"shell","subtype":"legacy"},"to":{"type":"http"},"allow":True,"scope":["basic"]}]
 
 proposals=[]
@@ -219,13 +221,31 @@ with sync_playwright() as p:
         expect(page.locator('.draft-bar')).to_be_visible()
     def tab(name):
         page.locator('.tabs').get_by_role('button',name=name,exact=True).click()
+    def instances(name):
+        details=row(name).locator('.instance-list')
+        if details.get_attribute('open') is None:
+            details.locator('summary').click()
+        return details
     def direct():
         page.locator('.draft-bar').get_by_role('button',name='直接適用').click()
         expect(page.locator('.global-notice')).to_contain_text('適用した')
-    sleeping=row('shell').locator('.instance-row').filter(has_text='Restricted A')
+    expect(row('dialogue').locator('.instance-row')).to_be_hidden()
+    expect(row('dialogue').locator('.instance-list').locator('summary')).to_contain_text('インスタンス (1)')
+    shell_instances=instances('shell')
+    sleeping=shell_instances.locator('.instance-row').filter(has_text='Restricted A')
     expect(sleeping.get_by_role('img',name='休眠中')).to_be_visible()
     expect(sleeping).to_contain_text('起動設定 · 稼働中')
-    expect(sleeping.get_by_role('button',name='停止')).to_be_visible()
+    expect(sleeping.get_by_role('button',name='停止',exact=True)).to_be_visible()
+    stopped=shell_instances.locator('.instance-row').filter(has_text='Stopped A')
+    expect(stopped).to_be_visible()
+    shell_instances.get_by_role('button',name='停止中',exact=True).click()
+    expect(stopped).to_be_visible()
+    expect(sleeping).not_to_be_visible()
+    shell_instances.get_by_role('button',name='稼働中',exact=True).click()
+    expect(sleeping).to_be_visible()
+    expect(stopped).not_to_be_visible()
+    shell_instances.get_by_role('button',name='全て',exact=True).click()
+    expect(stopped).to_be_visible()
     expect(row('memory').get_by_role('img',name='休眠中')).to_have_count(0)
     expect(row('dialogue').get_by_role('img',name='休眠中')).to_have_count(0)
     row('dialogue').get_by_role('button',name='定義',exact=True).click()
@@ -236,7 +256,7 @@ with sync_playwright() as p:
     modal.locator('summary').filter(has_text='helper.py').click()
     modal.locator('details').filter(has_text='helper.py').get_by_role('button',name='ファイルを削除').click()
     submit()
-    row('dialogue').get_by_role('button',name='停止').click()
+    instances('dialogue').get_by_role('button',name='停止',exact=True).click()
     submit()
     row('dialogue').get_by_role('button',name='権限',exact=True).click()
     modal.get_by_label('実行イベントの参照 (events:read)',exact=True).uncheck()
@@ -315,7 +335,7 @@ with sync_playwright() as p:
     tab('コンテナ')
     subtype=lambda name:row('shell').locator('.instance-row').filter(has_text=__import__('re').compile('^'+name))
     expect(subtype('restricted')).to_contain_text('サブタイプ · 許可 1')
-    expect(row('shell').locator('.instance-row').filter(has_text='Restricted A')).to_contain_text('サブタイプ: restricted')
+    expect(instances('shell').locator('.instance-row').filter(has_text='Restricted A')).to_contain_text('サブタイプ: restricted')
     expect(subtype('restricted').get_by_role('button',name='サブタイプを削除',exact=True)).to_be_disabled()
     row('shell').get_by_role('button',name='サブタイプを追加',exact=True).click()
     modal.get_by_label('サブタイプ名').fill('sandbox')
@@ -335,7 +355,7 @@ with sync_playwright() as p:
     modal.get_by_label('サブディレクトリ').fill('data')
     modal.get_by_label('許可').select_option('rw')
     submit()
-    expect(row('shell').locator('.instance-row').filter(has_text='runner')).to_contain_text('サブタイプ: sandbox')
+    expect(instances('shell').locator('.instance-row').filter(has_text='runner')).to_contain_text('サブタイプ: sandbox')
     subtype('restricted').get_by_role('button',name='サブタイプ権限',exact=True).click()
     for p in ['レビューの記録 (review)','管理用構成の参照 (inspect)','サブタイプ定義の承認 (approve:define_subtype)']:
         assert '許可' not in modal.get_by_label(p).locator('option').all_inner_texts()

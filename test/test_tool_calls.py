@@ -131,7 +131,7 @@ class NativeToolsTest(unittest.TestCase):
             self.assertNotIn("private-reasoning",json.dumps(switched))
             self.assertTrue(llm.valid_responses_input(switched))
             self.assertIn("Inspect.",json.dumps(switched))
-            workspace.write_file(conversation.context_path(cid),b"!messages[2-]\n")
+            workspace.write_file(conversation.context_path(cid),b"!messages[3-]\n")
             self.assertNotIn("Inspect.",json.dumps(conversation.context_request(cid,other,"prompt")["input"]))
 
     def test_model_route_change_and_context_retention(self):
@@ -148,7 +148,7 @@ class NativeToolsTest(unittest.TestCase):
             cid=conversation.create(initial="!messages[1-]\n!contextUsage\n")
             for n in range(26):
                 conversation.append(cid,{"role":"user","content":f"Request {n}"})
-            self.assertEqual(len(conversation.history(cid)),26)
+            self.assertEqual(len(conversation.history(cid)),27)
             self.assertIn("Request 25",json.dumps(conversation.context_request(cid,replacement,"prompt")["input"]))
 
     def test_protocol_routing_and_stateless_contract(self):

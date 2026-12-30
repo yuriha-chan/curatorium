@@ -35,13 +35,28 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(messages[2]["sender"], 6)
             inputs = conversation.context_request(1, {}, "prompt")["input"]
             self.assertEqual(inputs[-2]["role"], "user")
-            self.assertEqual(inputs[-2]["content"], "[message 4]\n[6 / message]\nagent report")
-            self.assertTrue(inputs[-1]["content"].startswith("[message 5]"))
+            self.assertEqual(inputs[-2]["content"], "[message 5]\n[6 / message]\nagent report")
+            self.assertTrue(inputs[-1]["content"].startswith("[message 6]"))
             agent.handle(manager,{"op":"conversation_settings","selection":{"provider":"chatgpt","model":"a"},"effort":"high"})
             self.assertEqual(agent.handle(manager,{"op":"history"})["ok"]["effort"],"high")
-            self.assertEqual(conversation.history(1)[0]["role"],"system")
-            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),6)
+            self.assertEqual(conversation.history(1)[1]["role"],"system")
+            self.assertEqual(conversation.append(1,{"role":"user","content":"next"}),7)
             self.assertEqual(agent.handle({"type":"agent","instance":"a-2"},{"op":"history"}),{"error":"denied"})
+
+    def test_fork_keeps_opening_message_and_appends_new_one(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
+            parent = conversation.create(initial="!messages[1-]\n")
+            conversation.append(parent, {"role":"user","content":"hello"})
+            exported = [conversation.portable_event(e) for e in conversation.history(parent)]
+            child = conversation.create(initial="!messages[1-]\n", events=exported)
+            history = conversation.history(child)
+            self.assertEqual([e.get("kind") for e in history], ["conversation", None, "conversation"])
+            self.assertEqual(history[0]["content"], conversation.history(parent)[0]["content"])
+            self.assertIn(f'"conversation": {child}', history[-1]["content"])
+            route = {"provider":"test","model":"m"}
+            before = conversation.context_request(parent, route, "prompt")["input"]
+            after = conversation.context_request(child, route, "prompt")["input"]
+            self.assertEqual(after[:len(before)], before)
 
     def test_context_reload_usage_and_image_inputs(self):
         with tempfile.TemporaryDirectory() as path, patch.object(conversation,"DATABASE",Path(path,"history.sqlite3")), patch.object(workspace,"ROOT",path):
@@ -62,14 +77,14 @@ class DialogueWorkflowTest(unittest.TestCase):
                 return {"ok":{"calls":[],"history":[],"text":"done","usage":{"input_tokens":100,"cached_tokens":None}}}
             def rewrite(*args,**kwargs):
                 workspace.write_file("context/summary.md",b"Immutable summary")
-                workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[2-]\n!contextUsage\n")
+                workspace.write_file(conversation.context_path(cid),b"@/shared/context/summary.md\n!messages[3-]\n!contextUsage\n")
                 return {"ok":"![image](/shared/attachment/sample.png)"}
             with patch.object(dialogue_tools,"service",side_effect=inference), patch.object(dialogue_tools,"call_tool",side_effect=rewrite), patch.object(dialogue_tools,"rpc",return_value={"ok":1}):
                 answer=dialogue_tools.dialogue_turn(lambda:conversation.context_request(cid,route,"prompt"),route,{},None,
                                                       on_event=lambda event:conversation.append(cid,event),on_update=lambda mid,event:conversation.update_event(cid,mid,event),on_usage=lambda usage:conversation.usage(cid,usage))
             self.assertEqual(answer["ok"]["text"],"done")
-            _, batch, _ = conversation.history(cid)
-            self.assertEqual(conversation.display_message(batch), {"id":2,"role":"assistant","content":"Checking the context."})
+            batch = next(e for e in conversation.history(cid) if "tool_batch" in e)
+            self.assertEqual(conversation.display_message(batch), {"id":3,"role":"assistant","content":"Checking the context."})
             self.assertIn("Checking the context.", json.dumps(observed[1]))
             import agent
             finished = {"active":None, "last_id":"turn", "result":{"ok":True}, "state":"idle",
@@ -78,7 +93,7 @@ class DialogueWorkflowTest(unittest.TestCase):
             with client, peer, patch.object(agent, "SCOPE", {"id":cid}), \
                  patch.object(agent, "STATE", finished), patch.object(agent, "cancel_on_disconnect"), \
                  patch.object(agent, "write") as write:
-                self.assertEqual(agent.watch({"request_id":"turn", "after_message":1}, client), {"ok":True})
+                self.assertEqual(agent.watch({"request_id":"turn", "after_message":2}, client), {"ok":True})
                 write.assert_called_once_with(client, {"event":"message", "message":conversation.display_message(batch)})
             self.assertIn("input_image",json.dumps(observed[0]))
             self.assertIn("Immutable summary",json.dumps(observed[1]))

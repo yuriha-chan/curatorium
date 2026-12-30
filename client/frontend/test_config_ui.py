@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
-import hashlib, os, shlex, json, base64, re, time
+import hashlib, os, shlex, json, base64, re, time, io, zipfile
 base = Path(__file__).resolve().parent.parent / "priv" / "static"
 runtime = 'python'
 def definition(name,kind='task',endpoint=None):
@@ -107,6 +107,15 @@ with sync_playwright() as p:
                     result={"directory":False,"size":len(files[path]),"modified":modified.get(path,500)}
                 else:
                     result={"directory":True,"modified":modified.get(path,500)}
+            elif q["op"]=="workspace_zip":
+                path=q["path"]
+                prefix=path+"/" if path else ""
+                buffer=io.BytesIO()
+                with zipfile.ZipFile(buffer,"w",zipfile.ZIP_DEFLATED) as archive:
+                    for name,data in files.items():
+                        if name.startswith(prefix):
+                            archive.writestr(name[len(prefix):],data)
+                result={"name":(path.split("/")[-1] if path else "shared")+".zip","data":base64.b64encode(buffer.getvalue()).decode()}
             elif q["op"]=="workspace_get":
                 workspace_gets.append(q["path"])
                 result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
@@ -654,6 +663,14 @@ with sync_playwright() as p:
     expect(modal).to_contain_text('この形式はダウンロードして確認する。')
     assert 'large.bin' in workspace_gets
     click('閉じる')
+    with page.expect_download() as zip_download:
+        page.get_by_role('button',name='ZIPでダウンロード',exact=True).click()
+    archive_download=zip_download.value
+    assert archive_download.suggested_filename=='shared.zip'
+    with zipfile.ZipFile(archive_download.path()) as archive:
+        assert archive.read('sample.txt')==b'hello'
+        assert archive.read('alpha.txt')==b'alpha'
+        assert archive.read('upload.bin')==b'\x00abc'
     history["active"]="another-generation"
     page.reload()
     expect(page.locator('#stop-chat')).to_be_visible()

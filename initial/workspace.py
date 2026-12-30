@@ -1,8 +1,11 @@
 import base64
+import io
 import json
 import os
 import secrets
 import stat
+import time
+import zipfile
 from contextlib import contextmanager
 
 ROOT = "/shared"
@@ -198,6 +201,46 @@ def copy_path(path, target):
         copy_entry(source_fd, source_name, target_fd, target_name)
 
 
+def zip_directory(path):
+    target_parts = parts(path)
+    name = (target_parts[-1] if target_parts else "shared") + ".zip"
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        def add_dir(fd, prefix):
+            for entry in sorted(os.listdir(fd)):
+                try:
+                    info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                relative = prefix + entry
+                if stat.S_ISDIR(info.st_mode):
+                    info_entry = zipfile.ZipInfo(relative + "/", time.localtime(info.st_mtime)[:6])
+                    info_entry.external_attr = (stat.S_IFDIR | 0o700) << 16
+                    archive.writestr(info_entry, b"")
+                    sub = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        add_dir(sub, relative + "/")
+                    finally:
+                        os.close(sub)
+                elif stat.S_ISREG(info.st_mode):
+                    info_entry = zipfile.ZipInfo(relative, time.localtime(info.st_mtime)[:6])
+                    info_entry.compress_type = zipfile.ZIP_DEFLATED
+                    info_entry.external_attr = (stat.S_IFREG | (info.st_mode & 0o777)) << 16
+                    file = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        with archive.open(info_entry, "w") as out:
+                            while True:
+                                chunk = os.read(file, 1024 * 1024)
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                    finally:
+                        os.close(file)
+        with directory(path) as fd:
+            add_dir(fd, "")
+    return {"name": name, "data": base64.b64encode(stream.getvalue()).decode("ascii")}
+
+
 def move_path(path, target):
     source_parts, target_parts = parts(path), parts(target)
     if not source_parts or not target_parts:
@@ -265,6 +308,8 @@ def operation(request):
             return {"ok": list_files(path)}
         if request["op"] == "workspace_stat":
             return {"ok": stat_entry(path)}
+        if request["op"] == "workspace_zip":
+            return {"ok": zip_directory(path)}
         if request["op"] == "workspace_get":
             return {"ok": {"name": file_path(path)[1], "data": base64.b64encode(read_file(path)).decode("ascii")}}
         if request["op"] == "workspace_put":

@@ -1,5 +1,8 @@
+import base64
+import io
 import json
 import socket
+import zipfile
 import sys
 import tempfile
 import threading
@@ -129,6 +132,11 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual([x["name"] for x in listing],["a.txt","sub"])
             self.assertTrue(all("modified" in x for x in listing))
             self.assertEqual(workspace.operation({"op":"workspace_stat","path":"folder/a.txt"})["ok"]["size"],5)
+            archive=workspace.operation({"op":"workspace_zip","path":"folder"})["ok"]
+            self.assertEqual(archive["name"],"folder.zip")
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(archive["data"]))) as contents:
+                self.assertEqual(contents.read("a.txt"),b"alpha")
+                self.assertEqual(contents.read("sub/b.txt"),b"beta")
             self.assertEqual(workspace.operation({"op":"workspace_copy","path":"folder","to":"copy"}),{"ok":True})
             self.assertEqual(workspace.read_file("copy/sub/b.txt"),b"beta")
             self.assertEqual(workspace.operation({"op":"workspace_copy","path":"copy","to":"copy/inner"})["error"],"workspace_operation_failed")

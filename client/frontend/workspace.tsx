@@ -9,6 +9,7 @@ import {
   MoveRight,
   Trash,
   Link,
+  Download,
 } from "lucide-react";
 import { chat, uploadFile, explain, localTime } from "./api";
 import {
@@ -132,6 +133,22 @@ export default function Workspace({
       setSelected([]);
     }
   };
+  const downloadZip = async () => {
+    const archive = await chat<{ name: string; data: string }>("workspace_zip", {
+      path,
+    });
+    const bytes = Uint8Array.from(atob(archive.data), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(
+      new Blob([bytes], { type: "application/zip" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = archive.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const openAction = (action: PendingAction["action"], entry: Entry) => {
     const source = join(path, entry.name);
     setPending({
@@ -169,6 +186,10 @@ export default function Workspace({
       actions={
         <>
           <Refresh run={() => setRefresh((i) => i + 1)} />
+          <Action run={downloadZip}>
+            <Download size={16} />
+            ZIPでダウンロード
+          </Action>
           <Action
             variant="solid"
             run={() => {

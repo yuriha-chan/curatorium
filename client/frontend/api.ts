@@ -349,6 +349,12 @@ export function uploadFile(
 
 export const chat = <T = any>(op: string, fields: Reply = {}) =>
   request<T>("/api/chat", { op, ...fields });
+export async function statShared(path: string) {
+  return await chat<{ directory: boolean; size?: number; modified?: number }>(
+    "workspace_stat",
+    { path: path.replace(/^\/shared\//, "") },
+  );
+}
 export async function readShared(path: string) {
   const d = await chat("workspace_get", {
     path: path.replace(/^\/shared\//, ""),

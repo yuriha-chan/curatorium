@@ -576,7 +576,7 @@ def user_operation(request, client):
     if op == "conversation_create":
         return create(title=request.get("title"),project=request.get("project"),task=request.get("task"),
                       subtype=request.get("subtype"),shell_subtype=request.get("shell_subtype"))
-    if op in ("workspace_list","workspace_get","workspace_put"):
+    if op in ("workspace_list","workspace_stat","workspace_get","workspace_put","workspace_delete","workspace_copy","workspace_move"):
         return workspace.operation(request)
     row = get_agent(request.get("conversation"))
     if row is None:

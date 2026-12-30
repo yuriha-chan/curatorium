@@ -193,7 +193,7 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"op" => op} = payload)
-      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "cancel", "workspace_list", "workspace_get", "workspace_put", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
+      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "cancel", "workspace_list", "workspace_stat", "workspace_get", "workspace_put", "workspace_delete", "workspace_copy", "workspace_move", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
     keys = case op do
       "cancel" -> ["request_id", "conversation"]
       "project_create" -> ["name", "title"]
@@ -207,8 +207,12 @@ defmodule CuratoriumClient.Router do
       "history" -> ["conversation"]
       "conversation_settings" -> ["conversation", "selection", "effort"]
       "workspace_list" -> ["path"]
+      "workspace_stat" -> ["path"]
       "workspace_get" -> ["path"]
       "workspace_put" -> ["path", "data"]
+      "workspace_delete" -> ["path"]
+      "workspace_copy" -> ["path", "to"]
+      "workspace_move" -> ["path", "to"]
       _ -> []
     end
     json(conn, IPC.request(:dialogue, auth_fields(conn, Map.take(payload, ["op" | keys]))))

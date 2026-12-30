@@ -121,6 +121,23 @@ class DialogueWorkflowTest(unittest.TestCase):
             self.assertEqual(denied["error"],"workspace_operation_failed")
             self.assertTrue(denied["detail"])
 
+    def test_workspace_copy_move_delete_and_metadata(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):
+            workspace.write_file("folder/a.txt", b"alpha")
+            workspace.write_file("folder/sub/b.txt", b"beta")
+            listing=workspace.operation({"op":"workspace_list","path":"folder"})["ok"]
+            self.assertEqual([x["name"] for x in listing],["a.txt","sub"])
+            self.assertTrue(all("modified" in x for x in listing))
+            self.assertEqual(workspace.operation({"op":"workspace_stat","path":"folder/a.txt"})["ok"]["size"],5)
+            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"folder","to":"copy"}),{"ok":True})
+            self.assertEqual(workspace.read_file("copy/sub/b.txt"),b"beta")
+            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"copy","to":"copy/inner"})["error"],"workspace_operation_failed")
+            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"folder","to":"copy"})["error"],"workspace_operation_failed")
+            self.assertEqual(workspace.operation({"op":"workspace_move","path":"copy/a.txt","to":"copy/renamed.txt"}),{"ok":True})
+            self.assertEqual(workspace.read_file("copy/renamed.txt"),b"alpha")
+            self.assertEqual(workspace.operation({"op":"workspace_delete","path":"copy"}),{"ok":True})
+            self.assertEqual([x["name"] for x in workspace.operation({"op":"workspace_list","path":""})["ok"]],["folder"])
+
     def test_workspace_exports_and_snapshots_sources(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace, "ROOT", path):
             manifest = {"name": "worker", "files": {"main.py": "print(1)"}, "security": "private"}

@@ -915,19 +915,47 @@ input[type="range"] {
   align-items: center;
   gap: var(--s1);
 }
-.file-row {
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid var(--theme-line);
-  background: transparent;
-  text-align: left;
-}
 .file-row:hover {
   background: var(--theme-subtle);
 }
-.file-row span {
+.file-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  margin: var(--s2) 0;
+}
+.file-toolbar input {
+  flex: 1;
+  min-width: 8rem;
+}
+.file-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: var(--s1);
+  cursor: pointer;
+}
+.file-open span {
   flex: 1;
   overflow-wrap: anywhere;
+}
+.file-open small {
+  color: var(--theme-muted);
+  white-space: nowrap;
+}
+.file-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .breadcrumbs,
 .breadcrumbs span {

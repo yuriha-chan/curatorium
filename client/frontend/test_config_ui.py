@@ -34,9 +34,11 @@ provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},
 posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
-files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1-]\n"}
+files={"sample.txt":b"hello", "alpha.txt":b"alpha", "zeta.txt":b"zeta", "large.bin":b"\x00"*(300*1024), "conversation/1/context/context.txt":b"!messages[1-]\n"}
+modified={"alpha.txt":1000, "sample.txt":2000, "zeta.txt":3000, "large.bin":1500}
 context_saves=[]
 workspace_paths=[]
+workspace_gets=[]
 event_stream=[]
 at=int(time.time())-60
 def activity(id,title,state,parent=None,actor='dialogue',metadata=None):
@@ -97,14 +99,38 @@ with sync_playwright() as p:
                 for name,data in files.items():
                     if name.startswith(prefix):
                         leaf,sep,_=name[len(prefix):].partition("/")
-                        entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data)}
+                        entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data),"modified":modified.get(prefix+leaf,500)}
                 result=list(entries.values())
-            elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
+            elif q["op"]=="workspace_stat":
+                path=q["path"]
+                if path in files:
+                    result={"directory":False,"size":len(files[path]),"modified":modified.get(path,500)}
+                else:
+                    result={"directory":True,"modified":modified.get(path,500)}
+            elif q["op"]=="workspace_get":
+                workspace_gets.append(q["path"])
+                result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
             elif q["op"]=="workspace_put":
                 if q["path"]=='conversation/1/context/context.txt':
                     context_saves.append(r)
                     return
                 files[q["path"]]=base64.b64decode(q["data"])
+                result=True
+            elif q["op"]=="workspace_delete":
+                path=q["path"]
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    del files[key]
+                result=True
+            elif q["op"]=="workspace_copy":
+                path,to=q["path"],q["to"]
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    files[to+key[len(path):]]=files[key]
+                result=True
+            elif q["op"]=="workspace_move":
+                path,to=q["path"],q["to"]
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    files[to+key[len(path):]]=files[key]
+                    del files[key]
                 result=True
             elif q["op"]=="projects": result=[{"name":"demo","title":"Demo project"}]
             else: raise RuntimeError(q)
@@ -537,8 +563,8 @@ with sync_playwright() as p:
     assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
     page.get_by_role('button',name='この対話の共有ディレクトリを開く').click()
     expect(page.locator('.breadcrumbs')).to_contain_text('conversation')
-    page.get_by_role('button',name='context',exact=False).click()
-    page.get_by_role('button',name='context.txt',exact=False).click()
+    page.locator('.file-open').filter(has_text='context').click()
+    page.locator('.file-open').filter(has_text='context.txt').click()
     expect(modal).to_contain_text('/shared/conversation/1/context/context.txt')
     assert workspace_paths[-2:]==['conversation/1','conversation/1/context']
     modal.get_by_role('button',name='編集',exact=True).click()
@@ -569,7 +595,7 @@ with sync_playwright() as p:
     expect(saved).to_be_empty()
     click('閉じる')
     page.locator('.breadcrumbs').get_by_role('button',name='/shared',exact=True).click()
-    page.get_by_role('button',name='sample.txt',exact=False).click()
+    page.locator('.file-open').filter(has_text='sample.txt').click()
     expect(modal).to_contain_text('hello')
     with page.expect_download() as download:
         modal.get_by_role('link',name='ダウンロード').click()
@@ -581,9 +607,52 @@ with sync_playwright() as p:
     expect(modal).to_contain_text('アップロード完了')
     assert files["upload.bin"]==b"\x00abc"
     click('閉じる')
-    page.get_by_role('button',name='upload.bin',exact=False).click()
+    page.locator('.file-open').filter(has_text='upload.bin').click()
     expect(modal).to_contain_text('この形式はダウンロードして確認する。')
     expect(modal.get_by_role('button',name='編集',exact=True)).to_have_count(0)
+    click('閉じる')
+    search=page.get_by_label('ファイル名で検索')
+    search.fill('sample')
+    expect(page.locator('.file-row')).to_have_count(1)
+    expect(page.locator('.file-row')).to_contain_text('sample.txt')
+    search.fill('')
+    def row_names():
+        return page.locator('.file-row .file-open span').all_text_contents()
+    page.get_by_role('button',name=re.compile('^日時')).click()
+    assert row_names()[:2]==['zeta.txt','sample.txt']
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='alpha.txt'
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='zeta.txt'
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='alpha.txt'
+    page.get_by_role('button',name='sample.txt のパスをコピー',exact=True).click()
+    assert page.evaluate("navigator.clipboard.readText()")=="/shared/sample.txt"
+    page.get_by_role('button',name='sample.txt をコピー',exact=True).click()
+    copy_dialog=page.get_by_role('dialog')
+    copy_dialog.get_by_label('コピー先のパス').fill('sample-copy.txt')
+    copy_dialog.get_by_role('button',name='コピー',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='sample-copy.txt')).to_be_visible()
+    assert files['sample-copy.txt']==b'hello'
+    page.get_by_role('button',name='sample-copy.txt を移動',exact=True).click()
+    move_dialog=page.get_by_role('dialog')
+    move_dialog.get_by_label('移動先のパス').fill('renamed.txt')
+    move_dialog.get_by_role('button',name='移動',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='renamed.txt')).to_be_visible()
+    expect(page.locator('.file-open').filter(has_text='sample-copy.txt')).to_have_count(0)
+    assert 'renamed.txt' in files and 'sample-copy.txt' not in files
+    page.get_by_role('button',name='renamed.txt を削除',exact=True).click()
+    delete_dialog=page.get_by_role('dialog')
+    delete_dialog.get_by_role('button',name='削除',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='renamed.txt')).to_have_count(0)
+    assert 'renamed.txt' not in files
+    workspace_gets.clear()
+    page.locator('.file-open').filter(has_text='large.bin').click()
+    expect(modal).to_contain_text('既定では読み込まない')
+    assert 'large.bin' not in workspace_gets
+    modal.get_by_role('button',name='読み込む',exact=True).click()
+    expect(modal).to_contain_text('この形式はダウンロードして確認する。')
+    assert 'large.bin' in workspace_gets
     click('閉じる')
     history["active"]="another-generation"
     page.reload()

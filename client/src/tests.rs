@@ -193,6 +193,23 @@ async fn downloads_are_inert_attachments_and_cannot_follow_a_link_outside_the_wo
 }
 
 #[tokio::test]
+async fn downloads_offer_an_ascii_fallback_with_the_extension_and_keep_the_original_name() {
+    let fixture = Fixture::new();
+    fixture.serve_auth();
+    fs::write(fixture.root.join("報告1版.txt"), "hello").unwrap();
+    let response = send(
+        &fixture,
+        workspace_get("/api/workspace/file?path=%E5%A0%B1%E5%91%8A1%E7%89%88.txt"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename=\"download.txt\"; filename*=UTF-8''%E5%A0%B1%E5%91%8A1%E7%89%88.txt"
+    );
+}
+
+#[tokio::test]
 async fn shared_file_changes_are_reflected_in_listing_and_archive_downloads() {
     let fixture = Fixture::new();
     fixture.serve_auth();

@@ -6,22 +6,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 pub(crate) fn send(file: File, filename: &str) -> Response {
-    let fallback: String = filename
-        .chars()
-        .take(100)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let fallback = if fallback.is_empty() {
-        "download"
-    } else {
-        &fallback
-    };
+    let fallback = ascii_fallback(filename);
     let mut encoded = String::new();
     for b in filename.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
@@ -43,6 +28,28 @@ pub(crate) fn send(file: File, filename: &str) -> Response {
             tokio::fs::File::from_std(file),
         )))
         .unwrap()
+}
+
+fn ascii_fallback(filename: &str) -> String {
+    const MAX_LEN: usize = 100;
+    if !filename.is_empty()
+        && filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return filename[..filename.len().min(MAX_LEN)].to_owned();
+    }
+    let mut fallback = String::from("download");
+    if let Some((_, extension)) = filename.rsplit_once('.') {
+        if !extension.is_empty()
+            && extension.len() < MAX_LEN - fallback.len()
+            && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            fallback.push('.');
+            fallback.push_str(extension);
+        }
+    }
+    fallback
 }
 
 pub(crate) async fn receive(body: Body, file: File) -> io::Result<()> {

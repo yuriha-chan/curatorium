@@ -1,6 +1,6 @@
 defmodule CuratoriumClient.Router do
   import Plug.Conn
-  alias CuratoriumClient.IPC
+  alias CuratoriumClient.{Content, Filesystem, IPC}
 
   @session "__Host-curatorium-session"
   @sudo "__Host-curatorium-sudo"
@@ -135,6 +135,71 @@ defmodule CuratoriumClient.Router do
     end
   end
 
+  defp route(%{method: "GET", request_path: path} = conn)
+       when path in ["/api/workspace/list", "/api/workspace/stat", "/api/workspace/file", "/api/workspace/zip"] do
+    conn = fetch_query_params(conn)
+    with true <- authenticated?(conn),
+         {:ok, target} <- workspace_path(conn.query_params["path"]) do
+      case path do
+        "/api/workspace/list" -> workspace_json(conn, Filesystem.list(target))
+        "/api/workspace/stat" -> workspace_json(conn, Filesystem.stat(target))
+        "/api/workspace/file" -> workspace_download(conn, Filesystem.open_read(target))
+        "/api/workspace/zip" -> workspace_download(conn, Filesystem.open_zip(target))
+      end
+    else
+      false -> json(conn, %{"error" => "session_required"})
+      :error -> json(conn, %{"error" => "workspace_operation_failed"})
+    end
+  end
+
+  defp route(%{method: "PUT", request_path: "/api/workspace/file"} = conn) do
+    conn = fetch_query_params(conn)
+    origin = Application.fetch_env!(:curatorium_client, :origin)
+    with [^origin] <- get_req_header(conn, "origin"),
+         [content_type] <- get_req_header(conn, "content-type"),
+         true <- String.starts_with?(content_type, "application/octet-stream") do
+      if authenticated?(conn) do
+        case workspace_path(conn.query_params["path"]) do
+          {:ok, target} ->
+            case Filesystem.open_write(target) do
+              {:ok, sink} ->
+                case Content.receive(conn, sink) do
+                  {:ok, conn} -> json(conn, %{"ok" => true})
+                  {:error, conn} -> json(conn, %{"error" => "workspace_operation_failed"})
+                end
+              {:error, _} -> json(conn, %{"error" => "workspace_operation_failed"})
+            end
+          :error -> json(conn, %{"error" => "workspace_operation_failed"})
+        end
+      else
+        json(conn, %{"error" => "session_required"})
+      end
+    else
+      _ -> json(conn, %{"error" => "invalid_origin_or_request"})
+    end
+  end
+
+  defp route(%{method: "POST", request_path: path} = conn)
+       when path in ["/api/workspace/delete", "/api/workspace/copy", "/api/workspace/move"] do
+    origin = Application.fetch_env!(:curatorium_client, :origin)
+    with [^origin] <- get_req_header(conn, "origin"),
+         [content_type] <- get_req_header(conn, "content-type"),
+         true <- content_type == "application/json" or String.starts_with?(content_type, "application/json;"),
+         {:ok, body, conn} <- read_json_body(conn),
+         {:ok, payload} when is_map(payload) <- Jason.decode(body) do
+      if authenticated?(conn) do
+        case workspace_change(path, payload) do
+          {:ok, result} -> workspace_json(conn, {:ok, result})
+          :error -> json(conn, %{"error" => "workspace_operation_failed"})
+        end
+      else
+        json(conn, %{"error" => "session_required"})
+      end
+    else
+      _ -> json(conn, %{"error" => "invalid_origin_or_request"})
+    end
+  end
+
   defp route(%{method: "POST", request_path: path} = conn)
        when path in ["/api/auth", "/api/admin", "/api/chat"] do
     origin = Application.fetch_env!(:curatorium_client, :origin)
@@ -193,7 +258,7 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, "/api/chat", %{"op" => op} = payload)
-      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "cancel", "workspace_list", "workspace_stat", "workspace_zip", "workspace_get", "workspace_put", "workspace_delete", "workspace_copy", "workspace_move", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
+      when op in ["models", "projects", "project_create", "conversations", "conversation_create", "conversation_rename", "conversation_settings", "history", "cancel", "fork", "steer", "answer", "retry_create", "conversation_delete"] do
     keys = case op do
       "cancel" -> ["request_id", "conversation"]
       "project_create" -> ["name", "title"]
@@ -206,14 +271,6 @@ defmodule CuratoriumClient.Router do
       "conversation_delete" -> ["conversation"]
       "history" -> ["conversation"]
       "conversation_settings" -> ["conversation", "selection", "effort"]
-      "workspace_list" -> ["path"]
-      "workspace_stat" -> ["path"]
-      "workspace_zip" -> ["path"]
-      "workspace_get" -> ["path"]
-      "workspace_put" -> ["path", "data"]
-      "workspace_delete" -> ["path"]
-      "workspace_copy" -> ["path", "to"]
-      "workspace_move" -> ["path", "to"]
       _ -> []
     end
     json(conn, IPC.request(:dialogue, auth_fields(conn, Map.take(payload, ["op" | keys]))))
@@ -242,6 +299,31 @@ defmodule CuratoriumClient.Router do
   end
 
   defp post(conn, _, _), do: json(conn, %{"error" => "invalid_request"})
+
+  defp authenticated?(conn) do
+    response = IPC.request(:auth, auth_fields(conn, %{"op" => "status"}))
+    match?(%{"ok" => %{"authenticated" => true}}, response)
+  end
+
+  defp workspace_path(path) when is_binary(path), do: {:ok, path}
+  defp workspace_path(nil), do: {:ok, ""}
+  defp workspace_path(_), do: :error
+
+  defp workspace_change("/api/workspace/delete", %{"path" => path}) when is_binary(path),
+    do: Filesystem.delete(path)
+  defp workspace_change("/api/workspace/copy", %{"path" => path, "to" => target})
+       when is_binary(path) and is_binary(target),
+    do: Filesystem.copy(path, target)
+  defp workspace_change("/api/workspace/move", %{"path" => path, "to" => target})
+       when is_binary(path) and is_binary(target),
+    do: Filesystem.move(path, target)
+  defp workspace_change(_, _), do: :error
+
+  defp workspace_json(conn, {:ok, value}), do: json(conn, %{"ok" => value})
+  defp workspace_json(conn, {:error, _}), do: json(conn, %{"error" => "workspace_operation_failed"})
+
+  defp workspace_download(conn, {:ok, %{name: name, source: source}}), do: Content.send(conn, name, source)
+  defp workspace_download(conn, {:error, _}), do: json(conn, %{"error" => "workspace_operation_failed"})
 
   defp auth_fields(conn, payload),
     do: Map.merge(payload, %{"session" => conn.req_cookies[@session], "sudo" => conn.req_cookies[@sudo]})

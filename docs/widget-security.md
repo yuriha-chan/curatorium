@@ -13,7 +13,7 @@ dialogueへのメッセージ送信、構成変更などのホスト操作を要
 
 | 境界 | 実装・監査事項 |
 |---|---|
-| 認証済みファイル取得 | widget-loader.ts の loadWidget と sharedPath。入力の絶対 /shared/ パスを検査し、固定の readShared で定義と、その定義に記載されたWASMだけを読む。取得結果から生成した定義はパス・生のJSON・API参照を含まない。api.ts の readShared / request、既存のrouterの workspace_get、initial/dialogue.py の認証、initial/workspace.py の parts / directory / read_file がこの読取経路の信頼境界。シンボリックリンクを辿らない検証はサーバー側でも必要。 |
+| 認証済みファイル取得 | widget-loader.ts の loadWidget と sharedPath。入力の絶対 /shared/ パスを検査し、固定の readShared で定義と、その定義に記載されたWASMだけを読む。取得結果から生成した定義はパス・生のJSON・API参照を含まない。api.ts の readShared / request、client の GET /api/workspace/file、client/priv/workspace_fs.py の no-follow 解決がこの読取経路の信頼境界。シンボリックリンクを辿らない検証はサーバー側でも必要。 |
 | アプリへの組込み | widgets.tsx は再読込のrevisionを取得し、取得済みデータを渡す。認証、管理操作、UI contextそのものはwidget内部へ渡さない。 |
 | Workerの生成と通信 | widget/transport.ts の openWidgetWorker が唯一のWorker生成箇所。固定URL /widget-worker.js を指定し、定義済みの init（バイト列・export名・出力位置）および compute（有限数値列）だけを送る。受信データは checkReply を通し、失敗時にはWorkerを停止する。Worker自身を状態管理やレンダラーに渡さない。 |
 | 実際のWASM隔離 | widget/worker.ts は checkRequest で要求を検証し、importsなしのWASMだけを空のimport objectでinstantiateする。メモリ範囲を検査してRGBA8の独立コピーとUTF-8 JSON・有限数値のみを返す。client/lib/curatorium_client/router.ex の固定Workerルートは default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none' を指定する。build.mjs がこのTypeScriptから固定Workerの配信物を生成する。 |

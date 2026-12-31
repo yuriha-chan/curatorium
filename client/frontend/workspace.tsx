@@ -11,7 +11,16 @@ import {
   Link,
   Download,
 } from "lucide-react";
-import { chat, uploadFile, explain, localTime } from "./api";
+import {
+  listShared,
+  deleteShared,
+  copyShared,
+  moveShared,
+  zipSharedUrl,
+  uploadFile,
+  explain,
+  localTime,
+} from "./api";
 import {
   Action,
   Panel,
@@ -75,7 +84,7 @@ export default function Workspace({
   useEffect(() => {
     if (!active) return;
     let alive = true;
-    void chat<Entry[]>("workspace_list", { path })
+    void listShared(path)
       .then((r) => {
         if (alive) setListing({ path, files: r });
       })
@@ -133,21 +142,13 @@ export default function Workspace({
       setSelected([]);
     }
   };
-  const downloadZip = async () => {
-    const archive = await chat<{ name: string; data: string }>("workspace_zip", {
-      path,
-    });
-    const bytes = Uint8Array.from(atob(archive.data), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(
-      new Blob([bytes], { type: "application/zip" }),
-    );
+  const downloadZip = () => {
     const link = document.createElement("a");
-    link.href = url;
-    link.download = archive.name;
+    link.href = zipSharedUrl(path);
+    link.download = "";
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const openAction = (action: PendingAction["action"], entry: Entry) => {
     const source = join(path, entry.name);
@@ -162,18 +163,10 @@ export default function Workspace({
     if (!pending) return;
     setMutating(true);
     try {
-      if (pending.action === "delete")
-        await chat("workspace_delete", { path: pending.source });
+      if (pending.action === "delete") await deleteShared(pending.source);
       else if (pending.action === "copy")
-        await chat("workspace_copy", {
-          path: pending.source,
-          to: relativeShared(pending.to),
-        });
-      else
-        await chat("workspace_move", {
-          path: pending.source,
-          to: relativeShared(pending.to),
-        });
+        await copyShared(pending.source, relativeShared(pending.to));
+      else await moveShared(pending.source, relativeShared(pending.to));
       setPending(null);
       setRefresh((i) => i + 1);
     } finally {

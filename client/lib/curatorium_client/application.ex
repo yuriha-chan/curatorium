@@ -8,8 +8,14 @@ defmodule CuratoriumClient.Application do
       do: raise("CURATORIUM_ORIGIN must be an exact HTTPS origin")
 
     run = System.get_env("CURATORIUM_RUN") || Path.join(System.fetch_env!("XDG_RUNTIME_DIR"), "curatorium")
+    workspace = System.get_env("CURATORIUM_WORKSPACE") || case System.get_env("CURATORIUM_DATA") do
+      nil -> Path.expand("../data/workspace")
+      data -> Path.join(data, "workspace")
+    end
     Application.put_env(:curatorium_client, :origin, origin)
     Application.put_env(:curatorium_client, :run, run)
+    Application.put_env(:curatorium_client, :workspace_root, Path.expand(workspace))
+    Application.put_env(:curatorium_client, :workspace_script, Application.app_dir(:curatorium_client, "priv/workspace_fs.py"))
     router = case System.get_env("CURATORIUM_WEB_MODE", "tls") do
       "tls" ->
         {:ok, bind} = :inet.parse_address(String.to_charlist(System.get_env("CURATORIUM_WEB_BIND", "127.0.0.1")))

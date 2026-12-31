@@ -1,8 +1,5 @@
-import base64
-import io
 import json
 import socket
-import zipfile
 import sys
 import tempfile
 import threading
@@ -114,37 +111,15 @@ class DialogueWorkflowTest(unittest.TestCase):
             workspace.write_file(conversation.context_path(cid),b"!messages[1-]\n")
             self.assertIn("input",conversation.context_request(cid,{},"prompt"))
 
-    def test_upload_binary_and_report_failure(self):
+    def test_file_access_does_not_follow_symlink_directories(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):
-            req={"op":"workspace_put","path":"attachment/data.bin","data":"AGFiYw=="}
-            self.assertEqual(workspace.operation(req),{"ok":True})
-            self.assertEqual(workspace.operation({"op":"workspace_get","path":req["path"]})["ok"]["data"],req["data"])
+            workspace.write_file("attachment/data.bin", b"abc")
+            self.assertEqual(workspace.read_file("attachment/data.bin"), b"abc")
             Path(path,"alias").symlink_to("/tmp")
-            denied=workspace.operation({**req,"path":"alias/data.bin"})
-            self.assertEqual(denied["error"],"workspace_operation_failed")
-            self.assertTrue(denied["detail"])
-
-    def test_workspace_copy_move_delete_and_metadata(self):
-        with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):
-            workspace.write_file("folder/a.txt", b"alpha")
-            workspace.write_file("folder/sub/b.txt", b"beta")
-            listing=workspace.operation({"op":"workspace_list","path":"folder"})["ok"]
-            self.assertEqual([x["name"] for x in listing],["a.txt","sub"])
-            self.assertTrue(all("modified" in x for x in listing))
-            self.assertEqual(workspace.operation({"op":"workspace_stat","path":"folder/a.txt"})["ok"]["size"],5)
-            archive=workspace.operation({"op":"workspace_zip","path":"folder"})["ok"]
-            self.assertEqual(archive["name"],"folder.zip")
-            with zipfile.ZipFile(io.BytesIO(base64.b64decode(archive["data"]))) as contents:
-                self.assertEqual(contents.read("a.txt"),b"alpha")
-                self.assertEqual(contents.read("sub/b.txt"),b"beta")
-            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"folder","to":"copy"}),{"ok":True})
-            self.assertEqual(workspace.read_file("copy/sub/b.txt"),b"beta")
-            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"copy","to":"copy/inner"})["error"],"workspace_operation_failed")
-            self.assertEqual(workspace.operation({"op":"workspace_copy","path":"folder","to":"copy"})["error"],"workspace_operation_failed")
-            self.assertEqual(workspace.operation({"op":"workspace_move","path":"copy/a.txt","to":"copy/renamed.txt"}),{"ok":True})
-            self.assertEqual(workspace.read_file("copy/renamed.txt"),b"alpha")
-            self.assertEqual(workspace.operation({"op":"workspace_delete","path":"copy"}),{"ok":True})
-            self.assertEqual([x["name"] for x in workspace.operation({"op":"workspace_list","path":""})["ok"]],["folder"])
+            with self.assertRaises(OSError):
+                workspace.write_file("alias/data.bin", b"abc")
+            with self.assertRaises(OSError):
+                workspace.read_file("alias/data.bin")
 
     def test_workspace_exports_and_snapshots_sources(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace, "ROOT", path):

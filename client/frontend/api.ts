@@ -170,6 +170,27 @@ export function providerError(result: Reply | string) {
       : "")
   );
 }
+function failure(result: Reply | null): Error {
+  const code = result?.error ?? "request_failed";
+  if (result && Number.isInteger(result.status))
+    return new Error(providerError(result));
+  if (typeof code === "object")
+    return Object.assign(new Error(JSON.stringify(code)), { detail: code });
+  return Object.assign(new Error(code), { detail: result?.detail });
+}
+async function readJson(r: Response): Promise<Reply> {
+  const raw = await r.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("HTTP " + r.status + "：" + raw);
+  }
+}
+async function checked(r: Response): Promise<Reply> {
+  const result = await readJson(r);
+  if (!r.ok || result?.error) throw failure(result);
+  return result;
+}
 export async function request<T = any>(path: string, body?: Reply): Promise<T> {
   const r = await fetch(
     path,
@@ -181,21 +202,7 @@ export async function request<T = any>(path: string, body?: Reply): Promise<T> {
           body: JSON.stringify(body),
         },
   );
-  const raw = await r.text();
-  let result: Reply;
-  try {
-    result = JSON.parse(raw);
-  } catch {
-    throw new Error("HTTP " + r.status + "：" + raw);
-  }
-  if (!r.ok || result.error) {
-    const code = result.error ?? "request_failed";
-    if (Number.isInteger(result.status)) throw new Error(providerError(result));
-    if (typeof code === "object")
-      throw Object.assign(new Error(JSON.stringify(code)), { detail: code });
-    throw Object.assign(new Error(code), { detail: result.detail });
-  }
-  return result.ok;
+  return (await checked(r)).ok;
 }
 export const auth = (op: string, fields: Reply = {}) =>
   request("/api/auth", { op, ...fields });
@@ -280,10 +287,8 @@ export function uploadFile(
   signal: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader(),
-      xhr = new XMLHttpRequest();
+    const xhr = new XMLHttpRequest();
     const abort = () => {
-      if (reader.readyState === FileReader.LOADING) reader.abort();
       xhr.abort();
       finish(new Error("アップロードを中止した。"));
     };
@@ -296,76 +301,100 @@ export function uploadFile(
       return;
     }
     signal.addEventListener("abort", abort, { once: true });
-    report("読み込み中");
-    reader.onerror = () =>
-      finish(reader.error ?? new Error("ファイルを読み込めない。"));
-    reader.onload = () => {
-      if (signal.aborted) return;
-      xhr.open("POST", "/api/chat");
-      xhr.setRequestHeader("Content-Type", "application/json");
-      xhr.upload.onprogress = (e) =>
-        report(
-          e.lengthComputable
-            ? "転送中 " + Math.floor((100 * e.loaded) / e.total) + "%"
-            : "転送中",
-        );
-      xhr.upload.onload = () => report("保存結果を待機中");
-      xhr.onerror = () => finish(new Error("通信に失敗した。"));
-      xhr.onabort = () => finish(new Error("アップロードを中止した。"));
-      xhr.onload = () => {
-        try {
-          const response = JSON.parse(xhr.responseText);
-          if (xhr.status < 200 || xhr.status >= 300 || response.error)
-            throw Object.assign(
-              new Error(response.error ?? "HTTP " + xhr.status),
-              { detail: response.detail },
-            );
-          if (response.ok !== true)
-            throw new Error("container_response_invalid");
-          finish();
-        } catch (err) {
-          finish(
-            err instanceof SyntaxError
-              ? new Error("HTTP " + xhr.status + "：不正な応答")
-              : (err as Error),
-          );
-        }
-      };
+    xhr.open("PUT", workspaceUrl("file", path));
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) =>
+      report(
+        e.lengthComputable
+          ? "転送中 " + Math.floor((100 * e.loaded) / e.total) + "%"
+          : "転送中",
+      );
+    xhr.upload.onload = () => report("保存結果を待機中");
+    xhr.onerror = () => finish(new Error("通信に失敗した。"));
+    xhr.onabort = () => finish(new Error("アップロードを中止した。"));
+    xhr.onload = () => {
       try {
-        xhr.send(
-          JSON.stringify({
-            op: "workspace_put",
-            path,
-            data: String(reader.result).split(",", 2)[1],
-          }),
-        );
+        const response = JSON.parse(xhr.responseText);
+        if (xhr.status < 200 || xhr.status >= 300 || response.error)
+          throw failure(response);
+        if (response.ok !== true) throw new Error("container_response_invalid");
+        finish();
       } catch (err) {
-        finish(err instanceof Error ? err : new Error(String(err)));
+        finish(
+          err instanceof SyntaxError
+            ? new Error("HTTP " + xhr.status + "：不正な応答")
+            : (err as Error),
+        );
       }
     };
-    reader.readAsDataURL(file);
+    try {
+      xhr.send(file);
+    } catch (err) {
+      finish(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
 export const chat = <T = any>(op: string, fields: Reply = {}) =>
   request<T>("/api/chat", { op, ...fields });
+const sharedPath = (path: string) =>
+  path.replace(/^\/shared\/?/, "").replace(/^\/+/, "");
+const workspaceUrl = (endpoint: string, path: string) =>
+  "/api/workspace/" +
+  endpoint +
+  "?path=" +
+  encodeURIComponent(sharedPath(path));
+async function workspaceJson<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await checked(await fetch(url, init))).ok as T;
+}
+async function workspaceConfirmed(url: string, init?: RequestInit) {
+  if ((await workspaceJson<unknown>(url, init)) !== true)
+    throw new Error("container_response_invalid");
+}
+export async function listShared(path: string) {
+  return await workspaceJson<
+    { name: string; directory: boolean; size?: number; modified?: number }[]
+  >(workspaceUrl("list", path));
+}
 export async function statShared(path: string) {
-  return await chat<{ directory: boolean; size?: number; modified?: number }>(
-    "workspace_stat",
-    { path: path.replace(/^\/shared\//, "") },
-  );
+  return await workspaceJson<{
+    directory: boolean;
+    size?: number;
+    modified?: number;
+  }>(workspaceUrl("stat", path));
 }
 export async function readShared(path: string) {
-  const d = await chat("workspace_get", {
-    path: path.replace(/^\/shared\//, ""),
-  });
-  return Uint8Array.from(atob(d.data), (c) => c.charCodeAt(0));
+  const r = await fetch(workspaceUrl("file", path));
+  if (!r.ok) throw failure(await readJson(r));
+  return new Uint8Array(await r.arrayBuffer());
 }
 export async function writeShared(path: string, bytes: Uint8Array) {
-  const ok = await chat<boolean>("workspace_put", {
-    path: path.replace(/^\/shared\//, ""),
-    data: base64(bytes),
+  await workspaceConfirmed(workspaceUrl("file", path), {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: new Uint8Array(bytes),
   });
-  if (ok !== true) throw new Error("container_response_invalid");
 }
+export async function deleteShared(path: string) {
+  await workspaceConfirmed("/api/workspace/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: sharedPath(path) }),
+  });
+}
+export async function copyShared(path: string, to: string) {
+  await workspaceConfirmed("/api/workspace/copy", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: sharedPath(path), to: sharedPath(to) }),
+  });
+}
+export async function moveShared(path: string, to: string) {
+  await workspaceConfirmed("/api/workspace/move", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: sharedPath(path), to: sharedPath(to) }),
+  });
+}
+export const zipSharedUrl = (path: string) => workspaceUrl("zip", path);
 export const localTime = (t: number) => new Date(t * 1000).toLocaleString();

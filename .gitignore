@@ -6,6 +6,5 @@
 __pycache__/
 *.pyc
 
-/client/_build/
-/client/deps/
+/client/target/
 /client/frontend/node_modules/

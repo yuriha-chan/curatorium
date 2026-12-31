@@ -42,7 +42,7 @@ def main():
             "files": {f: (ROOT / "initial" / f).read_text() for f in [script, *files]},
             "security": (ROOT / "initial" / (name + ".md")).read_text(),
             "network": network, "shared": False, "endpoint": endpoint,
-            **({"workspace": {"default": {"": "rw"}}} if name == "agent-manager" else
+            **({"workspace": {"default": {"project": "rw", "conversation": "rw", "attachment": "rw", "context/common": "rw"}}} if name == "agent-manager" else
                {"workspace_allocatable":{"context/common":"rw","project":"rw","conversation":"rw","attachment":"ro"}} if name in ("agent","shell") else {})
         })
     for manifest in manifests:

@@ -374,7 +374,7 @@ defmodule Curatorium.Runtime do
     # Only the host owns the workspace root; its child directories can be
     # changed by dialogue. mkdir is nonrecursive and never traverses a child.
     root = private_dir(Path.join(data, "workspace"))
-    for name <- ~w(context workspace attachment) do
+    for name <- ~w(context context/common workspace attachment project conversation) do
       case File.mkdir(Path.join(root, name)) do
         :ok -> :ok
         {:error, :eexist} -> :ok

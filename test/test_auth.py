@@ -48,7 +48,7 @@ class Passkey:
 
 class AuthenticationTest(unittest.TestCase):
     def test_service_failure_is_not_a_login_requirement(self):
-        request = {"op": "workspace_list", "session": "session", "sudo": "sudo"}
+        request = {"op": "projects", "session": "session", "sudo": "sudo"}
         admin_request = {**request, "op": "status"}
         with patch.object(sdk, "service", return_value={"error": "service_denied", "detail": "auth"}), \
              patch.object(dialogue, "service") as manager:
@@ -64,7 +64,7 @@ class AuthenticationTest(unittest.TestCase):
              patch.object(dialogue, "service", return_value={"error": "service_denied", "detail": "agent-manager"}) as manager:
             self.assertEqual(dialogue.handle(request), {"error": "service_denied", "detail": "agent-manager"})
             self.assertEqual(root.handle({**request, "op": "apply_changes"}), {"error": "sudo_required"})
-            manager.assert_called_once_with("agent-manager", {"op": "workspace_list"})
+            manager.assert_called_once_with("agent-manager", {"op": "projects"})
 
     def test_initialization_password_remains_valid_until_passkey_registration(self):
         with tempfile.TemporaryDirectory() as path:

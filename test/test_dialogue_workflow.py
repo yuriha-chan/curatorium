@@ -111,15 +111,15 @@ class DialogueWorkflowTest(unittest.TestCase):
             workspace.write_file(conversation.context_path(cid),b"!messages[1-]\n")
             self.assertIn("input",conversation.context_request(cid,{},"prompt"))
 
-    def test_upload_binary_and_report_failure(self):
+    def test_file_access_does_not_follow_symlink_directories(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace,"ROOT",path):
-            req={"op":"workspace_put","path":"attachment/data.bin","data":"AGFiYw=="}
-            self.assertEqual(workspace.operation(req),{"ok":True})
-            self.assertEqual(workspace.operation({"op":"workspace_get","path":req["path"]})["ok"]["data"],req["data"])
+            workspace.write_file("attachment/data.bin", b"abc")
+            self.assertEqual(workspace.read_file("attachment/data.bin"), b"abc")
             Path(path,"alias").symlink_to("/tmp")
-            denied=workspace.operation({**req,"path":"alias/data.bin"})
-            self.assertEqual(denied["error"],"workspace_operation_failed")
-            self.assertTrue(denied["detail"])
+            with self.assertRaises(OSError):
+                workspace.write_file("alias/data.bin", b"abc")
+            with self.assertRaises(OSError):
+                workspace.read_file("alias/data.bin")
 
     def test_workspace_exports_and_snapshots_sources(self):
         with tempfile.TemporaryDirectory() as path, patch.object(workspace, "ROOT", path):

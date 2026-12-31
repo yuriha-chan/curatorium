@@ -6,7 +6,7 @@
 
 このソースは開発用の実装であり、実運用の前に専用Linuxホストで統合検証を行うこと。カーネル、Podman、cgroup、SELinux/AppArmor、外部ネットワークポリシーを信頼境界とする。ホストの通常利用アカウントではなく専用の非rootアカウントを使用し、管理ソケットをTCP公開せず、サービス用の外向き通信についてもホスト及び内部ネットワーク宛てを遮断する。
 
-必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman（catatonitなど、Podmanが使用するコンテナinitバイナリを含む）、slirp4netns、cgroup v2、64ビットLinux（非特権user/mount namespace、openat2対応）、util-linux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
+必要な環境: Elixir/Erlang/OTP、Mix、Git、curl、flock、Python 3、rootless Podman（catatonitなど、Podmanが使用するコンテナinitバイナリを含む）、slirp4netns、cgroup v2、64ビットLinux（非特権user/mount namespace、openat2対応）、util-linux、静的リンク可能なCコンパイラとlibc開発ファイル（HTTPプロキシ用。Debian系ではbuild-essential）。Hex依存はJasonとExqlite。WebクライアントのビルドにはRustとCargoを使う。ホスト上の開発ツール及びExqliteのビルド要件も用意する。ホストで要求された資源ポリシーはホスト管理者が管理する。
 
 専用アカウントのセッションで以下を実行する。最初に管理者がPython実行環境のイメージを検証し、ローカルに導入する。
 
@@ -28,12 +28,11 @@ bin/curatorium
 
 ```sh
 cd client
-mix deps.get
-mix compile
+cargo build --release --locked
 CURATORIUM_ORIGIN=https://localhost:8443 \
 CURATORIUM_TLS_CERT=/absolute/path/cert.pem \
 CURATORIUM_TLS_KEY=/absolute/path/key.pem \
-mix run --no-halt
+./target/release/curatorium-client
 ```
 
 ブラウザで https://localhost:8443 を開き、初期化パスワードを入力してWebAuthnパスキーを登録する。セッションは12時間、パスキー再認証で発行されるsudo JWTは10分間有効であり、有効期間中は複数の管理操作に使える。パスキー追加もsudoが必要。パスキーの全喪失に対するリカバリーは実装しない。管理者は単一の論理IDである。TLSのoriginはbootstrapとクライアントで一致させる。別端末からアクセスする場合は証明書・DNS・originを適切に設定し、`CURATORIUM_WEB_BIND` を待ち受けIPに指定する（既定は127.0.0.1）。ホスト側auth/admin/userの各Unix socketはTCP公開しない。
@@ -47,7 +46,7 @@ cd client
 CURATORIUM_ORIGIN=https://curatorium.example.com \
 CURATORIUM_WEB_MODE=proxy \
 CURATORIUM_WEB_PORT=8080 \
-mix run --no-halt
+./target/release/curatorium-client
 ```
 
 このモードは127.0.0.1にのみHTTPで待ち受ける。公開HTTPSを構成済みのNginxのserver設定に以下を追加する。
@@ -76,7 +75,7 @@ LLMサービスのRPCは、テキスト推論 `{"op":"complete","messages":[...]
 
 Agentはエージェントごとの短い連番IDとモデル非依存の履歴、モデル選択、effort、直近の入力トークン使用量を専用 `/data/conversations.sqlite3` に記録する。各LLM呼出し直前に共有領域のコンテキスト定義を読み、選択された履歴及びファイル内容からResponses入力を再構成する。選択されたツール記録に属する暗号化推論は同一モデル・接続の場合だけ再送する。時間・回数・履歴量による自動破棄は行わない。
 
-Webクライアントは React 19 / Chakra UI 3 の宣言的コンポーネントで実装している。`client/frontend` の TypeScript/TSX を編集した場合は `cd client/frontend && npm ci && npm run build` で配信用JavaScript・CSS・フォントを生成する。ビルドはTypeScriptの型検査を先に実施し、esbuildで画面・重量級のレンダラーを分割する。成果物 `client/priv/static` は配布物に含む。ハッシュ付きチャンクは長期キャッシュ可能、入口HTML/JSはno-storeとし、CSPはHTMLごとに生成するスタイルnonceでChakraのスタイルを許可する（任意インラインスクリプトや外部接続を許可しない）。
+Webクライアントは React 19 / Chakra UI 3 の宣言的コンポーネントで実装している。`client/frontend` の TypeScript/TSX を編集した場合は `cd client/frontend && npm ci && npm run build` で配信用JavaScript・CSS・フォントを生成する。ビルドはTypeScriptの型検査を先に実施し、esbuildで画面・重量級のレンダラーを分割する。成果物 `client/priv/static` は配布物に含む。Webサーバーは `client` を作業ディレクトリとして起動し、`priv/static` を配信する。ハッシュ付きチャンクは長期キャッシュ可能、入口HTML/JSはno-storeとし、CSPはHTMLごとに生成するスタイルnonceでChakraのスタイルを許可する（任意インラインスクリプトや外部接続を許可しない）。
 
 
 構成管理の対象コンテナ行の「定義」から「定義を編集」を開き、置換するローカルソースファイルを選択すると、フォームにファイルの内容が取り込まれる。変更箇所以外の定義を維持して「変更を提案」で登録できる。コンテナ名と同じ `.md` ファイルはsecurity文書を置換する。変更を構成管理画面から承認または直接適用できる。
@@ -164,7 +163,7 @@ buildを有効にした定義には、論理ランタイム名をFROMにしたCo
 mix test --no-start
 python3 -m pip install -r initial/requirements.txt
 PYTHONPATH=initial python3 -m unittest discover -s test -p 'test_*.py' -v
-(cd client && mix test --no-start)
+(cd client && cargo test --locked)
 ```
 
 実機では起動後に管理画面で全初期コンテナがrunningであること、パスキーでログイン及びsudo認証できること、プロバイダー接続・モデル選択を経て対話が応答し、実行イベントの階層が更新されること、5分周期でdialogueの専用 /data/activity.txt（ホスト上のdata/private/<storage-id>/activity.txt）に活動記録が残ることを確認する。管理クライアントから構成変更を提案・レビュー・承認し、権限の変更、停止・再起動、専用ストレージの保持、再起動時の構成復元を検証する。構成変更RPCはSQLiteへの確定後に応答し、Podman状態の照合は独立ワーカーで継続する。1回のPodman REST通信は15秒を期限とし、実行状態が反映中またはエラーの場合も別の認可済み要求を処理できる。実運用の前にはPodman inspectで実際のmount、namespace、capability、cgroup、ネットワークポート、セキュリティラベルを検査する。

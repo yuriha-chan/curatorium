@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle, Clock3, Download } from "lucide-react";
-import { readShared, writeShared, explain } from "./api";
+import { statShared, readShared, writeShared, explain } from "./api";
 import { Action, Area, Busy, Notice, Status, useUI } from "./ui";
 import { imageBlob } from "./images";
+const LARGE_FILE_BYTES = 256 * 1024;
 export function useBlob(blob: Blob | null) {
   const [url, setUrl] = useState("");
   useEffect(() => {
@@ -22,7 +23,12 @@ export function ImageView({ blob, alt }: { blob: Blob; alt: string }) {
 }
 export default function Preview({ path }: { path: string }) {
   const { refreshWorkspaceListing } = useUI();
-  const [data, setData] = useState<Uint8Array | null>(null),
+  const [meta, setMeta] = useState<{
+      directory: boolean;
+      size?: number;
+    } | null>(null),
+    [loadLarge, setLoadLarge] = useState(false),
+    [data, setData] = useState<Uint8Array | null>(null),
     [error, setError] = useState(""),
     [editing, setEditing] = useState(false),
     [saving, setSaving] = useState(false),
@@ -30,6 +36,29 @@ export default function Preview({ path }: { path: string }) {
     [saveError, setSaveError] = useState("");
   const editor = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
+    let active = true;
+    setMeta(null);
+    setData(null);
+    setError("");
+    void statShared(path).then(
+      (r) => {
+        if (active) setMeta(r);
+      },
+      (e) => {
+        if (active) setError(explain(e));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [path]);
+  useEffect(() => {
+    if (!meta) return;
+    if (meta.directory) {
+      setError("ディレクトリは開けない。");
+      return;
+    }
+    if ((meta.size ?? 0) > LARGE_FILE_BYTES && !loadLarge) return;
     let active = true;
     void readShared(path).then(
       (bytes) => {
@@ -42,7 +71,7 @@ export default function Preview({ path }: { path: string }) {
     return () => {
       active = false;
     };
-  }, [path]);
+  }, [path, meta, loadLarge]);
   const file = useMemo(() => {
     if (!data) return null;
     try {
@@ -86,6 +115,20 @@ export default function Preview({ path }: { path: string }) {
   const blob = useBlob(download);
   return error ? (
     <Notice error>{error}</Notice>
+  ) : !meta ? (
+    <Busy />
+  ) : (meta.size ?? 0) > LARGE_FILE_BYTES && !loadLarge ? (
+    <>
+      <Notice>
+        このファイルは {(meta.size ?? 0).toLocaleString()}{" "}
+        B と大きいため、既定では読み込まない。
+      </Notice>
+      <div className="actions">
+        <Action variant="solid" run={() => setLoadLarge(true)}>
+          読み込む
+        </Action>
+      </div>
+    </>
   ) : !data ? (
     <Busy />
   ) : (

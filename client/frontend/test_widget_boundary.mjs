@@ -148,7 +148,7 @@ test("worker protocol accepts only finite numeric results, matching frames and c
   ])
     assert.throws(() => checkRequest(raw));
 });
-test("loader reads only the explicitly referenced shared files using workspace_get", async () => {
+test("loader reads only the explicitly referenced shared files through the file endpoint", async () => {
   for (const path of [
     "/data/private",
     "https://example.org/x",
@@ -166,16 +166,14 @@ test("loader reads only the explicitly referenced shared files using workspace_g
     wasm: "/shared/workspace/example.wasm",
     layout: { type: "text", text: "safe" },
   };
-  globalThis.fetch = async (path, options) => {
-    const request = JSON.parse(options.body);
-    calls.push({ path, request });
-    const bytes = request.path.endsWith(".json")
+  globalThis.fetch = async (path) => {
+    calls.push({ path });
+    const bytes = path.endsWith(".json")
       ? Buffer.from(JSON.stringify(definition))
       : Buffer.from([0, 97, 115, 109]);
-    return new Response(
-      JSON.stringify({ ok: { data: bytes.toString("base64") } }),
-      { headers: { "content-type": "application/json" } },
-    );
+    return new Response(bytes, {
+      headers: { "content-type": "application/octet-stream" },
+    });
   };
   try {
     await assert.rejects(() =>
@@ -186,14 +184,8 @@ test("loader reads only the explicitly referenced shared files using workspace_g
       JSON.stringify({ path: "/shared/workspace/example.json" }),
     );
     assert.deepEqual(calls, [
-      {
-        path: "/api/chat",
-        request: { op: "workspace_get", path: "workspace/example.json" },
-      },
-      {
-        path: "/api/chat",
-        request: { op: "workspace_get", path: "workspace/example.wasm" },
-      },
+      { path: "/api/workspace/file?path=workspace%2Fexample.json" },
+      { path: "/api/workspace/file?path=workspace%2Fexample.wasm" },
     ]);
     assert.equal(loaded.definition.tree.text, "safe");
     assert.equal(loaded.wasm.length, 4);

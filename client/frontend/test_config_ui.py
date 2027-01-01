@@ -1,6 +1,9 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
-import hashlib, os, shlex, json, base64, re, time
+import hashlib, os, shlex, json, re, time, io, zipfile
+from urllib.parse import parse_qs, urlparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 base = Path(__file__).resolve().parent.parent / "priv" / "static"
 runtime = 'python'
 def definition(name,kind='task',endpoint=None):
@@ -34,9 +37,41 @@ provider_state={"chatgpt":{"connected":False},"opencode-go":{"connected":False},
 posted=[]
 expected_changes=[]
 history={"messages":[{"role":"assistant","content":"# Heading\n\n```python\nprint(42)\n```"},{"id":2,"role":"agent","sender":6,"content":"Agent report"}],"active":None}
-files={"sample.txt":b"hello", "conversation/1/context/context.txt":b"!messages[1-]\n"}
+files={"sample.txt":b"hello", "alpha.txt":b"alpha", "zeta.txt":b"zeta", "large.bin":b"\x00"*(300*1024), "conversation/1/context/context.txt":b"!messages[1-]\n"}
+def zip_data(target):
+    prefix=target+"/" if target else ""
+    buffer=io.BytesIO()
+    with zipfile.ZipFile(buffer,"w",zipfile.ZIP_DEFLATED) as archive:
+        for name,data in files.items():
+            if name.startswith(prefix):
+                archive.writestr(name[len(prefix):],data)
+    filename=(target.split("/")[-1] if target else "shared")+".zip"
+    return buffer.getvalue(),filename
+
+class DownloadHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed=urlparse(self.path)
+        if parsed.path!='/api/workspace/zip':
+            self.send_error(404)
+            return
+        target=parse_qs(parsed.query).get('path',[''])[0]
+        body,filename=zip_data(target)
+        self.send_response(200)
+        self.send_header('Content-Type','application/zip')
+        self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self,*args): pass
+
+downloads=ThreadingHTTPServer(('127.0.0.1',8099),DownloadHandler)
+downloads.daemon_threads=True
+threading.Thread(target=downloads.serve_forever,daemon=True).start()
+
+modified={"alpha.txt":1000, "sample.txt":2000, "zeta.txt":3000, "large.bin":1500}
 context_saves=[]
 workspace_paths=[]
+workspace_gets=[]
 event_stream=[]
 at=int(time.time())-60
 def activity(id,title,state,parent=None,actor='dialogue',metadata=None):
@@ -52,8 +87,9 @@ with sync_playwright() as p:
     page.on('dialog', lambda d:d.accept())
     signed_in=False
     def route(r):
-        url=r.request.url.split('?')[0]
-        path=url.removeprefix('http://localhost:8099')
+        parsed=urlparse(r.request.url)
+        path=parsed.path
+        method=r.request.method
         if path=='/api/session': result={'initialized':True,'authenticated':signed_in,'sudo':signed_in}
         elif path=='/api/events':
             older='before=2' in r.request.url
@@ -89,25 +125,57 @@ with sync_playwright() as p:
             elif q["op"]=="conversation_settings": history.update(selection=q.get("selection"),effort=q.get("effort")); result=True
             elif q["op"]=="history": result=history
             elif q["op"]=="cancel": posted.append(q); history["active"]=None; result=True
-            elif q["op"]=="workspace_list":
-                path=q["path"]
-                workspace_paths.append(path)
-                prefix=path+"/" if path else ""
+            elif q["op"]=="projects": result=[{"name":"demo","title":"Demo project"}]
+            else: raise RuntimeError(q)
+        elif path.startswith('/api/workspace/'):
+            endpoint=path.removeprefix('/api/workspace/')
+            target=parse_qs(parsed.query).get('path',[''])[0]
+            payload=r.request.post_data_json if method=='POST' else None
+            if endpoint=='list' and method=='GET':
+                workspace_paths.append(target)
+                prefix=target+"/" if target else ""
                 entries={}
                 for name,data in files.items():
                     if name.startswith(prefix):
                         leaf,sep,_=name[len(prefix):].partition("/")
-                        entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data)}
+                        entries[leaf]={"name":leaf,"directory":bool(sep),"size":len(data),"modified":modified.get(prefix+leaf,500)}
                 result=list(entries.values())
-            elif q["op"]=="workspace_get": result={"name":q["path"],"data":base64.b64encode(files[q["path"]]).decode()}
-            elif q["op"]=="workspace_put":
-                if q["path"]=='conversation/1/context/context.txt':
+            elif endpoint=='stat' and method=='GET':
+                if target in files:
+                    result={"directory":False,"size":len(files[target]),"modified":modified.get(target,500)}
+                else:
+                    result={"directory":True,"modified":modified.get(target,500)}
+            elif endpoint=='file' and method=='GET':
+                workspace_gets.append(target)
+                if target not in files:
+                    return r.fulfill(status=400,json={'error':'workspace_operation_failed'})
+                return r.fulfill(status=200,content_type='application/octet-stream',body=files[target])
+            elif endpoint=='file' and method=='PUT':
+                if target=='conversation/1/context/context.txt':
                     context_saves.append(r)
                     return
-                files[q["path"]]=base64.b64decode(q["data"])
+                files[target]=r.request.post_data_buffer
                 result=True
-            elif q["op"]=="projects": result=[{"name":"demo","title":"Demo project"}]
-            else: raise RuntimeError(q)
+            elif endpoint=='zip' and method=='GET':
+                body,filename=zip_data(target)
+                return r.fulfill(status=200,content_type='application/zip',body=body,headers={'Content-Disposition':f'attachment; filename="{filename}"'})
+            elif endpoint=='delete' and method=='POST':
+                path=payload['path']
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    del files[key]
+                result=True
+            elif endpoint=='copy' and method=='POST':
+                path,to=payload['path'],payload['to']
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    files[to+key[len(path):]]=files[key]
+                result=True
+            elif endpoint=='move' and method=='POST':
+                path,to=payload['path'],payload['to']
+                for key in [x for x in files if x==path or x.startswith(path+"/")]:
+                    files[to+key[len(path):]]=files[key]
+                    del files[key]
+                result=True
+            else: raise RuntimeError((endpoint,method,target))
         elif path=='/api/admin':
             q=r.request.post_data_json
             op=q['op']
@@ -537,8 +605,8 @@ with sync_playwright() as p:
     assert page.evaluate("navigator.clipboard.readText()")=="**Streamed** response"
     page.get_by_role('button',name='この対話の共有ディレクトリを開く').click()
     expect(page.locator('.breadcrumbs')).to_contain_text('conversation')
-    page.get_by_role('button',name='context',exact=False).click()
-    page.get_by_role('button',name='context.txt',exact=False).click()
+    page.locator('.file-open').filter(has_text='context').click()
+    page.locator('.file-open').filter(has_text='context.txt').click()
     expect(modal).to_contain_text('/shared/conversation/1/context/context.txt')
     assert workspace_paths[-2:]==['conversation/1','conversation/1/context']
     modal.get_by_role('button',name='編集',exact=True).click()
@@ -550,7 +618,7 @@ with sync_playwright() as p:
     expect(modal.get_by_role('button',name='保存',exact=True)).to_be_disabled()
     saved=modal.get_by_role('status')
     expect(saved).to_have_text('保存中…')
-    context_saves[0].fulfill(json={'error':'workspace_operation_failed'})
+    context_saves[0].fulfill(status=400,json={'error':'workspace_operation_failed'})
     failure=modal.locator('.notice')
     expect(failure).to_contain_text('保存失敗')
     expect(saved).to_be_empty()
@@ -559,7 +627,7 @@ with sync_playwright() as p:
     expect(modal.get_by_role('button',name='保存',exact=True)).to_be_disabled()
     expect(saved).to_have_text('保存中…')
     path='conversation/1/context/context.txt'
-    files[path]=base64.b64decode(context_saves[1].request.post_data_json['data'])
+    files[path]=context_saves[1].request.post_data_buffer
     context_saves[1].fulfill(json={'ok':True})
     expect(saved).to_have_text('保存済み')
     expect(editor).to_have_value(updated)
@@ -569,7 +637,7 @@ with sync_playwright() as p:
     expect(saved).to_be_empty()
     click('閉じる')
     page.locator('.breadcrumbs').get_by_role('button',name='/shared',exact=True).click()
-    page.get_by_role('button',name='sample.txt',exact=False).click()
+    page.locator('.file-open').filter(has_text='sample.txt').click()
     expect(modal).to_contain_text('hello')
     with page.expect_download() as download:
         modal.get_by_role('link',name='ダウンロード').click()
@@ -581,10 +649,61 @@ with sync_playwright() as p:
     expect(modal).to_contain_text('アップロード完了')
     assert files["upload.bin"]==b"\x00abc"
     click('閉じる')
-    page.get_by_role('button',name='upload.bin',exact=False).click()
+    page.locator('.file-open').filter(has_text='upload.bin').click()
     expect(modal).to_contain_text('この形式はダウンロードして確認する。')
     expect(modal.get_by_role('button',name='編集',exact=True)).to_have_count(0)
     click('閉じる')
+    search=page.get_by_label('ファイル名で検索')
+    search.fill('sample')
+    expect(page.locator('.file-row')).to_have_count(1)
+    expect(page.locator('.file-row')).to_contain_text('sample.txt')
+    search.fill('')
+    def row_names():
+        return page.locator('.file-row .file-open span').all_text_contents()
+    page.get_by_role('button',name=re.compile('^日時')).click()
+    assert row_names()[:2]==['zeta.txt','sample.txt']
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='alpha.txt'
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='zeta.txt'
+    page.get_by_role('button',name=re.compile('^名前')).click()
+    assert row_names()[0]=='alpha.txt'
+    page.get_by_role('button',name='sample.txt のパスをコピー',exact=True).click()
+    assert page.evaluate("navigator.clipboard.readText()")=="/shared/sample.txt"
+    page.get_by_role('button',name='sample.txt をコピー',exact=True).click()
+    copy_dialog=page.get_by_role('dialog')
+    copy_dialog.get_by_label('コピー先のパス').fill('sample-copy.txt')
+    copy_dialog.get_by_role('button',name='コピー',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='sample-copy.txt')).to_be_visible()
+    assert files['sample-copy.txt']==b'hello'
+    page.get_by_role('button',name='sample-copy.txt を移動',exact=True).click()
+    move_dialog=page.get_by_role('dialog')
+    move_dialog.get_by_label('移動先のパス').fill('renamed.txt')
+    move_dialog.get_by_role('button',name='移動',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='renamed.txt')).to_be_visible()
+    expect(page.locator('.file-open').filter(has_text='sample-copy.txt')).to_have_count(0)
+    assert 'renamed.txt' in files and 'sample-copy.txt' not in files
+    page.get_by_role('button',name='renamed.txt を削除',exact=True).click()
+    delete_dialog=page.get_by_role('dialog')
+    delete_dialog.get_by_role('button',name='削除',exact=True).click()
+    expect(page.locator('.file-open').filter(has_text='renamed.txt')).to_have_count(0)
+    assert 'renamed.txt' not in files
+    workspace_gets.clear()
+    page.locator('.file-open').filter(has_text='large.bin').click()
+    expect(modal).to_contain_text('既定では読み込まない')
+    assert 'large.bin' not in workspace_gets
+    modal.get_by_role('button',name='読み込む',exact=True).click()
+    expect(modal).to_contain_text('この形式はダウンロードして確認する。')
+    assert 'large.bin' in workspace_gets
+    click('閉じる')
+    with page.expect_download() as zip_download:
+        page.get_by_role('button',name='ZIPでダウンロード',exact=True).click()
+    archive_download=zip_download.value
+    assert archive_download.suggested_filename=='shared.zip'
+    with zipfile.ZipFile(archive_download.path()) as archive:
+        assert archive.read('sample.txt')==b'hello'
+        assert archive.read('alpha.txt')==b'alpha'
+        assert archive.read('upload.bin')==b'\x00abc'
     history["active"]="another-generation"
     page.reload()
     expect(page.locator('#stop-chat')).to_be_visible()
@@ -598,3 +717,5 @@ with sync_playwright() as p:
     print('Browser UI verified:',len(posted),'writes; desktop and mobile; no raw JSON needed')
     assert not errors,errors
     browser.close()
+downloads.shutdown()
+downloads.server_close()

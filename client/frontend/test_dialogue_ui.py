@@ -1,6 +1,7 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
-import base64, json, os, shlex, re
+import json, os, shlex, re
+from urllib.parse import parse_qs, urlparse
 
 static = Path(__file__).resolve().parent.parent / "priv" / "static"
 fixture = Path(__file__).resolve().parent / "test-fixtures"
@@ -74,7 +75,9 @@ with sync_playwright() as p:
     errors=[]
     page.on("pageerror",lambda e: errors.append(str(e)))
     def route(r):
-        path = r.request.url.split("?")[0].removeprefix("http://localhost:8099")
+        parsed=urlparse(r.request.url)
+        path = parsed.path
+        target=parse_qs(parsed.query).get("path",[""])[0]
         if path == "/api/session": result={"initialized":True,"authenticated":True,"sudo":True}
         elif path == "/api/events": result={"items":[],"next_before":None}
         elif path == "/api/events/stream": return r.fulfill(status=200,content_type="text/event-stream",body="event: denied\ndata: {\"error\":\"events_denied\"}\n\n")
@@ -91,12 +94,16 @@ with sync_playwright() as p:
             elif op=="history":result={"messages":messages if q["conversation"]==1 else [],"active":None,"usage":{"input_tokens":32000,"cached_tokens":24000},**settings.get(q["conversation"],{"selection":None,"effort":None})}
             elif op=="conversation_settings":
                 settings[q["conversation"]]={"selection":q["selection"],"effort":q["effort"]};result=True
-            elif op=="workspace_get":result={"name":q["path"],"data":base64.b64encode(shared[q["path"]]).decode()}
-            elif op=="workspace_list":result=[]
-            elif op=="workspace_put":
-                writes.append(q)
-                return r.fulfill(status=200,json={"error":"workspace_operation_failed","detail":"Permission denied (test fixture)"})
             else:raise RuntimeError(q)
+        elif path=="/api/workspace/list" and r.request.method=="GET":
+            return r.fulfill(status=200,json={"ok":[]})
+        elif path=="/api/workspace/file" and r.request.method=="GET":
+            if target not in shared:
+                return r.fulfill(status=400,json={"error":"workspace_operation_failed"})
+            return r.fulfill(status=200,content_type="application/octet-stream",body=shared[target])
+        elif path=="/api/workspace/file" and r.request.method=="PUT":
+            writes.append({"path":target})
+            return r.fulfill(status=400,json={"error":"workspace_operation_failed","detail":"Permission denied (test fixture)"})
         elif path=="/widget-worker.js":
             return r.fulfill(status=200,path=str(static/"widget-worker.js"),headers={"Content-Type":"text/javascript","Content-Security-Policy":"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'"})
         elif path=="/":
